@@ -24,8 +24,8 @@ func UserOutgoingPendingsKey(id uuid.UUID) string {
 	return "user:" + "{" + id.String() + "}" + ":outgoing_pendings"
 }
 
-func UserFriendsKey(id uuid.UUID) string {
-	return "user:" + "{" + id.String() + "}" + ":friends"
+func UserFriendChannelsKey(id uuid.UUID) string {
+	return "user:" + "{" + id.String() + "}" + ":friend_channels"
 }
 
 func UserIncomingBlocksKey(id uuid.UUID) string {
@@ -60,12 +60,63 @@ func (c *Cache) SetOutgoingPendingIDs(ctx context.Context, userID uuid.UUID, pen
 	return c.setIDs(ctx, userID, pendingIDs, UserOutgoingPendingsKey, UserPendingsTTL)
 }
 
-func (c *Cache) GetFriendIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
-	return c.getIDs(ctx, userID, UserFriendsKey)
+func (c *Cache) GetFriendChannels(
+	ctx context.Context,
+	userID uuid.UUID,
+) ([]uuid.UUID, map[uuid.UUID]uuid.UUID, error) {
+	raw, err := c.client.HGetAll(ctx, UserFriendChannelsKey(userID)).Result()
+	if err != nil && !redis.IsCacheMiss(err) {
+		return nil, nil, redis.NewError(err, redis.ResourceRelation)
+	}
+
+	friendIDs := make([]uuid.UUID, 0, len(raw))
+	friendChannelIDs := make(map[uuid.UUID]uuid.UUID, len(raw))
+
+	for friendStr, chStr := range raw {
+		friendID, fErr := uuid.Parse(friendStr)
+		chID, cErr := uuid.Parse(chStr)
+		if fErr != nil || cErr != nil || friendID == uuid.Nil || chID == uuid.Nil {
+			continue
+		}
+		if _, exists := friendChannelIDs[friendID]; !exists {
+			friendIDs = append(friendIDs, friendID)
+		}
+		friendChannelIDs[friendID] = chID
+	}
+
+	return friendIDs, friendChannelIDs, nil
 }
 
-func (c *Cache) SetFriendIDs(ctx context.Context, userID uuid.UUID, friendIDs []uuid.UUID) error {
-	return c.setIDs(ctx, userID, friendIDs, UserFriendsKey, UserFriendsTTL)
+func (c *Cache) SetFriendChannels(
+	ctx context.Context,
+	userID uuid.UUID,
+	friendChannelIDs map[uuid.UUID]uuid.UUID,
+) error {
+	key := UserFriendChannelsKey(userID)
+	pipe := c.client.Pipeline()
+	pipe.Del(ctx, key)
+
+	if len(friendChannelIDs) > 0 {
+		args := make([]any, 0, len(friendChannelIDs)*2)
+		for friendID, chID := range friendChannelIDs {
+			if friendID == uuid.Nil || chID == uuid.Nil {
+				continue
+			}
+			args = append(args, friendID.String(), chID.String())
+		}
+		if len(args) > 0 {
+			pipe.HSet(ctx, key, args...)
+			if UserFriendsTTL > 0 {
+				pipe.Expire(ctx, key, UserFriendsTTL)
+			}
+		}
+	}
+
+	if _, err := pipe.Exec(ctx); err != nil {
+		return redis.NewError(err, redis.ResourceRelation)
+	}
+
+	return nil
 }
 
 func (c *Cache) GetIncomingBlockIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
@@ -88,8 +139,9 @@ func (c *Cache) DeletePendingPair(ctx context.Context, actorID, peerID uuid.UUID
 	return c.deleteKeys(ctx, UserOutgoingPendingsKey(actorID), UserIncomingPendingsKey(peerID))
 }
 
+// Updated to delete UserFriendChannelsKey for both users.
 func (c *Cache) DeleteFriendsPair(ctx context.Context, actorID, peerID uuid.UUID) error {
-	return c.deleteKeys(ctx, UserFriendsKey(actorID), UserFriendsKey(peerID))
+	return c.deleteKeys(ctx, UserFriendChannelsKey(actorID), UserFriendChannelsKey(peerID))
 }
 
 func (c *Cache) HandleNewFriends(
@@ -97,11 +149,12 @@ func (c *Cache) HandleNewFriends(
 	actorID, peerID uuid.UUID,
 	ch *channel.Channel,
 ) error {
+	// Updated to invalidate UserFriendChannelsKey instead of UserFriendsKey.
 	keys := []string{
 		UserOutgoingPendingsKey(actorID),
 		UserIncomingPendingsKey(peerID),
-		UserFriendsKey(actorID),
-		UserFriendsKey(peerID),
+		UserFriendChannelsKey(actorID),
+		UserFriendChannelsKey(peerID),
 		channel.UserChannelMembersKey(actorID),
 		channel.UserChannelMembersKey(peerID),
 	}
@@ -149,11 +202,12 @@ func (c *Cache) DeletePendingBlocksPair(ctx context.Context, actorID, peerID uui
 	)
 }
 
+// Updated to delete UserFriendChannelsKey instead of UserFriendsKey.
 func (c *Cache) DeleteFriendBlocksPair(ctx context.Context, actorID, peerID uuid.UUID) error {
 	return c.deleteKeys(
 		ctx,
-		UserFriendsKey(actorID),
-		UserFriendsKey(peerID),
+		UserFriendChannelsKey(actorID),
+		UserFriendChannelsKey(peerID),
 		UserOutgoingBlocksKey(actorID),
 		UserIncomingBlocksKey(peerID),
 	)

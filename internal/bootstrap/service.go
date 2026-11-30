@@ -49,6 +49,7 @@ type Result struct {
 	OutgoingPendingIDs []uuid.UUID
 	IncomingPendingIDs []uuid.UUID
 	FriendIDs          []uuid.UUID
+	FriendChannelIDs   map[uuid.UUID]uuid.UUID
 	OutgoingBlockIDs   []uuid.UUID
 	UserMembers        map[uuid.UUID]*channel.Member
 	Channels           map[uuid.UUID]*channel.Channel
@@ -94,6 +95,7 @@ func (s *Service) Bootstrap(ctx context.Context, p Params) (*Result, error) {
 		s1.outgoingPendingIDs,
 		s1.incomingPendingIDs,
 		s1.friendIDs,
+		s1.friendChannelIDs,
 		s1.outgoingBlockIDs,
 		s1.userMembers,
 		s2.channels,
@@ -107,6 +109,7 @@ type step1Data struct {
 	outgoingPendingIDs []uuid.UUID
 	incomingPendingIDs []uuid.UUID
 	friendIDs          []uuid.UUID
+	friendChannelIDs   map[uuid.UUID]uuid.UUID
 	outgoingBlockIDs   []uuid.UUID
 	userMembers        map[uuid.UUID]*channel.Member
 }
@@ -124,6 +127,11 @@ func (s *Service) hydrateUserData(
 	outgoingPendingIDs := userData.OutgoingPendingIDs
 	incomingPendingIDs := userData.IncomingPendingIDs
 	friendIDs := userData.FriendIDs
+	// Read cached friendChannelIDs up front so full hits and partial misses preserve it.
+	friendChannelIDs := userData.FriendChannelIDs
+	if friendChannelIDs == nil {
+		friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
+	}
 	outgoingBlockIDs := userData.OutgoingBlockIDs
 	userMembers := userData.ChannelMembers
 	if userMembers == nil {
@@ -138,17 +146,19 @@ func (s *Service) hydrateUserData(
 			outgoingPendingIDs: outgoingPendingIDs,
 			incomingPendingIDs: incomingPendingIDs,
 			friendIDs:          friendIDs,
+			friendChannelIDs:   friendChannelIDs, // Pass cached map instead of empty map.
 			outgoingBlockIDs:   outgoingBlockIDs,
 			userMembers:        userMembers,
 		}, nil
 	}
 
 	var (
-		dbOutgoing []uuid.UUID
-		dbIncoming []uuid.UUID
-		dbFriends  []uuid.UUID
-		dbBlocks   []uuid.UUID
-		dbUserMems map[uuid.UUID]*channel.Member
+		dbOutgoing         []uuid.UUID
+		dbIncoming         []uuid.UUID
+		dbFriends          []uuid.UUID
+		dbFriendChannelIDs map[uuid.UUID]uuid.UUID
+		dbBlocks           []uuid.UUID
+		dbUserMems         map[uuid.UUID]*channel.Member
 	)
 
 	g, gCtx := errgroup.WithContext(ctx)
@@ -159,7 +169,7 @@ func (s *Service) hydrateUserData(
 			if qErr != nil {
 				return qErr
 			}
-			dbOutgoing, dbIncoming, dbFriends = partitionPendingAndFriendRelations(userID, rels)
+			dbOutgoing, dbIncoming, dbFriends, dbFriendChannelIDs = partitionPendingAndFriendRelations(userID, rels)
 			return nil
 		})
 	}
@@ -209,8 +219,13 @@ func (s *Service) hydrateUserData(
 	}
 	if userData.FriendMiss {
 		friendIDs = dbFriends
+		// Overwrite friendChannelIDs from DB and backfill the friend_channels hash.
+		friendChannelIDs = dbFriendChannelIDs
+		if friendChannelIDs == nil {
+			friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
+		}
 		backfill.SetFriends = true
-		backfill.FriendIDs = friendIDs
+		backfill.FriendChannelIDs = friendChannelIDs
 	}
 	if userData.OutgoingBlockMiss {
 		outgoingBlockIDs = dbBlocks
@@ -227,6 +242,7 @@ func (s *Service) hydrateUserData(
 		outgoingPendingIDs: outgoingPendingIDs,
 		incomingPendingIDs: incomingPendingIDs,
 		friendIDs:          friendIDs,
+		friendChannelIDs:   friendChannelIDs, // Uses cached or DB map depending on FriendMiss.
 		outgoingBlockIDs:   outgoingBlockIDs,
 		userMembers:        userMembers,
 	}, nil
@@ -235,7 +251,14 @@ func (s *Service) hydrateUserData(
 func partitionPendingAndFriendRelations(
 	userID uuid.UUID,
 	rels []*relation.Relation,
-) (outgoingPending []uuid.UUID, incomingPending []uuid.UUID, friends []uuid.UUID) {
+) (
+	outgoingPending []uuid.UUID,
+	incomingPending []uuid.UUID,
+	friends []uuid.UUID,
+	friendChannelIDs map[uuid.UUID]uuid.UUID,
+) {
+	friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
+
 	for _, rel := range rels {
 		if rel == nil {
 			continue
@@ -260,10 +283,13 @@ func partitionPendingAndFriendRelations(
 			}
 		case relation.TypeFriends:
 			friends = append(friends, peerID)
+			if rel.ChannelID != nil {
+				friendChannelIDs[peerID] = *rel.ChannelID
+			}
 		}
 	}
 
-	return outgoingPending, incomingPending, friends
+	return outgoingPending, incomingPending, friends, friendChannelIDs
 }
 
 type step2Data struct {
@@ -445,6 +471,7 @@ func (s *Service) buildResult(
 	outgoingPendingIDs []uuid.UUID,
 	incomingPendingIDs []uuid.UUID,
 	friendIDs []uuid.UUID,
+	friendChannelIDs map[uuid.UUID]uuid.UUID,
 	outgoingBlockIDs []uuid.UUID,
 	userMembers map[uuid.UUID]*channel.Member,
 	channels map[uuid.UUID]*channel.Channel,
@@ -496,6 +523,10 @@ func (s *Service) buildResult(
 		peerPresences[uid] = pres
 	}
 
+	// Ensure friendChannelIDs is non-nil so JSON serializes as {} rather than null.
+	if friendChannelIDs == nil {
+		friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
+	}
 	if userMembers == nil {
 		userMembers = make(map[uuid.UUID]*channel.Member)
 	}
@@ -511,6 +542,7 @@ func (s *Service) buildResult(
 		OutgoingPendingIDs: outPending,
 		IncomingPendingIDs: inPending,
 		FriendIDs:          friends,
+		FriendChannelIDs:   friendChannelIDs,
 		OutgoingBlockIDs:   outBlocks,
 		UserMembers:        userMembers,
 		Channels:           channels,
@@ -642,295 +674,3 @@ func sortSidebar(channels []*channel.Channel, userMembersMap map[uuid.UUID]*chan
 		return bytes.Compare(idA[:], idB[:])
 	})
 }
-
-// type Result struct {
-// 	User *user.User
-// 	// Friends               map[uuid.UUID]uuid.UUID         `json:"friends"`
-// 	// UserMembers           map[uuid.UUID]*channel.Member   `json:"userMembers"`
-// 	// Channels              map[uuid.UUID]*channel.Channel  `json:"channels"`
-// 	// ChannelPeerIDs        map[uuid.UUID][]uuid.UUID       `json:"channelPeerIDs"`
-// 	// ChannelMemberIDs      map[uuid.UUID][]uuid.UUID       `json:"channelMemberIDs"`
-// 	// FriendIDs             []uuid.UUID                     `json:"friendIDs"`
-// 	// PendingIDs            []uuid.UUID                     `json:"pendingIDs"`
-// 	// SidebarIDs            []uuid.UUID                     `json:"sidebarIDs"`
-// 	// Peers                 map[uuid.UUID]*user.User        `json:"peers"`
-// 	// PeerPresences         map[uuid.UUID]presence.Presence `json:"peerPresences"`
-// 	// Messages              []*channel.Message              `json:"messages"`
-// 	// HasMoreMessagesBefore bool                            `json:"hasMoreMessagesBefore"`
-// 	// HasMoreMessagesAfter  bool                            `json:"hasMoreMessagesAfter"`
-// }
-
-// type Service struct {
-// 	// channelRepo        ChannelRepository
-// 	// cachedChannelRepo  CachedChannelRepository
-// 	// memberRepo         MemberRepository
-// 	// cachedMemberRepo   CachedMemberRepository
-// 	// messageRepo        MessageRepository
-// 	// cachedMessageRepo  CachedMessageRepository
-// 	// reactionRepo       ReactionRepository
-// 	// outboxRepo         OutboxRepository
-// 	// presenceCache      PresenceCache
-// 	// relationRepo       RelationRepository
-// 	// cachedRelationRepo CachedRelationRepository
-// 	userRepo       UserRepository
-// 	cachedUserRepo CachedUserRepository
-// 	// tx                 TX
-// }
-
-// func NewService(
-// 	// channelRepo ChannelRepository,
-// 	// cachedChannelRepo CachedChannelRepository,
-// 	// memberRepo MemberRepository,
-// 	// cachedMemberRepo CachedMemberRepository,
-// 	// messageRepo MessageRepository,
-// 	// cachedMessageRepo CachedMessageRepository,
-// 	// reactionRepo ReactionRepository,
-// 	// outboxRepo OutboxRepository,
-// 	// presenceCache PresenceCache,
-// 	// relationRepo RelationRepository,
-// 	// cachedRelationRepo CachedRelationRepository,
-// 	userRepo UserRepository,
-// 	cachedUserRepo CachedUserRepository,
-// 	// tx TX,
-// ) *Service {
-// 	return &Service{
-// 		// channelRepo:        channelRepo,
-// 		// cachedChannelRepo:  cachedChannelRepo,
-// 		// memberRepo:         memberRepo,
-// 		// cachedMemberRepo:   cachedMemberRepo,
-// 		// messageRepo:        messageRepo,
-// 		// cachedMessageRepo:  cachedMessageRepo,
-// 		// reactionRepo:       reactionRepo,
-// 		// outboxRepo:         outboxRepo,
-// 		// presenceCache:      presenceCache,
-// 		// relationRepo:       relationRepo,
-// 		// cachedRelationRepo: cachedRelationRepo,
-// 		userRepo:       userRepo,
-// 		cachedUserRepo: cachedUserRepo,
-// 		// tx:                 tx,
-// 	}
-// }
-
-// func getMessagesCursor(
-// 	actorLastReadID *uuid.UUID,
-// 	fallbackMessageID *uuid.UUID,
-// ) (*uuid.UUID, int, int) {
-// 	if fallbackMessageID != nil {
-// 		return fallbackMessageID, channel.MessageListBeforeLimit, channel.MessageListAfterLimit
-// 	}
-
-// 	if actorLastReadID != nil {
-// 		return actorLastReadID, channel.MessageListBeforeLimit, channel.MessageListAfterLimit
-// 	}
-
-// 	return fallbackMessageID, channel.MessageListLimit, 0
-// }
-
-// func getMemberChannelIDs(members []*channel.Member) []uuid.UUID {
-// 	channelIDs := make([]uuid.UUID, 0, len(members))
-
-// 	for _, m := range members {
-// 		if m == nil {
-// 			continue
-// 		}
-// 		channelIDs = append(channelIDs, m.ChannelID)
-// 	}
-
-// 	return channelIDs
-// }
-
-// // Bootstrap fetches all channel data needed to load a channel, including details, members, and messages.
-// func (s *Service) Bootstrap(ctx context.Context, userID uuid.UUID, channelID, messageID *uuid.UUID) (*Result, error) {
-// 	user, err := s.cachedUserRepo.Get(ctx, userID)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	friends, err := s.cachedRelationRepo.GetFriends(ctx, userID)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	friendIDs := make([]uuid.UUID, 0, len(friends))
-// 	seenPeers := make(map[uuid.UUID]struct{}, len(friends))
-
-// 	for friendID := range friends {
-// 		friendIDs = append(friendIDs, friendID)
-// 		seenPeers[friendID] = struct{}{}
-// 	}
-
-// 	var (
-// 		pendingIDs []uuid.UUID
-// 		pendingErr error
-// 	)
-
-// 	pendingIDs, pendingErr = s.cachedRelationRepo.GetPendingIDs(ctx, userID)
-// 	if pendingErr != nil {
-// 		return nil, fmt.Errorf("failed to fetch pending IDs: %w", pendingErr)
-// 	}
-
-// 	userMembers, err := s.cachedMemberRepo.ListVisibleByUserID(ctx, userID, 100)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	memberChannelIDs := getMemberChannelIDs(userMembers)
-// 	channels, err := s.cachedChannelRepo.GetBatch(ctx, memberChannelIDs)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	channelMembersMap, err := s.cachedMemberRepo.GetBatchByChannelIDs(ctx, memberChannelIDs)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	channelPeerIDsMap := make(map[uuid.UUID][]uuid.UUID, len(channelMembersMap))
-// 	channelMemberIDsMap := make(map[uuid.UUID][]uuid.UUID, len(channelMembersMap))
-
-// 	for channelID, members := range channelMembersMap {
-// 		peerIDs := make([]uuid.UUID, 0, len(members))
-// 		memberIDs := make([]uuid.UUID, 0, len(members))
-
-// 		for _, member := range members {
-// 			mID := member.UserID
-// 			memberIDs = append(memberIDs, mID)
-
-// 			if mID == userID {
-// 				continue
-// 			}
-
-// 			peerIDs = append(peerIDs, mID)
-// 			seenPeers[mID] = struct{}{}
-// 		}
-
-// 		slices.SortFunc(peerIDs, func(a, b uuid.UUID) int {
-// 			return bytes.Compare(a[:], b[:])
-// 		})
-
-// 		channelPeerIDsMap[channelID] = peerIDs
-// 		channelMemberIDsMap[channelID] = memberIDs
-// 	}
-
-// 	// Extract all unique peer IDs (friends + channel peers)
-// 	dedupedPeerIDs := make([]uuid.UUID, 0, len(seenPeers))
-// 	for peerID := range seenPeers {
-// 		dedupedPeerIDs = append(dedupedPeerIDs, peerID)
-// 	}
-
-// 	peers, err := s.cachedUserRepo.GetBatch(ctx, dedupedPeerIDs)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	peerPresences, err := s.presenceCache.GetBatchPresence(ctx, dedupedPeerIDs)
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	getDisplayName := func(id uuid.UUID) string {
-// 		if id == userID && user != nil {
-// 			return user.DisplayName
-// 		}
-// 		if u, ok := peers[id]; ok {
-// 			return u.DisplayName
-// 		}
-// 		return ""
-// 	}
-
-// 	for _, memberIDs := range channelMemberIDsMap {
-// 		slices.SortFunc(memberIDs, func(a, b uuid.UUID) int {
-// 			nameA := strings.ToLower(getDisplayName(a))
-// 			nameB := strings.ToLower(getDisplayName(b))
-
-// 			if nameA != nameB {
-// 				return strings.Compare(nameA, nameB)
-// 			}
-// 			// Fallback tie-breaker by UUIDv7 ascending
-// 			return bytes.Compare(a[:], b[:])
-// 		})
-// 	}
-
-// 	// 1. Sort friendIDs by display name ascending (case-insensitive)
-// 	slices.SortFunc(friendIDs, func(a, b uuid.UUID) int {
-// 		nameA := strings.ToLower(getDisplayName(a))
-// 		nameB := strings.ToLower(getDisplayName(b))
-
-// 		if nameA != nameB {
-// 			return strings.Compare(nameA, nameB)
-// 		}
-// 		// Fallback tie-breaker by UUIDv7 ascending
-// 		return bytes.Compare(a[:], b[:])
-// 	})
-
-// 	// 2. Sort pendingIDs by UUIDv7 descending (newest first)
-// 	slices.SortFunc(pendingIDs, func(a, b uuid.UUID) int {
-// 		return bytes.Compare(b[:], a[:])
-// 	})
-
-// 	// 3. Map userMembers by ChannelID for O(1) lookup in sortSidebar
-// 	userMembersMap := make(map[uuid.UUID]*channel.Member, len(userMembers))
-// 	for _, m := range userMembers {
-// 		userMembersMap[m.ChannelID] = m
-// 	}
-
-// 	// 4. Convert channels map to a slice for sorting
-// 	sidebarChannels := make([]*channel.Channel, 0, len(channels))
-// 	for _, c := range channels {
-// 		sidebarChannels = append(sidebarChannels, c)
-// 	}
-
-// 	// 5. In-place sort channels according to sidebar criteria
-// 	sortSidebar(sidebarChannels, userMembersMap)
-
-// 	// 6. Extract sorted channel IDs
-// 	sidebarIDs := make([]uuid.UUID, len(sidebarChannels))
-// 	for i, c := range sidebarChannels {
-// 		sidebarIDs[i] = c.ID
-// 	}
-
-// 	var (
-// 		messages      []*channel.Message
-// 		hasMoreBefore bool
-// 		hasMoreAfter  bool
-// 		messagesErr   error
-// 	)
-
-// 	if channelID != nil {
-// 		userMember := userMembersMap[*channelID]
-// 		var actorLastReadID uuid.UUID
-// 		if userMember != nil {
-// 			actorLastReadID = *userMember.LastReadMessageID
-// 		}
-
-// 		msgCursor, beforeLimit, afterLimit := getMessagesCursor(&actorLastReadID, messageID)
-
-// 		messages, hasMoreBefore, hasMoreAfter, messagesErr = s.cachedMessageRepo.ListAroundByChannelID(
-// 			ctx,
-// 			*channelID,
-// 			*msgCursor,
-// 			beforeLimit,
-// 			afterLimit,
-// 		)
-// 		if messagesErr != nil {
-// 			return nil, fmt.Errorf("failed to fetch messages: %w", messagesErr)
-// 		}
-// 	}
-
-// 	return &Result{
-// 		User:                  user,
-// 		Friends:               friends,
-// 		UserMembers:           userMembersMap,
-// 		Channels:              channels,
-// 		ChannelPeerIDs:        channelPeerIDsMap,
-// 		ChannelMemberIDs:      channelMemberIDsMap,
-// 		FriendIDs:             friendIDs,
-// 		PendingIDs:            pendingIDs,
-// 		SidebarIDs:            sidebarIDs,
-// 		Peers:                 peers,
-// 		PeerPresences:         peerPresences,
-// 		Messages:              messages,
-// 		HasMoreMessagesBefore: hasMoreBefore,
-// 		HasMoreMessagesAfter:  hasMoreAfter,
-// 	}, nil
-// }

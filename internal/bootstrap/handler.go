@@ -34,6 +34,7 @@ type bootstrapResponse struct {
 	OutgoingPendingIDs []uuid.UUID                       `json:"outgoingPendingIds"`
 	IncomingPendingIDs []uuid.UUID                       `json:"incomingPendingIds"`
 	FriendIDs          []uuid.UUID                       `json:"friendIds"`
+	FriendChannelIDs   map[uuid.UUID]uuid.UUID           `json:"friendChannelIds"`
 	OutgoingBlockIDs   []uuid.UUID                       `json:"outgoingBlockIds"`
 	UserMembers        map[uuid.UUID]*channel.MemberDTO  `json:"userChannelMembers"`
 	Channels           map[uuid.UUID]*channel.ChannelDTO `json:"channels"`
@@ -61,6 +62,7 @@ func (h *Handler) bootstrap(w http.ResponseWriter, r *http.Request) error {
 		OutgoingPendingIDs: result.OutgoingPendingIDs,
 		IncomingPendingIDs: result.IncomingPendingIDs,
 		FriendIDs:          result.FriendIDs,
+		FriendChannelIDs:   result.FriendChannelIDs,
 		OutgoingBlockIDs:   result.OutgoingBlockIDs,
 		UserMembers:        channel.NewMemberDTOsMap(result.UserMembers),
 		Channels:           channel.NewDTOsMap(result.Channels),

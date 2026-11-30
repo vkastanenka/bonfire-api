@@ -29,6 +29,7 @@ type UserDataResult struct {
 	IncomingPendingIDs  []uuid.UUID
 	IncomingPendingMiss bool
 	FriendIDs           []uuid.UUID
+	FriendChannelIDs    map[uuid.UUID]uuid.UUID
 	FriendMiss          bool
 	OutgoingBlockIDs    []uuid.UUID
 	OutgoingBlockMiss   bool
@@ -41,7 +42,7 @@ func (c *Cache) GetUserData(ctx context.Context, userID uuid.UUID) (*UserDataRes
 
 	outgoingPendingsCmd := pipe.SMembers(ctx, relation.UserOutgoingPendingsKey(userID))
 	incomingPendingsCmd := pipe.SMembers(ctx, relation.UserIncomingPendingsKey(userID))
-	friendsCmd := pipe.SMembers(ctx, relation.UserFriendsKey(userID))
+	friendChannelsCmd := pipe.HGetAll(ctx, relation.UserFriendChannelsKey(userID))
 	outgoingBlocksCmd := pipe.SMembers(ctx, relation.UserOutgoingBlocksKey(userID))
 	channelMembersCmd := pipe.HGetAll(ctx, channel.UserChannelMembersKey(userID))
 
@@ -66,11 +67,30 @@ func (c *Cache) GetUserData(ctx context.Context, userID uuid.UUID) (*UserDataRes
 		out.IncomingPendingIDs = incomingIDs
 	}
 
-	friendIDs, ok := parseUUIDStrings(friendsCmd.Val())
-	if !ok {
+	rawFriendChannels, fcErr := friendChannelsCmd.Result()
+	if fcErr != nil || len(rawFriendChannels) == 0 {
 		out.FriendMiss = true
 	} else {
-		out.FriendIDs = friendIDs
+		parsedFriendIDs := make([]uuid.UUID, 0, len(rawFriendChannels))
+		parsedFriendChannels := make(map[uuid.UUID]uuid.UUID, len(rawFriendChannels))
+		for friendStr, chStr := range rawFriendChannels {
+			friendID, fErr := uuid.Parse(friendStr)
+			chID, cErr := uuid.Parse(chStr)
+			if fErr != nil || cErr != nil || friendID == uuid.Nil || chID == uuid.Nil {
+				continue
+			}
+			if _, exists := parsedFriendChannels[friendID]; !exists {
+				parsedFriendIDs = append(parsedFriendIDs, friendID)
+			}
+			parsedFriendChannels[friendID] = chID
+		}
+
+		if len(parsedFriendIDs) == 0 {
+			out.FriendMiss = true
+		} else {
+			out.FriendIDs = parsedFriendIDs
+			out.FriendChannelIDs = parsedFriendChannels
+		}
 	}
 
 	blockIDs, ok := parseUUIDStrings(outgoingBlocksCmd.Val())
@@ -261,7 +281,7 @@ type BackfillParams struct {
 	SetIncomingPendings bool
 	IncomingPendingIDs  []uuid.UUID
 	SetFriends          bool
-	FriendIDs           []uuid.UUID
+	FriendChannelIDs    map[uuid.UUID]uuid.UUID
 	SetOutgoingBlocks   bool
 	OutgoingBlockIDs    []uuid.UUID
 
@@ -310,8 +330,23 @@ func (c *Cache) Backfill(ctx context.Context, p BackfillParams) error {
 	if p.SetIncomingPendings {
 		queueSetIDs(relation.UserIncomingPendingsKey(p.UserID), p.IncomingPendingIDs, relation.UserPendingsTTL)
 	}
-	if p.SetFriends {
-		queueSetIDs(relation.UserFriendsKey(p.UserID), p.FriendIDs, relation.UserFriendsTTL)
+	if p.SetFriends && len(p.FriendChannelIDs) > 0 {
+		args := make([]any, 0, len(p.FriendChannelIDs)*2)
+		for friendID, chID := range p.FriendChannelIDs {
+			if friendID == uuid.Nil || chID == uuid.Nil {
+				continue
+			}
+			args = append(args, friendID.String(), chID.String())
+		}
+		if len(args) > 0 {
+			key := relation.UserFriendChannelsKey(p.UserID)
+			pipe.Del(ctx, key)
+			pipe.HSet(ctx, key, args...)
+			if relation.UserFriendsTTL > 0 {
+				pipe.Expire(ctx, key, relation.UserFriendsTTL)
+			}
+			queued++
+		}
 	}
 	if p.SetOutgoingBlocks {
 		queueSetIDs(relation.UserOutgoingBlocksKey(p.UserID), p.OutgoingBlockIDs, relation.UserBlocksTTL)

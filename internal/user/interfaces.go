@@ -20,7 +20,7 @@ type Broadcaster interface {
 }
 
 type CachedRelationRepository interface {
-	GetFriendIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	GetFriendChannels(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, map[uuid.UUID]uuid.UUID, error)
 }
 
 type OutboxRepository interface {

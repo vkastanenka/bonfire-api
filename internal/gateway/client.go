@@ -95,7 +95,7 @@ func (c *Client) StartPumps() {
 	}()
 }
 
-// writePump handles outbound network operations, batching, and heartbeats.
+// writePump handles outbound network operations and heartbeats.
 func (c *Client) writePump() {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
@@ -114,7 +114,7 @@ func (c *Client) writePump() {
 				c.sendCloseFrame()
 				return
 			}
-			if err := c.flushMessageBatch(message); err != nil {
+			if err := c.drainOutboundMessages(message); err != nil {
 				return
 			}
 
@@ -146,76 +146,40 @@ func (c *Client) sendCloseFrame() {
 	}
 }
 
-// flushMessageBatch writes the initial message and drains any additional queued messages into a slice.
-func (c *Client) flushMessageBatch(firstMsg []byte) error {
-	if err := c.Conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
-		slog.ErrorContext(c.ctx, "failed to set write deadline for message batch",
-			"user_id", c.UserID,
-			"session_id", c.SessionID,
-			"error", err,
-		)
+// drainOutboundMessages writes the initial message and any immediately queued messages as separate text frames.
+func (c *Client) drainOutboundMessages(firstMsg []byte) error {
+	if err := c.writeTextFrame(firstMsg); err != nil {
 		return err
 	}
 
-	w, err := c.Conn.NextWriter(websocket.TextMessage)
-	if err != nil {
-		slog.ErrorContext(c.ctx, "failed to acquire next WebSocket text writer",
-			"user_id", c.UserID,
-			"session_id", c.SessionID,
-			"error", err,
-		)
-		return err
-	}
-
-	messages := [][]byte{firstMsg}
-
-drainLoop:
 	for {
 		select {
 		case msg, ok := <-c.Send:
 			if !ok {
-				if closeErr := w.Close(); closeErr != nil {
-					slog.DebugContext(c.ctx, "failed to close writer on send channel close",
-						"user_id", c.UserID,
-						"session_id", c.SessionID,
-						"error", closeErr,
-					)
-				}
-				return fmt.Errorf("send channel closed during batch drain")
+				return fmt.Errorf("send channel closed during outbound drain")
 			}
-			messages = append(messages, msg)
-		default:
-			break drainLoop
-		}
-	}
-
-	for i, msg := range messages {
-		if i > 0 {
-			if _, err := w.Write([]byte{'\n'}); err != nil {
-				if closeErr := w.Close(); closeErr != nil {
-					slog.DebugContext(c.ctx, "failed to close writer after newline write error",
-						"user_id", c.UserID,
-						"session_id", c.SessionID,
-						"error", closeErr,
-					)
-				}
+			if err := c.writeTextFrame(msg); err != nil {
 				return err
 			}
-		}
-		if _, err := w.Write(msg); err != nil {
-			if closeErr := w.Close(); closeErr != nil {
-				slog.DebugContext(c.ctx, "failed to close writer after batch write error",
-					"user_id", c.UserID,
-					"session_id", c.SessionID,
-					"error", closeErr,
-				)
-			}
-			return err
+		default:
+			return nil
 		}
 	}
+}
 
-	if err := w.Close(); err != nil {
-		slog.ErrorContext(c.ctx, "failed to close WebSocket message writer",
+// writeTextFrame sends a single JSON message as its own WebSocket text frame.
+func (c *Client) writeTextFrame(msg []byte) error {
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+		slog.ErrorContext(c.ctx, "failed to set write deadline for text frame",
+			"user_id", c.UserID,
+			"session_id", c.SessionID,
+			"error", err,
+		)
+		return err
+	}
+
+	if err := c.Conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+		slog.ErrorContext(c.ctx, "failed to write websocket text frame",
 			"user_id", c.UserID,
 			"session_id", c.SessionID,
 			"error", err,

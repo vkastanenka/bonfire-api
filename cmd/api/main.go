@@ -134,6 +134,7 @@ func run(cfg *config.Config) error {
 	relationRepo := relation.NewRepository(dbStore)
 	userRepo := user.NewRepository(dbStore)
 
+	cachedRelationRepo := relation.NewCachedRepository(relationCache, relationRepo)
 	cachedUserRepo := user.NewCachedRepository(userCache, userRepo)
 
 	gatewayCache := gateway.NewCache(cacheClient)
@@ -165,6 +166,7 @@ func run(cfg *config.Config) error {
 		gatewayCache,
 		broadcaster,
 		pubsub,
+		relationCache,
 	)
 	relationSvc := relation.NewService(
 		relationCache,
@@ -181,6 +183,7 @@ func run(cfg *config.Config) error {
 		userCache,
 		userRepo,
 		cachedUserRepo,
+		cachedRelationRepo,
 		authCache,
 		broadcaster,
 		outboxRepo,
@@ -196,7 +199,7 @@ func run(cfg *config.Config) error {
 	userHandler := user.NewHandler(userSvc, bind)
 
 	wsHub := gateway.NewHub(gatewaySvc)
-	gateway.RegisterEvents(wsHub, broadcaster)
+	gateway.RegisterEvents(wsHub, broadcaster, relationCache)
 	go wsHub.Run(ctx)
 
 	gatewayHandler := gateway.NewHandler(wsHub, gatewaySvc, bind)

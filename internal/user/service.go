@@ -15,21 +15,23 @@ const anonymizeBatchLimit = 100
 const scheduleDeleteGracePeriod = 30 * 24 * time.Hour
 
 type Service struct {
-	cache        *Cache
-	repo         *Repository
-	cachedRepo   *CachedRepository
-	authCache    AuthCache
-	broadcaster  Broadcaster
-	outboxRepo   OutboxRepository
-	sessionCache SessionCache
-	sessionRepo  SessionRepository
-	tx           TX
+	cache              *Cache
+	repo               *Repository
+	cachedRepo         *CachedRepository
+	cachedRelationRepo CachedRelationRepository
+	authCache          AuthCache
+	broadcaster        Broadcaster
+	outboxRepo         OutboxRepository
+	sessionCache       SessionCache
+	sessionRepo        SessionRepository
+	tx                 TX
 }
 
 func NewService(
 	cache *Cache,
 	repo *Repository,
 	cachedRepo *CachedRepository,
+	cachedRelationRepo CachedRelationRepository,
 	authCache AuthCache,
 	broadcaster Broadcaster,
 	outboxRepo OutboxRepository,
@@ -38,15 +40,16 @@ func NewService(
 	tx TX,
 ) *Service {
 	return &Service{
-		cache:        cache,
-		repo:         repo,
-		cachedRepo:   cachedRepo,
-		authCache:    authCache,
-		broadcaster:  broadcaster,
-		outboxRepo:   outboxRepo,
-		sessionCache: sessionCache,
-		sessionRepo:  sessionRepo,
-		tx:           tx,
+		cache:              cache,
+		repo:               repo,
+		cachedRepo:         cachedRepo,
+		cachedRelationRepo: cachedRelationRepo,
+		authCache:          authCache,
+		broadcaster:        broadcaster,
+		outboxRepo:         outboxRepo,
+		sessionCache:       sessionCache,
+		sessionRepo:        sessionRepo,
+		tx:                 tx,
 	}
 }
 
@@ -463,22 +466,20 @@ func (s *Service) fetchValid(ctx context.Context, actorID uuid.UUID) (*User, err
 }
 
 func (s *Service) getBroadcastTargetIDs(ctx context.Context, actorID uuid.UUID) []uuid.UUID {
-	// friendIDs, err := s.cachedRelationRepo.GetFriendIDs(ctx, actorID)
-	// if err != nil {
-	// 	slog.WarnContext(ctx, "failed to fetch friend IDs for event broadcast, falling back to actor only",
-	// 		slog.String("user_id", actorID.String()),
-	// 		slog.Any("error", err),
-	// 	)
-	// 	friendIDs = nil
-	// }
+	friendIDs, _, err := s.cachedRelationRepo.GetFriendChannels(ctx, actorID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to fetch friend IDs for event broadcast, falling back to actor only",
+			slog.String("user_id", actorID.String()),
+			slog.Any("error", err),
+		)
+		friendIDs = nil
+	}
 
-	// targetIDs := make([]uuid.UUID, 0, len(friendIDs)+1)
-	// targetIDs = append(targetIDs, actorID)
-	// targetIDs = append(targetIDs, friendIDs...)
+	targetIDs := make([]uuid.UUID, 0, len(friendIDs)+1)
+	targetIDs = append(targetIDs, actorID)
+	targetIDs = append(targetIDs, friendIDs...)
 
-	// return targetIDs
-
-	return []uuid.UUID{actorID}
+	return targetIDs
 }
 
 func (s *Service) cacheDelete(ctx context.Context, userID uuid.UUID, action string) {

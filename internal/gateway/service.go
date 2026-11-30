@@ -3,47 +3,33 @@ package gateway
 import (
 	"bonfire-api/internal/redis"
 	"context"
+	"log/slog"
 
 	"github.com/google/uuid"
 )
-
-// const (
-// 	EventUpdatePresence = "user.update_presence"
-// )
-
-// type EventUpdatePresencePayload struct {
-// 	UserID   uuid.UUID `json:"userId"`
-// 	Presence Presence  `json:"presence"`
-// }
 
 func EventsPubSubChannel(id uuid.UUID) string {
 	return "gateway:" + id.String() + ":events"
 }
 
 type Service struct {
-	cache       *Cache
-	broadcaster *Broadcaster
-	pubsub      pubSub
-	// presenceCache PresenceCache
-	// relationCache RelationCache
-	// userCache     UserCache
+	cache         *Cache
+	broadcaster   *Broadcaster
+	pubsub        pubSub
+	relationCache relationCache
 }
 
 func NewService(
 	cache *Cache,
 	broadcaster *Broadcaster,
 	pubsub pubSub,
-	// presenceCache PresenceCache,
-	// relationCache RelationCache,
-	// userCache UserCache,
+	relationCache relationCache,
 ) *Service {
 	return &Service{
-		cache:       cache,
-		broadcaster: broadcaster,
-		pubsub:      pubsub,
-		// presenceCache: presenceCache,
-		// relationCache: relationCache,
-		// userCache:     userCache,
+		cache:         cache,
+		broadcaster:   broadcaster,
+		pubsub:        pubsub,
+		relationCache: relationCache,
 	}
 }
 
@@ -82,61 +68,61 @@ func (s *Service) RegisterClient(
 	hubID, userID, sessionID uuid.UUID,
 	p Presence,
 ) error {
-	_, err := s.cache.RegisterClient(ctx, hubID, userID, sessionID, p)
+	wasOffline, err := s.cache.RegisterClient(ctx, hubID, userID, sessionID, p)
 	if err != nil {
 		return err
 	}
 
-	// if wasOffline {
-	// 	friendIDs, err := s.relationCache.GetFriendIDs(ctx, userID)
-	// 	if err != nil {
-	// 		return err
-	// 	}
+	if wasOffline {
+		friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
+		if err != nil {
+			return err
+		}
 
-	// 	if len(friendIDs) == 0 {
-	// 		return nil
-	// 	}
+		if len(friendIDs) == 0 {
+			return nil
+		}
 
-	// 	payload := EventUpdatePresencePayload{
-	// 		UserID:   userID,
-	// 		Presence: p,
-	// 	}
+		payload := EventUserPresenceUpdatedPayload{
+			UserID:   userID.String(),
+			Presence: p.String(),
+		}
 
-	// 	broadcastErr := s.broadcaster.BroadcastToUsers(ctx, friendIDs, EventUpdatePresence, payload)
-	// 	if broadcastErr != nil {
-	// 		slog.ErrorContext(ctx, "failed to broadcast presence update on register", "user_id", userID, "error", broadcastErr)
-	// 	}
-	// }
+		broadcastErr := s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload)
+		if broadcastErr != nil {
+			slog.ErrorContext(ctx, "failed to broadcast presence update on register", "user_id", userID, "error", broadcastErr)
+		}
+	}
 
 	return nil
 }
 
 func (s *Service) UnregisterClient(ctx context.Context, hubID, userID, sessionID uuid.UUID) error {
-	_, err := s.cache.UnregisterClient(ctx, hubID, userID, sessionID)
+	wentOffline, err := s.cache.UnregisterClient(ctx, hubID, userID, sessionID)
 	if err != nil {
 		return err
 	}
 
-	// if wentOffline {
-	// 	friendIDs, err := s.relationCache.GetFriendIDs(ctx, userID)
-	// 	if err != nil {
-	// 		return err
-	// 	}
+	if wentOffline {
+		friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
+		if err != nil {
+			return err
+		}
 
-	// 	if len(friendIDs) == 0 {
-	// 		return nil
-	// 	}
+		if len(friendIDs) == 0 {
+			return nil
+		}
 
-	// 	payload := EventUpdatePresencePayload{
-	// 		UserID:   userID,
-	// 		Presence: PresenceOffline,
-	// 	}
+		payload := EventUserPresenceUpdatedPayload{
+			UserID:   userID.String(),
+			Presence: PresenceOffline.String(),
+		}
 
-	// 	broadcastErr := s.broadcaster.BroadcastToUsers(ctx, friendIDs, EventUpdatePresence, payload)
-	// 	if broadcastErr != nil {
-	// 		slog.ErrorContext(ctx, "failed to broadcast presence update on unregister", "user_id", userID, "error", broadcastErr)
-	// 	}
-	// }
+		broadcastErr := s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload)
+		if broadcastErr != nil {
+			slog.ErrorContext(ctx, "failed to broadcast presence update on unregister", "user_id", userID, "error", broadcastErr)
+		}
+	}
 
 	return nil
 }

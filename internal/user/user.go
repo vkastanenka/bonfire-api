@@ -203,14 +203,17 @@ func (u *User) touch(at time.Time) {
 }
 
 type DTO struct {
-	ID          uuid.UUID `json:"id"`
-	Username    string    `json:"username"`
-	DisplayName string    `json:"displayName"`
-	AvatarURL   *string   `json:"avatarUrl,omitempty"`
-	Bio         *string   `json:"bio,omitempty"`
-	BannerColor *string   `json:"bannerColor,omitempty"`
-	IsDisabled  bool      `json:"isDisabled"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID                     uuid.UUID         `json:"id"`
+	Username               string            `json:"username"`
+	DisplayName            string            `json:"displayName"`
+	AvatarURL              *string           `json:"avatarUrl,omitempty"`
+	Bio                    *string           `json:"bio,omitempty"`
+	BannerColor            *string           `json:"bannerColor,omitempty"`
+	PreferredPresence      *gateway.Presence `json:"preferredPresence,omitempty"`
+	PreferredPresenceUntil *time.Time        `json:"preferredPresenceUntil,omitempty"`
+	IsDisabled             bool              `json:"isDisabled"`
+	CreatedAt              time.Time         `json:"createdAt"`
+	UpdatedAt              time.Time         `json:"updatedAt"`
 }
 
 func NewDTO(u *User) *DTO {
@@ -218,14 +221,17 @@ func NewDTO(u *User) *DTO {
 		return nil
 	}
 	return &DTO{
-		ID:          u.ID,
-		Username:    u.Username,
-		DisplayName: u.DisplayName,
-		AvatarURL:   u.AvatarURL,
-		Bio:         u.Bio,
-		BannerColor: u.BannerColor,
-		IsDisabled:  u.IsDisabled(),
-		CreatedAt:   u.CreatedAt,
+		ID:                     u.ID,
+		Username:               u.Username,
+		DisplayName:            u.DisplayName,
+		AvatarURL:              u.AvatarURL,
+		Bio:                    u.Bio,
+		BannerColor:            u.BannerColor,
+		PreferredPresence:      u.PreferredPresence,
+		PreferredPresenceUntil: u.PreferredPresenceUntil,
+		IsDisabled:             u.IsDisabled(),
+		CreatedAt:              u.CreatedAt,
+		UpdatedAt:              u.UpdatedAt,
 	}
 }
 

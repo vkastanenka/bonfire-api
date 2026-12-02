@@ -9,6 +9,14 @@ import (
 	redisdriver "github.com/redis/go-redis/v9"
 )
 
+// /*
+// Change to channel meta key
+// */
+
+// func ChannelMembersKey(id uuid.UUID) string {
+// 	return "channel:" + "{" + id.String() + "}" + ":members"
+// }
+
 const (
 	ChannelTTL = 24 * time.Hour
 )

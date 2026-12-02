@@ -97,7 +97,11 @@ UPDATE
     channel_members
 SET
     is_visible = @is_visible::boolean,
-    updated_at = @updated_at::timestamptz
+    updated_at = CASE WHEN is_visible = @is_visible::boolean THEN
+        updated_at
+    ELSE
+        @updated_at::timestamptz
+    END
 WHERE
     channel_id = @channel_id::uuid
     AND user_id = @user_id::uuid
@@ -108,18 +112,48 @@ RETURNING
 UPDATE
     channel_members
 SET
-    last_read_message_id = sqlc.narg('last_read_message_id')::uuid,
-    last_read_message_at = @last_read_message_at::timestamptz,
-    mention_count = CASE WHEN sqlc.narg('mention_count')::int IS NOT NULL THEN
-        sqlc.narg('mention_count')::int
+    last_read_message_id = CASE WHEN last_read_message_id IS NULL
+        OR @last_read_message_id::uuid >= last_read_message_id THEN
+        @last_read_message_id::uuid
+    ELSE
+        last_read_message_id
+    END,
+    last_read_message_at = CASE WHEN last_read_message_id IS NULL
+        OR @last_read_message_id::uuid >= last_read_message_id THEN
+        @last_read_message_at::timestamptz
+    ELSE
+        last_read_message_at
+    END,
+    mention_count = CASE WHEN (last_read_message_id IS NULL
+        OR @last_read_message_id::uuid >= last_read_message_id)
+        AND @last_read_message_id::uuid IS NOT DISTINCT FROM (
+            SELECT
+                channels.last_message_id
+            FROM
+                channels
+            WHERE
+                channels.id = channel_members.channel_id) THEN
+        0
     ELSE
         mention_count
     END,
-    updated_at = @updated_at::timestamptz
+    updated_at = CASE WHEN last_read_message_id IS NULL
+        OR @last_read_message_id::uuid >= last_read_message_id THEN
+        @updated_at::timestamptz
+    ELSE
+        updated_at
+    END
 WHERE
     channel_id = @channel_id::uuid
     AND user_id = @user_id::uuid
-    AND @last_read_message_at::timestamptz >= last_read_message_at
+    AND EXISTS (
+        SELECT
+            1
+        FROM
+            messages
+        WHERE
+            messages.id = @last_read_message_id::uuid
+            AND messages.channel_id = @channel_id::uuid)
 RETURNING
     channel_members.*;
 
@@ -128,7 +162,11 @@ UPDATE
     channel_members
 SET
     muted_until = sqlc.narg('muted_until')::timestamptz,
-    updated_at = @updated_at::timestamptz
+    updated_at = CASE WHEN muted_until IS NOT DISTINCT FROM sqlc.narg('muted_until')::timestamptz THEN
+        updated_at
+    ELSE
+        @updated_at::timestamptz
+    END
 WHERE
     channel_id = @channel_id::uuid
     AND user_id = @user_id::uuid
@@ -139,8 +177,16 @@ RETURNING
 UPDATE
     channel_members
 SET
-    pinned_at = sqlc.narg('pinned_at')::timestamptz,
-    updated_at = @updated_at::timestamptz
+    pinned_at = CASE WHEN sqlc.narg('pinned_at')::timestamptz IS NULL THEN
+        NULL
+    ELSE
+        COALESCE(pinned_at, sqlc.narg('pinned_at')::timestamptz)
+    END,
+    updated_at = CASE WHEN (pinned_at IS NULL) =(sqlc.narg('pinned_at')::timestamptz IS NULL) THEN
+        updated_at
+    ELSE
+        @updated_at::timestamptz
+    END
 WHERE
     channel_id = @channel_id::uuid
     AND user_id = @user_id::uuid

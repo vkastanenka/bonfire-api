@@ -3,6 +3,8 @@ package redis
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -491,6 +493,206 @@ func DeleteSetPipelined(
 
 	return nil
 }
+
+// LoadedField marks a hash as fully populated; it can never collide with a UUID field.
+const LoadedField = "_loaded"
+
+// maxLoadedHashFields is a safety net above the hash map limit; larger sets skip the cache.
+const maxLoadedHashFields = 2000
+
+// ReplaceLoadedHash atomically replaces the hash at key with data plus the LoadedField sentinel.
+// It never merges, a nil or empty data map caches "loaded but empty", ttl must be > 0,
+// and data larger than maxLoadedHashFields is rejected so callers can fall back to the DB.
+// The stored TTL is ttl plus up to 20% jitter.
+func ReplaceLoadedHash[T any](
+	ctx context.Context,
+	client redisdriver.Cmdable,
+	resource Resource,
+	key string,
+	data map[uuid.UUID]*T,
+	ttl time.Duration,
+	marshalFn func(*T) ([]byte, error),
+) error {
+	if err := validateTTL(resource, key, ttl); err != nil {
+		return err
+	}
+	if err := validateHashSize(resource, key, len(data)); err != nil {
+		return err
+	}
+
+	args, err := encodeFields(resource, key, data, marshalFn)
+	if err != nil {
+		return err
+	}
+	args = append(args, LoadedField, "1")
+
+	pipe := client.TxPipeline()
+	pipe.Unlink(ctx, key)
+	pipe.HSet(ctx, key, args...)
+	pipe.Expire(ctx, key, jitterTTL(ttl))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return NewError(err, resource)
+	}
+	return nil
+}
+
+// GetLoadedHash reads a hash written by ReplaceLoadedHash.
+// loaded=false means cold (missing key or no sentinel): fall back to the DB and repopulate.
+// loaded=true with an empty map means the hash was fully loaded and has no entries.
+// Any undecodable field returns an error rather than a partial result.
+func GetLoadedHash[T any](
+	ctx context.Context,
+	client redisdriver.Cmdable,
+	resource Resource,
+	key string,
+	unmarshalFn func([]byte) (*T, error),
+) (map[uuid.UUID]*T, bool, error) {
+	raw, err := client.HGetAll(ctx, key).Result()
+	if err != nil {
+		return nil, false, NewError(err, resource)
+	}
+
+	// No sentinel means cold or partial, so never trust the contents.
+	if _, ok := raw[LoadedField]; !ok {
+		return nil, false, nil
+	}
+
+	data := make(map[uuid.UUID]*T, len(raw)-1) // -1 for the sentinel
+	for field, val := range raw {
+		if field == LoadedField {
+			continue
+		}
+		id, entity, err := decodeField(resource, key, field, val, unmarshalFn)
+		if err != nil {
+			return nil, false, err
+		}
+		data[id] = entity
+	}
+	return data, true, nil
+}
+
+// Remove deletes keys without blocking Redis; missing keys are not an error.
+func Remove(ctx context.Context, client redisdriver.Cmdable, resource Resource, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := client.Unlink(ctx, keys...).Err(); err != nil {
+		return NewError(err, resource)
+	}
+	return nil
+}
+
+// encodeField validates and marshals one hash entry; errors carry resource, key and field.
+func encodeField[T any](
+	resource Resource,
+	key string,
+	id uuid.UUID,
+	entity *T,
+	marshalFn func(*T) ([]byte, error),
+) ([]byte, error) {
+	if entity == nil {
+		return nil, ErrResourceNil().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("field", id.String())
+	}
+	raw, err := marshalFn(entity)
+	if err != nil {
+		return nil, ErrResourceMarshalFailed().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("field", id.String()).
+			Wrap(err)
+	}
+	return raw, nil
+}
+
+// encodeFields returns flat HSET args (field, value, ...) without the sentinel.
+func encodeFields[T any](
+	resource Resource,
+	key string,
+	data map[uuid.UUID]*T,
+	marshalFn func(*T) ([]byte, error),
+) ([]any, error) {
+	args := make([]any, 0, (len(data)+1)*2) // +1 leaves room for a sentinel
+	for id, entity := range data {
+		raw, err := encodeField(resource, key, id, entity, marshalFn)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, id.String(), raw)
+	}
+	return args, nil
+}
+
+// decodeField parses one hash entry; errors carry resource, key and field.
+func decodeField[T any](
+	resource Resource,
+	key string,
+	field string,
+	raw string,
+	unmarshalFn func([]byte) (*T, error),
+) (uuid.UUID, *T, error) {
+	id, err := uuid.Parse(field)
+	if err != nil {
+		return uuid.Nil, nil, ErrResourceInvalidField().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("field", field).
+			Wrap(err)
+	}
+	entity, err := unmarshalFn([]byte(raw))
+	if err != nil {
+		return uuid.Nil, nil, ErrResourceUnmarshalFailed().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("field", field).
+			Wrap(err)
+	}
+	if entity == nil {
+		return uuid.Nil, nil, ErrResourceNil().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("field", field)
+	}
+	return id, entity, nil
+}
+
+// jitterTTL adds up to 20% so keys written together don't expire together.
+func jitterTTL(ttl time.Duration) time.Duration {
+	spread := int64(ttl / 5)
+	if spread <= 0 {
+		return ttl
+	}
+	return ttl + time.Duration(rand.Int64N(spread))
+}
+
+// validateTTL returns an error if a provided TTL is not greater than 0.
+func validateTTL(resource Resource, key string, ttl time.Duration) error {
+	if ttl <= 0 {
+		return ErrResourceInvalidTTL().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("ttl", ttl.String())
+	}
+	return nil
+}
+
+// validateHashSize returns an error if a hash has more fields than maxLoadedHashFields.
+func validateHashSize(resource Resource, key string, fields int) error {
+	if fields > maxLoadedHashFields {
+		return ErrResourceTooLarge().
+			Meta("resource", resource.String()).
+			Meta("key", key).
+			Meta("fields", strconv.Itoa(fields)).
+			Meta("max", strconv.Itoa(maxLoadedHashFields))
+	}
+	return nil
+}
+
+/*
+OLD
+*/
 
 func GetHashMapKeyVals[T any](
 	ctx context.Context,

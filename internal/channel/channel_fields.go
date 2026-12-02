@@ -138,13 +138,16 @@ func (m MuteDuration) ToDuration() (time.Duration, bool) {
 	}
 }
 
+var MuteForeverUntil = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
 func (m MuteDuration) CalculateUntil(now time.Time) (*time.Time, error) {
 	if !m.IsValid() {
 		return nil, errs.Internal("Cannot calculate expiry for invalid duration.").
 			Meta("enum", "channel_mute_duration")
 	}
 	if m.IsForever() {
-		return nil, nil
+		until := MuteForeverUntil
+		return &until, nil
 	}
 
 	dur, _ := m.ToDuration()

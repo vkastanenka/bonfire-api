@@ -121,6 +121,7 @@ func run(cfg *config.Config) error {
 
 	authCache := auth.NewCache(cacheClient)
 	bootstrapCache := bootstrap.NewCache(cacheClient)
+	memberCache := channel.NewMemberCache(cacheClient)
 	sessionCache := auth.NewSessionCache(cacheClient)
 	shieldCache := shield.NewCache(cacheClient)
 	tokenCache := token.NewCache(cacheClient)
@@ -134,6 +135,7 @@ func run(cfg *config.Config) error {
 	relationRepo := relation.NewRepository(dbStore)
 	userRepo := user.NewRepository(dbStore)
 
+	cachedMemberRepo := channel.NewCachedMemberRepository(memberCache, memberRepo)
 	cachedRelationRepo := relation.NewCachedRepository(relationCache, relationRepo)
 	cachedUserRepo := user.NewCachedRepository(userCache, userRepo)
 
@@ -168,6 +170,12 @@ func run(cfg *config.Config) error {
 		pubsub,
 		relationCache,
 	)
+	memberSvc := channel.NewMemberService(
+		memberCache,
+		memberRepo,
+		cachedMemberRepo,
+		broadcaster,
+	)
 	relationSvc := relation.NewService(
 		relationCache,
 		relationRepo,
@@ -195,6 +203,7 @@ func run(cfg *config.Config) error {
 	authHandler := auth.NewHandler(authSvc, bind)
 	bootstrapHandler := bootstrap.NewHandler(bootstrapSvc, bind)
 	healthHandler := health.NewHandler(cacheClient, dbClient)
+	memberHandler := channel.NewMemberHandler(memberSvc, bind)
 	relationHandler := relation.NewHandler(relationSvc, bind)
 	userHandler := user.NewHandler(userSvc, bind)
 
@@ -229,6 +238,7 @@ func run(cfg *config.Config) error {
 			Bootstrap: bootstrapHandler,
 			Gateway:   gatewayHandler,
 			Health:    healthHandler,
+			Member:    memberHandler,
 			Relation:  relationHandler,
 			User:      userHandler,
 		},

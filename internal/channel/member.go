@@ -8,10 +8,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const (
-	MaxUserMemberships = 200
-)
-
 type Member struct {
 	ChannelID         uuid.UUID
 	UserID            uuid.UUID

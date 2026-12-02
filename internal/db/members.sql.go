@@ -394,18 +394,48 @@ const channelMemberUpdateLastReadMessage = `-- name: ChannelMemberUpdateLastRead
 UPDATE
     channel_members
 SET
-    last_read_message_id = $1::uuid,
-    last_read_message_at = $2::timestamptz,
-    mention_count = CASE WHEN $3::int IS NOT NULL THEN
-        $3::int
+    last_read_message_id = CASE WHEN last_read_message_id IS NULL
+        OR $1::uuid >= last_read_message_id THEN
+        $1::uuid
+    ELSE
+        last_read_message_id
+    END,
+    last_read_message_at = CASE WHEN last_read_message_id IS NULL
+        OR $1::uuid >= last_read_message_id THEN
+        $2::timestamptz
+    ELSE
+        last_read_message_at
+    END,
+    mention_count = CASE WHEN (last_read_message_id IS NULL
+        OR $1::uuid >= last_read_message_id)
+        AND $1::uuid IS NOT DISTINCT FROM (
+            SELECT
+                channels.last_message_id
+            FROM
+                channels
+            WHERE
+                channels.id = channel_members.channel_id) THEN
+        0
     ELSE
         mention_count
     END,
-    updated_at = $4::timestamptz
+    updated_at = CASE WHEN last_read_message_id IS NULL
+        OR $1::uuid >= last_read_message_id THEN
+        $3::timestamptz
+    ELSE
+        updated_at
+    END
 WHERE
-    channel_id = $5::uuid
-    AND user_id = $6::uuid
-    AND $2::timestamptz >= last_read_message_at
+    channel_id = $4::uuid
+    AND user_id = $5::uuid
+    AND EXISTS (
+        SELECT
+            1
+        FROM
+            messages
+        WHERE
+            messages.id = $1::uuid
+            AND messages.channel_id = $4::uuid)
 RETURNING
     channel_members.channel_id, channel_members.user_id, channel_members.last_read_message_id, channel_members.created_at, channel_members.updated_at, channel_members.last_read_message_at, channel_members.muted_until, channel_members.pinned_at, channel_members.mention_count, channel_members.is_visible
 `
@@ -413,7 +443,6 @@ RETURNING
 type ChannelMemberUpdateLastReadMessageParams struct {
 	LastReadMessageID pgtype.UUID        `json:"last_read_message_id"`
 	LastReadMessageAt pgtype.Timestamptz `json:"last_read_message_at"`
-	MentionCount      pgtype.Int4        `json:"mention_count"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	ChannelID         pgtype.UUID        `json:"channel_id"`
 	UserID            pgtype.UUID        `json:"user_id"`
@@ -423,7 +452,6 @@ func (q *Queries) ChannelMemberUpdateLastReadMessage(ctx context.Context, arg Ch
 	row := q.db.QueryRow(ctx, channelMemberUpdateLastReadMessage,
 		arg.LastReadMessageID,
 		arg.LastReadMessageAt,
-		arg.MentionCount,
 		arg.UpdatedAt,
 		arg.ChannelID,
 		arg.UserID,

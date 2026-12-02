@@ -167,22 +167,19 @@ func (r *MemberRepository) UpdateIsVisible(
 func (r *MemberRepository) UpdateLastReadMessage(
 	ctx context.Context,
 	channelID, userID uuid.UUID,
-	lastReadMessageID *uuid.UUID,
-	lastReadMessageAt, updatedAt time.Time,
-	mentionCount *int,
+	lastReadMessageID uuid.UUID,
+	now time.Time,
 ) (*Member, error) {
 	row, err := r.store.ChannelMemberUpdateLastReadMessage(ctx, db.ChannelMemberUpdateLastReadMessageParams{
 		ChannelID:         db.ToUUID(channelID),
 		UserID:            db.ToUUID(userID),
-		LastReadMessageID: db.ToUUIDPtr(lastReadMessageID),
-		LastReadMessageAt: db.ToTimestamptz(lastReadMessageAt),
-		MentionCount:      db.ToInt4Ptr(mentionCount),
-		UpdatedAt:         db.ToTimestamptz(updatedAt),
+		LastReadMessageID: db.ToUUID(lastReadMessageID),
+		LastReadMessageAt: db.ToTimestamptz(now),
+		UpdatedAt:         db.ToTimestamptz(now),
 	})
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceChannelMember)
 	}
-
 	return memberFromRow(row), nil
 }
 

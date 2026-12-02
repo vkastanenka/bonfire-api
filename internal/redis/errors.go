@@ -10,6 +10,10 @@ const (
 	ErrReasonCacheInternal           = "CACHE_INTERNAL_ERROR"
 	ErrReasonResourceUnmarshalFailed = "RESOURCE_UNMARSHAL_FAILED"
 	ErrReasonResourceMarshalFailed   = "RESOURCE_MARSHAL_FAILED"
+	ErrReasonResourceNil             = "RESOURCE_NIL"
+	ErrReasonInvalidTTL              = "INVALID_TTL"
+	ErrReasonResourceTooLarge        = "RESOURCE_TOO_LARGE"
+	ErrReasonResourceInvalidField    = "RESOURCE_INVALID_FIELD"
 )
 
 // ErrCacheCorrupted returns an Internal error when cached data fails deserialization or schema validation.
@@ -50,6 +54,27 @@ func ErrResourceUnmarshalFailed() *errs.Error {
 func ErrResourceMarshalFailed() *errs.Error {
 	return errs.Internal("Failed to marshal resource for cache.").
 		Reason(ErrReasonResourceMarshalFailed)
+}
+
+func ErrResourceNil() *errs.Error {
+	return errs.Internal("Data input includes a nil value.").
+		Reason(ErrReasonResourceNil)
+}
+
+func ErrResourceInvalidTTL() *errs.Error {
+	return errs.Internal("Data input includes a nil value.").
+		Reason(ErrReasonResourceNil)
+}
+
+func ErrResourceTooLarge() *errs.Error {
+	return errs.Internal("Data input exceeds the maximum cacheable size.").
+		Reason(ErrReasonResourceTooLarge)
+}
+
+// ErrResourceInvalidField is returned when a cached hash field isn't a valid UUID.
+func ErrResourceInvalidField() *errs.Error {
+	return errs.Internal("Cached hash contains an invalid field.").
+		Reason(ErrReasonResourceInvalidField)
 }
 
 // ErrWithResource attaches standard resource metadata matching the DB error pattern.

@@ -1,6 +1,17 @@
 package channel
 
-import "context"
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
+
+type Broadcaster interface {
+	ToUser(ctx context.Context, recipientID uuid.UUID, messageType string, payload any, excludeSessionIDs ...uuid.UUID) error
+	ToUserSession(ctx context.Context, userID uuid.UUID, sessionID uuid.UUID, messageType string, payload any) error
+	ToUserSessions(ctx context.Context, userID uuid.UUID, sessionIDs []uuid.UUID, messageType string, payload any) error
+	ToUsers(ctx context.Context, recipientIDs []uuid.UUID, messageType string, payload any, excludeSessionIDs ...uuid.UUID) error
+}
 
 // type PresenceCache interface {
 // 	Delete(ctx context.Context, id uuid.UUID) error

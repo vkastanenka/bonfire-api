@@ -1,5 +1,7 @@
 package channel
 
+import "context"
+
 // type PresenceCache interface {
 // 	Delete(ctx context.Context, id uuid.UUID) error
 // 	Get(ctx context.Context, userID uuid.UUID) (presence.Presence, error)
@@ -120,6 +122,6 @@ package channel
 // 	GetBatch(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*user.User, error)
 // }
 
-// type TX interface {
-// 	ExecTx(ctx context.Context, fn func(txCtx context.Context) error) error
-// }
+type TX interface {
+	ExecTx(ctx context.Context, fn func(txCtx context.Context) error) error
+}

@@ -1,6 +1,6 @@
 -- name: ChannelCreate :one
-INSERT INTO channels(id, last_message_id, owner_id, created_at, updated_at, last_message_at, type, name, icon_url)
-    VALUES (@id::uuid, sqlc.narg('last_message_id')::uuid, sqlc.narg('owner_id')::uuid, @created_at::timestamptz, @updated_at::timestamptz, @last_message_at::timestamptz, @type::smallint, sqlc.narg('name')::text, sqlc.narg('icon_url')::text)
+INSERT INTO channels(id, last_message_id, updated_at)
+    VALUES (@id::uuid, sqlc.narg('last_message_id')::uuid, @updated_at::timestamptz)
 RETURNING
     channels.*;
 
@@ -12,16 +12,26 @@ FROM
 WHERE
     id = @id::uuid;
 
--- name: ChannelGetForUpdate :one
+-- TODO: Confirm after implementations!
+-- name: ChannelGetForShare :one
+SELECT
+    channels.*
+FROM
+    channels
+WHERE
+    id = @id::uuid FOR SHARE;
+
+-- TODO: Confirm after implementations!
+-- name: ChannelGetForNoKeyUpdate :one
 SELECT
     channels.*
 FROM
     channels
 WHERE
     id = @id::uuid
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
--- name: ChannelGetBatch :many
+-- name: ChannelListByIDs :many
 SELECT
     channels.*
 FROM
@@ -29,25 +39,11 @@ FROM
 WHERE
     id = ANY (@ids::uuid[]);
 
--- name: ChannelUpdateGroup :one
-UPDATE
-    channels
-SET
-    name = sqlc.narg('name')::text,
-    icon_url = sqlc.narg('icon_url')::text,
-    updated_at = @updated_at::timestamptz
-WHERE
-    id = @id::uuid
-    AND type = 2
-RETURNING
-    channels.*;
-
 -- name: ChannelUpdateLastMessage :one
 UPDATE
     channels
 SET
     last_message_id = sqlc.narg('last_message_id')::uuid,
-    last_message_at = @last_message_at::timestamptz,
     updated_at = @updated_at::timestamptz
 WHERE
     id = @id::uuid

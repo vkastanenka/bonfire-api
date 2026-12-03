@@ -54,28 +54,27 @@ WHERE
 
 CREATE TABLE sessions(
     id uuid PRIMARY KEY,
-    user_id uuid NOT NULL CONSTRAINT fk_sessions_user REFERENCES users(id) ON DELETE CASCADE,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_seen_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at timestamptz NOT NULL,
     revoked_at timestamptz,
     client_ip inet NOT NULL,
-    refresh_token_hash bytea NOT NULL UNIQUE CONSTRAINT refresh_token_hash_length CHECK (octet_length(refresh_token_hash) = 32),
-    os text NOT NULL DEFAULT 'UNKNOWN' CONSTRAINT os_length CHECK (char_length(os) BETWEEN 1 AND 100),
-    client text NOT NULL DEFAULT 'UNKNOWN' CONSTRAINT client_length CHECK (char_length(client) BETWEEN 1 AND 100),
-    user_agent text NOT NULL CONSTRAINT user_agent_length CHECK (char_length(user_agent) BETWEEN 1 AND 1000)
+    refresh_token_hash bytea NOT NULL UNIQUE CHECK (octet_length(refresh_token_hash) = 32),
+    os text NOT NULL DEFAULT 'UNKNOWN' CHECK (char_length(os) BETWEEN 1 AND 100),
+    client text NOT NULL DEFAULT 'UNKNOWN' CHECK (char_length(client) BETWEEN 1 AND 100),
+    user_agent text NOT NULL DEFAULT 'UNKNOWN' CHECK (char_length(user_agent) BETWEEN 1 AND 1000)
 );
+
+CREATE INDEX idx_sessions_user_active ON sessions(user_id)
+WHERE
+    revoked_at IS NULL;
 
 CREATE INDEX idx_sessions_expires_at ON sessions(expires_at);
 
 CREATE INDEX idx_sessions_revoked_at ON sessions(revoked_at)
 WHERE
     revoked_at IS NOT NULL;
-
-CREATE INDEX idx_sessions_user_active ON sessions(user_id, expires_at, last_seen_at DESC)
-WHERE
-    revoked_at IS NULL;
 
 CREATE TABLE channels(
     id uuid PRIMARY KEY,
@@ -107,7 +106,7 @@ CREATE TABLE messages(
     nonce uuid NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     edited_at timestamptz,
-    content text CHECK (content ~ '\S' AND char_length(content) <= 4000),
+    content text NOT NULL CHECK (content ~ '\S' AND char_length(content) <= 4000),
     UNIQUE (author_id, channel_id, nonce)
 );
 

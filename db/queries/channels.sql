@@ -54,19 +54,3 @@ WHERE
 RETURNING
     channels.*;
 
--- name: ChannelUpdateOwnerID :one
-UPDATE
-    channels
-SET
-    owner_id = @owner_id::uuid,
-    updated_at = @updated_at::timestamptz
-WHERE
-    id = @id::uuid
-    AND type = 2
-RETURNING
-    channels.*;
-
--- name: ChannelDelete :exec
-DELETE FROM channels
-WHERE id = @id::uuid;
-

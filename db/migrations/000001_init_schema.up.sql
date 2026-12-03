@@ -97,14 +97,12 @@ CREATE TABLE channel_members(
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     muted_until timestamptz,
     pinned_at timestamptz,
-    mention_count int NOT NULL DEFAULT 0 CHECK (mention_count >= 0),
+    unread_count int NOT NULL DEFAULT 0 CHECK (unread_count >= 0),
     is_visible boolean NOT NULL DEFAULT TRUE,
     PRIMARY KEY (channel_id, user_id)
 );
 
-CREATE INDEX idx_channel_members_user_visible ON channel_members(user_id)
-WHERE
-    is_visible;
+CREATE INDEX idx_channel_members_user_id ON channel_members(user_id);
 
 CREATE TABLE messages(
     id uuid PRIMARY KEY,

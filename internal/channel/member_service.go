@@ -71,32 +71,6 @@ func (s *MemberService) UpdateLastReadMessage(ctx context.Context, channelID, us
 	return mem, nil
 }
 
-// UpdatePinnedAt updates a member's pinned at timestamp.
-func (s *MemberService) UpdatePinnedAt(ctx context.Context, channelID, userID uuid.UUID, isPinned bool) (*Member, error) {
-	var pinnedAt *time.Time
-	now := time.Now()
-
-	if isPinned {
-		pinnedAt = &now
-	}
-
-	mem, err := s.repo.UpdatePinnedAt(
-		ctx,
-		channelID,
-		userID,
-		pinnedAt,
-		now,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	s.invalidateIfVisible(ctx, mem)
-	s.broadcastToUser(ctx, mem.UserID, mem.ChannelID, MessageMemberPinnedAtUpdated,
-		newMessageMemberPinnedAtUpdatedPayload(mem.ChannelID, mem.PinnedAt, mem.UpdatedAt))
-	return mem, nil
-}
-
 // UpdateMutedUntil updates a member's muted until timestamp.
 func (s *MemberService) UpdateMutedUntil(
 	ctx context.Context,
@@ -133,6 +107,32 @@ func (s *MemberService) UpdateMutedUntil(
 	s.invalidateIfVisible(ctx, mem)
 	s.broadcastToUser(ctx, mem.UserID, mem.ChannelID, MessageMemberMutedUntilUpdated,
 		newMessageMemberMutedUntilUpdatedPayload(mem.ChannelID, mem.MutedUntil, mem.UpdatedAt))
+	return mem, nil
+}
+
+// UpdatePinnedAt updates a member's pinned at timestamp.
+func (s *MemberService) UpdatePinnedAt(ctx context.Context, channelID, userID uuid.UUID, isPinned bool) (*Member, error) {
+	var pinnedAt *time.Time
+	now := time.Now()
+
+	if isPinned {
+		pinnedAt = &now
+	}
+
+	mem, err := s.repo.UpdatePinnedAt(
+		ctx,
+		channelID,
+		userID,
+		pinnedAt,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	s.invalidateIfVisible(ctx, mem)
+	s.broadcastToUser(ctx, mem.UserID, mem.ChannelID, MessageMemberPinnedAtUpdated,
+		newMessageMemberPinnedAtUpdatedPayload(mem.ChannelID, mem.PinnedAt, mem.UpdatedAt))
 	return mem, nil
 }
 

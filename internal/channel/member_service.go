@@ -17,20 +17,17 @@ const (
 type MemberService struct {
 	cache       *MemberCache
 	repo        *MemberRepository
-	cachedRepo  *CachedMemberRepository
 	broadcaster Broadcaster
 }
 
 func NewMemberService(
 	cache *MemberCache,
 	repo *MemberRepository,
-	cachedRepo *CachedMemberRepository,
 	broadcaster Broadcaster,
 ) *MemberService {
 	return &MemberService{
 		cache:       cache,
 		repo:        repo,
-		cachedRepo:  cachedRepo,
 		broadcaster: broadcaster,
 	}
 }

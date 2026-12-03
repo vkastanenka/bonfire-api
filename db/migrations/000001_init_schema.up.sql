@@ -80,145 +80,69 @@ WHERE
 CREATE TABLE channels(
     id uuid PRIMARY KEY,
     last_message_id uuid,
-    owner_id uuid REFERENCES users(id),
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_message_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    type smallint NOT NULL DEFAULT 1 CONSTRAINT type_valid CHECK (type IN (1, 2)),
-    name text CHECK (char_length(name) BETWEEN 1 AND 100),
-    icon_url text CHECK (char_length(icon_url) BETWEEN 1 AND 2048),
-    CONSTRAINT owner_id_by_type CHECK ((type = 1 AND owner_id IS NULL) OR (type = 2 AND owner_id IS NOT NULL))
+    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_channels_last_message_id ON channels(last_message_id)
-WHERE
-    last_message_id IS NOT NULL;
-
-CREATE INDEX idx_channels_owner_id ON channels(owner_id)
-WHERE
-    owner_id IS NOT NULL;
-
 CREATE TABLE channel_members(
-    channel_id uuid NOT NULL CONSTRAINT fk_channel_members_channel REFERENCES channels(id) ON DELETE CASCADE,
-    user_id uuid NOT NULL CONSTRAINT fk_channel_members_user REFERENCES users(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     last_read_message_id uuid,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_read_message_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     muted_until timestamptz,
     pinned_at timestamptz,
-    mention_count int NOT NULL DEFAULT 0,
+    mention_count int NOT NULL DEFAULT 0 CHECK (mention_count >= 0),
     is_visible boolean NOT NULL DEFAULT TRUE,
-    CONSTRAINT channel_members_pkey PRIMARY KEY (channel_id, user_id)
+    PRIMARY KEY (channel_id, user_id)
 );
 
-CREATE INDEX idx_channel_members_last_read_message_id ON channel_members(last_read_message_id)
+CREATE INDEX idx_channel_members_user_visible ON channel_members(user_id)
 WHERE
-    last_read_message_id IS NOT NULL;
-
-CREATE INDEX idx_channel_members_user_sidebar ON channel_members(user_id, pinned_at DESC NULLS LAST, channel_id DESC)
-WHERE
-    is_visible = TRUE;
+    is_visible;
 
 CREATE TABLE messages(
     id uuid PRIMARY KEY,
-    channel_id uuid NOT NULL CONSTRAINT fk_messages_channel REFERENCES channels(id) ON DELETE CASCADE,
-    author_id uuid CONSTRAINT fk_messages_author REFERENCES users(id) ON DELETE SET NULL,
-    reply_to_message_id uuid CONSTRAINT fk_messages_reply_to REFERENCES messages(id) ON DELETE SET NULL,
-    forward_message_id uuid CONSTRAINT fk_messages_forward_message REFERENCES messages(id) ON DELETE SET NULL,
-    forward_channel_id uuid CONSTRAINT fk_messages_forward_channel REFERENCES channels(id) ON DELETE SET NULL,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    author_id uuid NOT NULL REFERENCES users(id),
+    nonce uuid NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     edited_at timestamptz,
-    pinned_at timestamptz,
-    type smallint NOT NULL DEFAULT 1 CONSTRAINT type_valid CHECK (type IN (1, 2, 3, 4, 5, 6, 7, 8, 9)),
-    content text CONSTRAINT content_length CHECK (content IS NULL OR char_length(trim(content)) BETWEEN 1 AND 4000),
-    metadata jsonb,
-    CONSTRAINT forward_valid CHECK ((forward_message_id IS NULL AND forward_channel_id IS NULL) OR (forward_message_id IS NOT NULL AND forward_channel_id IS NOT NULL))
+    content text CHECK (content ~ '\S' AND char_length(content) <= 4000),
+    UNIQUE (author_id, channel_id, nonce)
 );
 
-CREATE INDEX idx_messages_channel_id_id_desc ON messages(channel_id, id DESC);
-
-CREATE INDEX idx_messages_author_id ON messages(author_id)
-WHERE
-    author_id IS NOT NULL;
-
-CREATE INDEX idx_messages_reply_to_message_id ON messages(reply_to_message_id)
-WHERE
-    reply_to_message_id IS NOT NULL;
-
-CREATE INDEX idx_messages_forward_message_id ON messages(forward_message_id)
-WHERE
-    forward_message_id IS NOT NULL;
-
-CREATE INDEX idx_messages_forward_channel_id ON messages(forward_channel_id)
-WHERE
-    forward_channel_id IS NOT NULL;
-
-CREATE INDEX idx_messages_pinned_at_desc_id_desc ON messages(channel_id, pinned_at DESC, id DESC)
-WHERE
-    pinned_at IS NOT NULL;
-
-ALTER TABLE channels
-    ADD CONSTRAINT fk_channels_last_message_id FOREIGN KEY (last_message_id) REFERENCES messages(id) ON DELETE SET NULL;
-
-ALTER TABLE channel_members
-    ADD CONSTRAINT fk_channels_last_read_message_id FOREIGN KEY (last_read_message_id) REFERENCES messages(id) ON DELETE SET NULL;
-
-CREATE TABLE message_reactions(
-    message_id uuid NOT NULL CONSTRAINT fk_message_reactions_message REFERENCES messages(id) ON DELETE CASCADE,
-    user_id uuid NOT NULL CONSTRAINT fk_message_reactions_user REFERENCES users(id) ON DELETE CASCADE,
-    emoji text NOT NULL CONSTRAINT emoji_length CHECK (char_length(trim(emoji)) BETWEEN 1 AND 64),
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT message_reactions_pkey PRIMARY KEY (message_id, user_id, emoji)
-);
-
-CREATE INDEX idx_message_reactions_message_id_created_at ON message_reactions(message_id, created_at);
-
-CREATE INDEX idx_message_reactions_user_id ON message_reactions(user_id);
-
-CREATE TABLE message_attachments(
-    id uuid PRIMARY KEY,
-    message_id uuid NOT NULL CONSTRAINT fk_message_attachments_message REFERENCES messages(id) ON DELETE CASCADE,
-    file_name text NOT NULL CONSTRAINT file_name_validity CHECK (length(trim(file_name)) BETWEEN 1 AND 255),
-    content_type text NOT NULL CONSTRAINT content_type_validity CHECK (length(trim(content_type)) BETWEEN 1 AND 128),
-    url text NOT NULL CONSTRAINT url_validity CHECK (length(trim(url)) BETWEEN 3 AND 2048),
-    file_size bigint NOT NULL CONSTRAINT file_size_positive CHECK (file_size > 0),
-    width integer,
-    height integer,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX idx_message_attachments_message_id ON message_attachments(message_id, id);
+CREATE INDEX idx_messages_channel_id ON messages(channel_id, id DESC);
 
 CREATE TABLE relations(
-    user1_id uuid NOT NULL CONSTRAINT fk_relations_user1 REFERENCES users(id) ON DELETE CASCADE,
-    user2_id uuid NOT NULL CONSTRAINT fk_relations_user2 REFERENCES users(id) ON DELETE CASCADE,
-    actor_id uuid NOT NULL CONSTRAINT fk_relations_actor REFERENCES users(id) ON DELETE CASCADE,
-    channel_id uuid CONSTRAINT fk_relations_channel REFERENCES channels(id) ON DELETE CASCADE,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    type smallint NOT NULL CONSTRAINT type_valid CHECK (type IN (1, 2, 3)),
-    is_active boolean NOT NULL DEFAULT TRUE,
-    CONSTRAINT relations_pkey PRIMARY KEY (user1_id, user2_id),
-    CONSTRAINT user_order CHECK (user1_id < user2_id),
-    CONSTRAINT actor_must_be_participant CHECK (actor_id IN (user1_id, user2_id)),
-    CONSTRAINT channel_required_for_friends CHECK ((type = 2 AND channel_id IS NOT NULL) OR (type IN (1, 3)))
+    user1_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user2_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    actor_id uuid NOT NULL,
+    since timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    type smallint NOT NULL CONSTRAINT type_valid CHECK (type IN (1, 2)),
+    PRIMARY KEY (user1_id, user2_id),
+    CHECK (user1_id < user2_id),
+    CHECK (actor_id IN (user1_id, user2_id))
 );
 
-CREATE INDEX idx_relations_user1_type_created ON relations(user1_id, type, created_at DESC)
-WHERE
-    is_active = TRUE;
+CREATE INDEX idx_relations_user2 ON relations(user2_id);
 
-CREATE INDEX idx_relations_user2_type_created ON relations(user2_id, type, created_at DESC)
-WHERE
-    is_active = TRUE;
+CREATE TABLE user_blocks(
+    blocker_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    blocked_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (blocker_id, blocked_id),
+    CHECK (blocker_id <> blocked_id)
+);
 
-CREATE INDEX idx_relations_user1_blocks ON relations(user1_id, user2_id)
-WHERE
-    is_active = TRUE AND type = 3;
+CREATE INDEX idx_user_blocks_blocked ON user_blocks(blocked_id);
 
-CREATE INDEX idx_relations_user2_blocks ON relations(user2_id, user1_id)
-WHERE
-    is_active = TRUE AND type = 3;
+CREATE TABLE direct_channels(
+    user1_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user2_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
+    PRIMARY KEY (user1_id, user2_id),
+    CHECK (user1_id < user2_id)
+);
+
+CREATE INDEX idx_direct_channels_user2 ON direct_channels(user2_id);
 

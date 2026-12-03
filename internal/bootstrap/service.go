@@ -45,6 +45,11 @@ type Params struct {
 }
 
 type Result struct {
+	
+}
+
+
+type ResultOld struct {
 	User               *user.User
 	OutgoingPendingIDs []uuid.UUID
 	IncomingPendingIDs []uuid.UUID
@@ -59,7 +64,7 @@ type Result struct {
 	PeerPresences      map[uuid.UUID]gateway.Presence
 }
 
-func (s *Service) Bootstrap(ctx context.Context, p Params) (*Result, error) {
+func (s *Service) Bootstrap(ctx context.Context, p Params) (*ResultOld, error) {
 	backfill := BackfillParams{UserID: p.UserID}
 
 	s1, err := s.hydrateUserData(ctx, p.UserID, &backfill)

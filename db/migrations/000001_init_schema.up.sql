@@ -1,56 +1,53 @@
 CREATE EXTENSION IF NOT EXISTS citext;
 
-CREATE TABLE outbox_events(
-    id uuid PRIMARY KEY,
-    locked_by uuid,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    lease_expires_at timestamptz,
-    processed_at timestamptz,
-    attempts integer NOT NULL DEFAULT 0 CONSTRAINT attempts_non_negative CHECK (attempts >= 0),
-    max_attempts integer NOT NULL DEFAULT 5 CONSTRAINT max_attempts_positive CHECK (max_attempts > 0),
-    type text NOT NULL CONSTRAINT type_length CHECK (char_length(trim(type)) BETWEEN 1 AND 100),
-    last_error text CONSTRAINT last_error_length CHECK (last_error IS NULL OR char_length(trim(last_error)) BETWEEN 1 AND 4096),
-    payload jsonb NOT NULL CONSTRAINT payload_populated CHECK (payload != '{}'::jsonb AND payload != '[]'::jsonb),
-    CONSTRAINT payload_size_limit CHECK (octet_length(payload::text) < 102400),
-    CONSTRAINT attempts_limit CHECK (attempts <= max_attempts)
-);
-
-CREATE INDEX idx_outbox_events_claim ON outbox_events(next_attempt_at, lease_expires_at NULLS FIRST, id)
-WHERE
-    processed_at IS NULL AND attempts < max_attempts;
-
-CREATE INDEX idx_outbox_events_cleanup ON outbox_events(processed_at, id)
-WHERE
-    processed_at IS NOT NULL;
-
 CREATE TABLE users(
     id uuid PRIMARY KEY,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     verified_at timestamptz,
     disabled_at timestamptz,
     delete_scheduled_at timestamptz,
+    deleted_at timestamptz,
     preferred_presence_until timestamptz,
-    preferred_presence smallint CONSTRAINT preferred_presence_valid CHECK (preferred_presence IN (3, 4, 5)),
-    email citext NOT NULL CONSTRAINT users_email_key UNIQUE CONSTRAINT email_length CHECK (char_length(email) BETWEEN 3 AND 255),
-    username citext NOT NULL CONSTRAINT users_username_key UNIQUE CONSTRAINT username_length CHECK (char_length(username) BETWEEN 3 AND 32) CONSTRAINT username_valid CHECK (username NOT IN ('admin', 'root', 'support', 'system', 'moderator', 'bonfire')),
-    display_name citext NOT NULL CONSTRAINT display_name_length CHECK (char_length(display_name) BETWEEN 1 AND 32),
-    password_hash text NOT NULL CONSTRAINT password_hash_length CHECK (char_length(password_hash) BETWEEN 50 AND 255),
-    phone text CONSTRAINT phone_valid CHECK (phone ~ '^\+[1-9]\d{1,14}$'),
-    bio text CONSTRAINT bio_length CHECK (char_length(bio) <= 190),
-    avatar_url text CONSTRAINT avatar_url_length CHECK (char_length(avatar_url) <= 2048),
-    banner_color text CONSTRAINT banner_color_valid CHECK (banner_color ~* '^#[0-9a-f]{6}$')
+    preferred_presence smallint CHECK (preferred_presence IN (3, 4, 5)),
+    email citext NOT NULL UNIQUE CHECK (email ~ '^[^@\s]+@[^@\s]+$' AND char_length(email) <= 255),
+    username citext NOT NULL UNIQUE CHECK (username ~ '^[a-zA-Z0-9]+$' AND char_length(username) BETWEEN 3 AND 32) CHECK (username NOT IN ('admin', 'root', 'support', 'system', 'moderator', 'bonfire')),
+    display_name text NOT NULL CHECK (display_name ~ '\S' AND char_length(display_name) <= 32),
+    password_hash text NOT NULL CHECK (char_length(password_hash) BETWEEN 50 AND 255),
+    bio text CHECK (bio ~ '\S' AND char_length(bio) <= 190),
+    banner_color text CHECK (banner_color ~* '^#[0-9a-f]{6}$'),
+    CHECK (preferred_presence_until IS NULL OR preferred_presence IS NOT NULL),
+    CHECK (deleted_at IS NULL OR delete_scheduled_at IS NULL)
 );
 
 CREATE INDEX idx_users_delete_scheduled_at ON users(delete_scheduled_at)
 WHERE
     delete_scheduled_at IS NOT NULL;
 
-CREATE UNIQUE INDEX idx_users_phone_unique ON users(phone)
+CREATE TABLE outbox_events(
+    id uuid PRIMARY KEY,
+    locked_by uuid,
+    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    lease_expires_at timestamptz,
+    processed_at timestamptz,
+    dead_lettered_at timestamptz,
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts integer NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
+    type text NOT NULL CHECK (type ~ '\S' AND char_length(type) <= 100),
+    last_error text CHECK (last_error ~ '\S' AND char_length(last_error) <= 4096),
+    payload jsonb NOT NULL CHECK (payload NOT IN ('{}'::jsonb, '[]'::jsonb) AND octet_length(payload::text) < 102400),
+    CHECK (attempts <= max_attempts),
+    CHECK ((locked_by IS NULL) =(lease_expires_at IS NULL)),
+    CHECK (processed_at IS NULL OR dead_lettered_at IS NULL)
+);
+
+CREATE INDEX idx_outbox_events_claim ON outbox_events(next_attempt_at, id)
 WHERE
-    phone IS NOT NULL;
+    processed_at IS NULL AND dead_lettered_at IS NULL;
+
+CREATE INDEX idx_outbox_events_cleanup ON outbox_events(processed_at, id)
+WHERE
+    processed_at IS NOT NULL;
 
 CREATE TABLE sessions(
     id uuid PRIMARY KEY,
@@ -81,6 +78,16 @@ CREATE TABLE channels(
     last_message_id uuid,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE direct_channels(
+    user1_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user2_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
+    PRIMARY KEY (user1_id, user2_id),
+    CHECK (user1_id < user2_id)
+);
+
+CREATE INDEX idx_direct_channels_user2 ON direct_channels(user2_id);
 
 CREATE TABLE channel_members(
     channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
@@ -134,14 +141,4 @@ CREATE TABLE user_blocks(
 );
 
 CREATE INDEX idx_user_blocks_blocked ON user_blocks(blocked_id);
-
-CREATE TABLE direct_channels(
-    user1_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    user2_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    channel_id uuid NOT NULL UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
-    PRIMARY KEY (user1_id, user2_id),
-    CHECK (user1_id < user2_id)
-);
-
-CREATE INDEX idx_direct_channels_user2 ON direct_channels(user2_id);
 

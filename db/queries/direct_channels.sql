@@ -6,9 +6,9 @@ RETURNING
 
 -- name: DirectChannelGetByUserIDs :one
 SELECT
-    relations.*
+    direct_channels.*
 FROM
-    relations
+    direct_channels
 WHERE
     user1_id = LEAST(@user1_id::uuid, @user2_id::uuid)
     AND user2_id = GREATEST(@user1_id::uuid, @user2_id::uuid);

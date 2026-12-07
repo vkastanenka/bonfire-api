@@ -1,11 +1,6 @@
--- name: ChannelMemberCreateBatch :many
-INSERT INTO channel_members(channel_id, user_id, last_read_message_id, created_at, updated_at, pinned_at, muted_until, unread_count, is_visible)
-SELECT
-    *
-FROM
-    unnest(@channel_ids::uuid[], @user_ids::uuid[], @last_read_message_ids::uuid[], @created_ats::timestamptz[], @updated_ats::timestamptz[], @pinned_ats::timestamptz[], @muted_untils::timestamptz[], @unread_counts::int[], @is_visibles::boolean[])
-RETURNING
-    *;
+-- name: ChannelMemberCreateBatch :copyfrom
+INSERT INTO channel_members(channel_id, user_id, last_read_message_id, created_at, updated_at, muted_until, pinned_at, unread_count, is_visible)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: ChannelMemberGet :one
 SELECT
@@ -16,20 +11,17 @@ WHERE
     channel_id = @channel_id::uuid
     AND user_id = @user_id::uuid;
 
--- name: ChannelMemberListPeerIDsByChannelIDs :many
-SELECT
-    channel_id,
-    user_id
-FROM
-    channel_members
-WHERE
-    channel_id = ANY (@channel_ids::uuid[])
-    AND user_id <> @user_id::uuid;
-
 -- name: ChannelMemberListVisibleByUserID :many
 SELECT
     sqlc.embed(cm),
-    c.last_message_id
+    sqlc.embed(c),
+    COALESCE((
+        SELECT
+            array_agg(p.user_id ORDER BY p.user_id)
+        FROM channel_members p
+        WHERE
+            p.channel_id = cm.channel_id
+            AND p.user_id <> cm.user_id), '{}')::uuid[] AS peer_ids
 FROM
     channel_members cm
     JOIN channels c ON c.id = cm.channel_id

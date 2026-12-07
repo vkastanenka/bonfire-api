@@ -28,9 +28,20 @@ FROM
 WHERE
     username = $1;
 
--- name: UserGetBatch :many
+-- name: UserListPublicByIDs :many
 SELECT
-    users.*
+    id,
+    updated_at,
+    verified_at,
+    disabled_at,
+    delete_scheduled_at,
+    deleted_at,
+    preferred_presence_until,
+    preferred_presence,
+    username,
+    display_name,
+    bio,
+    banner_color
 FROM
     users
 WHERE

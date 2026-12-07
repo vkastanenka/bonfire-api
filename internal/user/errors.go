@@ -10,6 +10,7 @@ const (
 	ErrReasonPreferredPresenceDurationInvalid = "PREFERRED_PRESENCE_DURATION_INVALID"
 	ErrReasonPayloadRequired                  = "USER_PAYLOAD_REQUIRED"
 	ErrReasonUserDisabled                     = "USER_DISABLED"
+	ErrReasonUserDeleted                      = "USER_DELETED"
 	ErrReasonUserScheduledDeletion            = "USER_SCHEDULED_DELETION"
 )
 
@@ -44,6 +45,11 @@ func ErrJSONMarshalFailed() *errs.Error {
 func ErrUserDisabled() *errs.Error {
 	return errs.FailedPrecondition("User account is disabled.").
 		Reason(ErrReasonUserDisabled)
+}
+
+func ErrUserDeleted() *errs.Error {
+	return errs.FailedPrecondition("User account is deleted.").
+		Reason(ErrReasonUserDeleted)
 }
 
 func ErrUserScheduledDeletion() *errs.Error {

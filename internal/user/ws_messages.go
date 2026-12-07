@@ -64,17 +64,15 @@ type MessageProfileUpdatedPayload struct {
 	UserID      uuid.UUID `json:"userId"`
 	DisplayName string    `json:"displayName"`
 	Bio         *string   `json:"bio,omitempty"`
-	AvatarURL   *string   `json:"avatarUrl,omitempty"`
 	BannerColor *string   `json:"bannerColor,omitempty"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
-func newProfileUpdatedPayload(id uuid.UUID, displayName string, bio, avatarURL, bannerColor *string, updatedAt time.Time) MessageProfileUpdatedPayload {
+func newProfileUpdatedPayload(id uuid.UUID, displayName string, bio, bannerColor *string, updatedAt time.Time) MessageProfileUpdatedPayload {
 	return MessageProfileUpdatedPayload{
 		UserID:      id,
 		DisplayName: displayName,
 		Bio:         bio,
-		AvatarURL:   avatarURL,
 		BannerColor: bannerColor,
 		UpdatedAt:   updatedAt,
 	}

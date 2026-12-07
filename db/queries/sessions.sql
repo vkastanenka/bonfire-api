@@ -1,8 +1,8 @@
 -- name: SessionCreate :one
-INSERT INTO sessions(id, user_id, created_at, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent)
-    VALUES (@id::uuid, @user_id::uuid, @created_at::timestamptz, @updated_at::timestamptz, @last_seen_at::timestamptz, @expires_at::timestamptz, sqlc.narg('revoked_at')::timestamptz, @client_ip::inet, @refresh_token_hash::bytea, @os::text, @client::text, @user_agent::text)
+INSERT INTO sessions(id, user_id, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent)
+    VALUES (@id::uuid, @user_id::uuid, @updated_at::timestamptz, @last_seen_at::timestamptz, @expires_at::timestamptz, sqlc.narg('revoked_at')::timestamptz, @client_ip::inet, @refresh_token_hash::bytea, @os::text, @client::text, @user_agent::text)
 RETURNING
-    id, user_id, created_at, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent;
+    id, user_id, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent;
 
 -- name: SessionGet :one
 SELECT

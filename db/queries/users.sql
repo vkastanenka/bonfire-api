@@ -1,6 +1,6 @@
 -- name: UserCreate :one
-INSERT INTO users(id, email, username, display_name, password_hash, phone, bio, avatar_url, banner_color, preferred_presence, preferred_presence_until, verified_at, disabled_at, delete_scheduled_at, created_at, updated_at)
-    VALUES (@id::uuid, @email::citext, @username::citext, @display_name::citext, @password_hash::text, sqlc.narg('phone')::text, sqlc.narg('bio')::text, sqlc.narg('avatar_url')::text, sqlc.narg('banner_color')::text, sqlc.narg('preferred_presence')::smallint, sqlc.narg('preferred_presence_until')::timestamptz, sqlc.narg('verified_at')::timestamptz, sqlc.narg('disabled_at')::timestamptz, sqlc.narg('delete_scheduled_at')::timestamptz, @created_at::timestamptz, @updated_at::timestamptz)
+INSERT INTO users(id, email, username, display_name, password_hash, bio, banner_color, preferred_presence, preferred_presence_until, verified_at, disabled_at, delete_scheduled_at, deleted_at, updated_at)
+    VALUES (@id::uuid, @email::citext, @username::citext, @display_name::text, @password_hash::text, sqlc.narg('bio')::text, sqlc.narg('banner_color')::text, sqlc.narg('preferred_presence')::smallint, sqlc.narg('preferred_presence_until')::timestamptz, sqlc.narg('verified_at')::timestamptz, sqlc.narg('disabled_at')::timestamptz, sqlc.narg('delete_scheduled_at')::timestamptz, sqlc.narg('deleted_at')::timestamptz, @updated_at::timestamptz)
 RETURNING
     users.*;
 
@@ -67,17 +67,16 @@ UPDATE
 SET
     email = @email::citext,
     username = @username::citext,
-    display_name = @display_name::citext,
+    display_name = @display_name::text,
     password_hash = @password_hash::text,
-    phone = sqlc.narg('phone')::text,
     bio = sqlc.narg('bio')::text,
-    avatar_url = sqlc.narg('avatar_url')::text,
     banner_color = sqlc.narg('banner_color')::text,
     preferred_presence = sqlc.narg('preferred_presence')::smallint,
     preferred_presence_until = sqlc.narg('preferred_presence_until')::timestamptz,
     verified_at = sqlc.narg('verified_at')::timestamptz,
     disabled_at = sqlc.narg('disabled_at')::timestamptz,
     delete_scheduled_at = sqlc.narg('delete_scheduled_at')::timestamptz,
+    deleted_at = sqlc.narg('deleted_at')::timestamptz,
     updated_at = @updated_at::timestamptz
 WHERE
     id = @id::uuid
@@ -106,17 +105,6 @@ WHERE
 RETURNING
     users.*;
 
--- name: UserUpdatePhone :one
-UPDATE
-    users
-SET
-    phone = sqlc.narg('phone')::text,
-    updated_at = @updated_at::timestamptz
-WHERE
-    id = @id::uuid
-RETURNING
-    users.*;
-
 -- name: UserUpdatePasswordHash :one
 UPDATE
     users
@@ -132,9 +120,8 @@ RETURNING
 UPDATE
     users
 SET
-    display_name = @display_name::citext,
+    display_name = @display_name::text,
     bio = sqlc.narg('bio')::text,
-    avatar_url = sqlc.narg('avatar_url')::text,
     banner_color = sqlc.narg('banner_color')::text,
     updated_at = @updated_at::timestamptz
 WHERE
@@ -196,31 +183,29 @@ SET
     username = rows.username,
     display_name = rows.display_name,
     password_hash = rows.password_hash,
-    phone = rows.phone,
     bio = rows.bio,
-    avatar_url = rows.avatar_url,
     banner_color = rows.banner_color,
     preferred_presence = rows.preferred_presence,
     preferred_presence_until = rows.preferred_presence_until,
     verified_at = rows.verified_at,
     disabled_at = rows.disabled_at,
     delete_scheduled_at = rows.delete_scheduled_at,
+    deleted_at = rows.deleted_at,
     updated_at = rows.updated_at
 FROM
     jsonb_to_recordset(@payload::jsonb) AS rows (id uuid,
         email citext,
         username citext,
-        display_name citext,
+        display_name text,
         password_hash text,
-        phone text,
         bio text,
-        avatar_url text,
         banner_color text,
         preferred_presence smallint,
         preferred_presence_until timestamptz,
         verified_at timestamptz,
         disabled_at timestamptz,
         delete_scheduled_at timestamptz,
+        deleted_at timestamptz,
         updated_at timestamptz)
 WHERE
     u.id = rows.id

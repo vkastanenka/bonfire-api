@@ -12,10 +12,10 @@ import (
 )
 
 const userCreate = `-- name: UserCreate :one
-INSERT INTO users(id, email, username, display_name, password_hash, phone, bio, avatar_url, banner_color, preferred_presence, preferred_presence_until, verified_at, disabled_at, delete_scheduled_at, created_at, updated_at)
-    VALUES ($1::uuid, $2::citext, $3::citext, $4::citext, $5::text, $6::text, $7::text, $8::text, $9::text, $10::smallint, $11::timestamptz, $12::timestamptz, $13::timestamptz, $14::timestamptz, $15::timestamptz, $16::timestamptz)
+INSERT INTO users(id, email, username, display_name, password_hash, bio, banner_color, preferred_presence, preferred_presence_until, verified_at, disabled_at, delete_scheduled_at, deleted_at, updated_at)
+    VALUES ($1::uuid, $2::citext, $3::citext, $4::text, $5::text, $6::text, $7::text, $8::smallint, $9::timestamptz, $10::timestamptz, $11::timestamptz, $12::timestamptz, $13::timestamptz, $14::timestamptz)
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserCreateParams struct {
@@ -24,16 +24,14 @@ type UserCreateParams struct {
 	Username               string             `json:"username"`
 	DisplayName            string             `json:"display_name"`
 	PasswordHash           string             `json:"password_hash"`
-	Phone                  pgtype.Text        `json:"phone"`
 	Bio                    pgtype.Text        `json:"bio"`
-	AvatarURL              pgtype.Text        `json:"avatar_url"`
 	BannerColor            pgtype.Text        `json:"banner_color"`
 	PreferredPresence      pgtype.Int2        `json:"preferred_presence"`
 	PreferredPresenceUntil pgtype.Timestamptz `json:"preferred_presence_until"`
 	VerifiedAt             pgtype.Timestamptz `json:"verified_at"`
 	DisabledAt             pgtype.Timestamptz `json:"disabled_at"`
 	DeleteScheduledAt      pgtype.Timestamptz `json:"delete_scheduled_at"`
-	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	DeletedAt              pgtype.Timestamptz `json:"deleted_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 }
 
@@ -44,35 +42,31 @@ func (q *Queries) UserCreate(ctx context.Context, arg UserCreateParams) (User, e
 		arg.Username,
 		arg.DisplayName,
 		arg.PasswordHash,
-		arg.Phone,
 		arg.Bio,
-		arg.AvatarURL,
 		arg.BannerColor,
 		arg.PreferredPresence,
 		arg.PreferredPresenceUntil,
 		arg.VerifiedAt,
 		arg.DisabledAt,
 		arg.DeleteScheduledAt,
-		arg.CreatedAt,
+		arg.DeletedAt,
 		arg.UpdatedAt,
 	)
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -80,7 +74,7 @@ func (q *Queries) UserCreate(ctx context.Context, arg UserCreateParams) (User, e
 
 const userGet = `-- name: UserGet :one
 SELECT
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 FROM
     users
 WHERE
@@ -92,74 +86,26 @@ func (q *Queries) UserGet(ctx context.Context, id pgtype.UUID) (User, error) {
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
 }
 
-const userGetBatch = `-- name: UserGetBatch :many
-SELECT
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
-FROM
-    users
-WHERE
-    id = ANY ($1::uuid[])
-`
-
-func (q *Queries) UserGetBatch(ctx context.Context, ids []pgtype.UUID) ([]User, error) {
-	rows, err := q.db.Query(ctx, userGetBatch, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []User
-	for rows.Next() {
-		var i User
-		if err := rows.Scan(
-			&i.ID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.VerifiedAt,
-			&i.DisabledAt,
-			&i.DeleteScheduledAt,
-			&i.PreferredPresenceUntil,
-			&i.PreferredPresence,
-			&i.Email,
-			&i.Username,
-			&i.DisplayName,
-			&i.PasswordHash,
-			&i.Phone,
-			&i.Bio,
-			&i.AvatarURL,
-			&i.BannerColor,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const userGetByEmail = `-- name: UserGetByEmail :one
 SELECT
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 FROM
     users
 WHERE
@@ -171,20 +117,18 @@ func (q *Queries) UserGetByEmail(ctx context.Context, email string) (User, error
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -192,7 +136,7 @@ func (q *Queries) UserGetByEmail(ctx context.Context, email string) (User, error
 
 const userGetByUsername = `-- name: UserGetByUsername :one
 SELECT
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 FROM
     users
 WHERE
@@ -204,20 +148,18 @@ func (q *Queries) UserGetByUsername(ctx context.Context, username string) (User,
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -225,7 +167,7 @@ func (q *Queries) UserGetByUsername(ctx context.Context, username string) (User,
 
 const userListDeleteScheduled = `-- name: UserListDeleteScheduled :many
 SELECT
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 FROM
     users
 WHERE
@@ -254,20 +196,86 @@ func (q *Queries) UserListDeleteScheduled(ctx context.Context, arg UserListDelet
 		var i User
 		if err := rows.Scan(
 			&i.ID,
-			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.VerifiedAt,
 			&i.DisabledAt,
 			&i.DeleteScheduledAt,
+			&i.DeletedAt,
 			&i.PreferredPresenceUntil,
 			&i.PreferredPresence,
 			&i.Email,
 			&i.Username,
 			&i.DisplayName,
 			&i.PasswordHash,
-			&i.Phone,
 			&i.Bio,
-			&i.AvatarURL,
+			&i.BannerColor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const userListPublicByIDs = `-- name: UserListPublicByIDs :many
+SELECT
+    id,
+    updated_at,
+    verified_at,
+    disabled_at,
+    delete_scheduled_at,
+    deleted_at,
+    preferred_presence_until,
+    preferred_presence,
+    username,
+    display_name,
+    bio,
+    banner_color
+FROM
+    users
+WHERE
+    id = ANY ($1::uuid[])
+`
+
+type UserListPublicByIDsRow struct {
+	ID                     pgtype.UUID        `json:"id"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	VerifiedAt             pgtype.Timestamptz `json:"verified_at"`
+	DisabledAt             pgtype.Timestamptz `json:"disabled_at"`
+	DeleteScheduledAt      pgtype.Timestamptz `json:"delete_scheduled_at"`
+	DeletedAt              pgtype.Timestamptz `json:"deleted_at"`
+	PreferredPresenceUntil pgtype.Timestamptz `json:"preferred_presence_until"`
+	PreferredPresence      pgtype.Int2        `json:"preferred_presence"`
+	Username               string             `json:"username"`
+	DisplayName            string             `json:"display_name"`
+	Bio                    pgtype.Text        `json:"bio"`
+	BannerColor            pgtype.Text        `json:"banner_color"`
+}
+
+func (q *Queries) UserListPublicByIDs(ctx context.Context, ids []pgtype.UUID) ([]UserListPublicByIDsRow, error) {
+	rows, err := q.db.Query(ctx, userListPublicByIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UserListPublicByIDsRow
+	for rows.Next() {
+		var i UserListPublicByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UpdatedAt,
+			&i.VerifiedAt,
+			&i.DisabledAt,
+			&i.DeleteScheduledAt,
+			&i.DeletedAt,
+			&i.PreferredPresenceUntil,
+			&i.PreferredPresence,
+			&i.Username,
+			&i.DisplayName,
+			&i.Bio,
 			&i.BannerColor,
 		); err != nil {
 			return nil, err
@@ -290,7 +298,7 @@ SET
 WHERE
     id = $4::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserSetDeleteScheduleParams struct {
@@ -310,20 +318,18 @@ func (q *Queries) UserSetDeleteSchedule(ctx context.Context, arg UserSetDeleteSc
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -338,7 +344,7 @@ SET
 WHERE
     id = $3::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserSetDisabledParams struct {
@@ -352,20 +358,18 @@ func (q *Queries) UserSetDisabled(ctx context.Context, arg UserSetDisabledParams
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -377,22 +381,21 @@ UPDATE
 SET
     email = $1::citext,
     username = $2::citext,
-    display_name = $3::citext,
+    display_name = $3::text,
     password_hash = $4::text,
-    phone = $5::text,
-    bio = $6::text,
-    avatar_url = $7::text,
-    banner_color = $8::text,
-    preferred_presence = $9::smallint,
-    preferred_presence_until = $10::timestamptz,
-    verified_at = $11::timestamptz,
-    disabled_at = $12::timestamptz,
-    delete_scheduled_at = $13::timestamptz,
-    updated_at = $14::timestamptz
+    bio = $5::text,
+    banner_color = $6::text,
+    preferred_presence = $7::smallint,
+    preferred_presence_until = $8::timestamptz,
+    verified_at = $9::timestamptz,
+    disabled_at = $10::timestamptz,
+    delete_scheduled_at = $11::timestamptz,
+    deleted_at = $12::timestamptz,
+    updated_at = $13::timestamptz
 WHERE
-    id = $15::uuid
+    id = $14::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserUpdateParams struct {
@@ -400,15 +403,14 @@ type UserUpdateParams struct {
 	Username               string             `json:"username"`
 	DisplayName            string             `json:"display_name"`
 	PasswordHash           string             `json:"password_hash"`
-	Phone                  pgtype.Text        `json:"phone"`
 	Bio                    pgtype.Text        `json:"bio"`
-	AvatarURL              pgtype.Text        `json:"avatar_url"`
 	BannerColor            pgtype.Text        `json:"banner_color"`
 	PreferredPresence      pgtype.Int2        `json:"preferred_presence"`
 	PreferredPresenceUntil pgtype.Timestamptz `json:"preferred_presence_until"`
 	VerifiedAt             pgtype.Timestamptz `json:"verified_at"`
 	DisabledAt             pgtype.Timestamptz `json:"disabled_at"`
 	DeleteScheduledAt      pgtype.Timestamptz `json:"delete_scheduled_at"`
+	DeletedAt              pgtype.Timestamptz `json:"deleted_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	ID                     pgtype.UUID        `json:"id"`
 }
@@ -419,35 +421,32 @@ func (q *Queries) UserUpdate(ctx context.Context, arg UserUpdateParams) (User, e
 		arg.Username,
 		arg.DisplayName,
 		arg.PasswordHash,
-		arg.Phone,
 		arg.Bio,
-		arg.AvatarURL,
 		arg.BannerColor,
 		arg.PreferredPresence,
 		arg.PreferredPresenceUntil,
 		arg.VerifiedAt,
 		arg.DisabledAt,
 		arg.DeleteScheduledAt,
+		arg.DeletedAt,
 		arg.UpdatedAt,
 		arg.ID,
 	)
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -461,36 +460,34 @@ SET
     username = rows.username,
     display_name = rows.display_name,
     password_hash = rows.password_hash,
-    phone = rows.phone,
     bio = rows.bio,
-    avatar_url = rows.avatar_url,
     banner_color = rows.banner_color,
     preferred_presence = rows.preferred_presence,
     preferred_presence_until = rows.preferred_presence_until,
     verified_at = rows.verified_at,
     disabled_at = rows.disabled_at,
     delete_scheduled_at = rows.delete_scheduled_at,
+    deleted_at = rows.deleted_at,
     updated_at = rows.updated_at
 FROM
     jsonb_to_recordset($1::jsonb) AS rows (id uuid,
         email citext,
         username citext,
-        display_name citext,
+        display_name text,
         password_hash text,
-        phone text,
         bio text,
-        avatar_url text,
         banner_color text,
         preferred_presence smallint,
         preferred_presence_until timestamptz,
         verified_at timestamptz,
         disabled_at timestamptz,
         delete_scheduled_at timestamptz,
+        deleted_at timestamptz,
         updated_at timestamptz)
 WHERE
     u.id = rows.id
 RETURNING
-    u.id, u.created_at, u.updated_at, u.verified_at, u.disabled_at, u.delete_scheduled_at, u.preferred_presence_until, u.preferred_presence, u.email, u.username, u.display_name, u.password_hash, u.phone, u.bio, u.avatar_url, u.banner_color
+    u.id, u.updated_at, u.verified_at, u.disabled_at, u.delete_scheduled_at, u.deleted_at, u.preferred_presence_until, u.preferred_presence, u.email, u.username, u.display_name, u.password_hash, u.bio, u.banner_color
 `
 
 func (q *Queries) UserUpdateBatch(ctx context.Context, payload []byte) ([]User, error) {
@@ -504,20 +501,18 @@ func (q *Queries) UserUpdateBatch(ctx context.Context, payload []byte) ([]User, 
 		var i User
 		if err := rows.Scan(
 			&i.ID,
-			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.VerifiedAt,
 			&i.DisabledAt,
 			&i.DeleteScheduledAt,
+			&i.DeletedAt,
 			&i.PreferredPresenceUntil,
 			&i.PreferredPresence,
 			&i.Email,
 			&i.Username,
 			&i.DisplayName,
 			&i.PasswordHash,
-			&i.Phone,
 			&i.Bio,
-			&i.AvatarURL,
 			&i.BannerColor,
 		); err != nil {
 			return nil, err
@@ -539,7 +534,7 @@ SET
 WHERE
     id = $3::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserUpdateEmailParams struct {
@@ -553,20 +548,18 @@ func (q *Queries) UserUpdateEmail(ctx context.Context, arg UserUpdateEmailParams
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -581,7 +574,7 @@ SET
 WHERE
     id = $3::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserUpdatePasswordHashParams struct {
@@ -595,62 +588,18 @@ func (q *Queries) UserUpdatePasswordHash(ctx context.Context, arg UserUpdatePass
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
-		&i.BannerColor,
-	)
-	return i, err
-}
-
-const userUpdatePhone = `-- name: UserUpdatePhone :one
-UPDATE
-    users
-SET
-    phone = $1::text,
-    updated_at = $2::timestamptz
-WHERE
-    id = $3::uuid
-RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
-`
-
-type UserUpdatePhoneParams struct {
-	Phone     pgtype.Text        `json:"phone"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
-}
-
-func (q *Queries) UserUpdatePhone(ctx context.Context, arg UserUpdatePhoneParams) (User, error) {
-	row := q.db.QueryRow(ctx, userUpdatePhone, arg.Phone, arg.UpdatedAt, arg.ID)
-	var i User
-	err := row.Scan(
-		&i.ID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.VerifiedAt,
-		&i.DisabledAt,
-		&i.DeleteScheduledAt,
-		&i.PreferredPresenceUntil,
-		&i.PreferredPresence,
-		&i.Email,
-		&i.Username,
-		&i.DisplayName,
-		&i.PasswordHash,
-		&i.Phone,
-		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -666,7 +615,7 @@ SET
 WHERE
     id = $4::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserUpdatePresenceParams struct {
@@ -686,20 +635,18 @@ func (q *Queries) UserUpdatePresence(ctx context.Context, arg UserUpdatePresence
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -709,21 +656,19 @@ const userUpdateProfile = `-- name: UserUpdateProfile :one
 UPDATE
     users
 SET
-    display_name = $1::citext,
+    display_name = $1::text,
     bio = $2::text,
-    avatar_url = $3::text,
-    banner_color = $4::text,
-    updated_at = $5::timestamptz
+    banner_color = $3::text,
+    updated_at = $4::timestamptz
 WHERE
-    id = $6::uuid
+    id = $5::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserUpdateProfileParams struct {
 	DisplayName string             `json:"display_name"`
 	Bio         pgtype.Text        `json:"bio"`
-	AvatarURL   pgtype.Text        `json:"avatar_url"`
 	BannerColor pgtype.Text        `json:"banner_color"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 	ID          pgtype.UUID        `json:"id"`
@@ -733,7 +678,6 @@ func (q *Queries) UserUpdateProfile(ctx context.Context, arg UserUpdateProfilePa
 	row := q.db.QueryRow(ctx, userUpdateProfile,
 		arg.DisplayName,
 		arg.Bio,
-		arg.AvatarURL,
 		arg.BannerColor,
 		arg.UpdatedAt,
 		arg.ID,
@@ -741,20 +685,18 @@ func (q *Queries) UserUpdateProfile(ctx context.Context, arg UserUpdateProfilePa
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -769,7 +711,7 @@ SET
 WHERE
     id = $3::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserUpdateUsernameParams struct {
@@ -783,20 +725,18 @@ func (q *Queries) UserUpdateUsername(ctx context.Context, arg UserUpdateUsername
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err
@@ -811,7 +751,7 @@ SET
 WHERE
     id = $3::uuid
 RETURNING
-    users.id, users.created_at, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.phone, users.bio, users.avatar_url, users.banner_color
+    users.id, users.updated_at, users.verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.password_hash, users.bio, users.banner_color
 `
 
 type UserVerifyParams struct {
@@ -825,20 +765,18 @@ func (q *Queries) UserVerify(ctx context.Context, arg UserVerifyParams) (User, e
 	var i User
 	err := row.Scan(
 		&i.ID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.VerifiedAt,
 		&i.DisabledAt,
 		&i.DeleteScheduledAt,
+		&i.DeletedAt,
 		&i.PreferredPresenceUntil,
 		&i.PreferredPresence,
 		&i.Email,
 		&i.Username,
 		&i.DisplayName,
 		&i.PasswordHash,
-		&i.Phone,
 		&i.Bio,
-		&i.AvatarURL,
 		&i.BannerColor,
 	)
 	return i, err

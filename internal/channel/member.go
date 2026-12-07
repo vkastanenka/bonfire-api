@@ -8,14 +8,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	MaxMemberships = 100
+)
+
 type Member struct {
 	ChannelID         uuid.UUID
 	UserID            uuid.UUID
 	LastReadMessageID *uuid.UUID
-	LastReadMessageAt time.Time
 	PinnedAt          *time.Time
 	MutedUntil        *time.Time
-	MentionCount      int
+	UnreadCount       int
 	IsVisible         bool
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
@@ -24,18 +27,17 @@ type Member struct {
 func NewMember(
 	channelID uuid.UUID,
 	userID uuid.UUID,
-	mentionCount int,
+	unreadCount int,
 	now time.Time,
 ) *Member {
 	nowUTC := now.UTC()
 	return &Member{
-		ChannelID:         channelID,
-		UserID:            userID,
-		LastReadMessageAt: nowUTC,
-		MentionCount:      mentionCount,
-		IsVisible:         true,
-		CreatedAt:         nowUTC,
-		UpdatedAt:         nowUTC,
+		ChannelID:   channelID,
+		UserID:      userID,
+		UnreadCount: unreadCount,
+		IsVisible:   true,
+		CreatedAt:   nowUTC,
+		UpdatedAt:   nowUTC,
 	}
 }
 
@@ -87,10 +89,9 @@ func ReconstituteMember(
 	channelID uuid.UUID,
 	userID uuid.UUID,
 	lastReadMessageID *uuid.UUID,
-	lastReadMessageAt time.Time,
 	pinnedAt *time.Time,
 	mutedUntil *time.Time,
-	mentionCount int,
+	unreadCount int,
 	isVisible bool,
 	createdAt time.Time,
 	updatedAt time.Time,
@@ -99,10 +100,9 @@ func ReconstituteMember(
 		ChannelID:         channelID,
 		UserID:            userID,
 		LastReadMessageID: lastReadMessageID,
-		LastReadMessageAt: lastReadMessageAt,
 		PinnedAt:          pinnedAt,
 		MutedUntil:        mutedUntil,
-		MentionCount:      mentionCount,
+		UnreadCount:       unreadCount,
 		IsVisible:         isVisible,
 		CreatedAt:         createdAt,
 		UpdatedAt:         updatedAt,
@@ -147,13 +147,13 @@ func (m *Member) SetVisible(visible bool, now time.Time) {
 func (m *Member) MarkRead(messageID *uuid.UUID, at time.Time) {
 	atUTC := at.UTC()
 	m.LastReadMessageID = messageID
-	m.LastReadMessageAt = atUTC
-	m.MentionCount = 0
+	m.UnreadCount = 0
 	m.touch(atUTC)
 }
 
-func (m *Member) IncrementMention(now time.Time) {
-	m.MentionCount++
+func (m *Member) IncrementUnread(amount int, now time.Time) {
+	m.UnreadCount += amount
+	m.IsVisible = true
 	m.touch(now)
 }
 
@@ -191,10 +191,9 @@ type MemberDTO struct {
 	ChannelID         uuid.UUID  `json:"channelId"`
 	UserID            uuid.UUID  `json:"userId"`
 	LastReadMessageID *uuid.UUID `json:"lastReadMessageId,omitempty"`
-	LastReadMessageAt time.Time  `json:"lastReadMessageAt"`
 	MutedUntil        *time.Time `json:"mutedUntil,omitempty"`
 	PinnedAt          *time.Time `json:"pinnedAt,omitempty"`
-	MentionCount      int        `json:"mentionCount"`
+	UnreadCount       int        `json:"unreadCount"`
 	IsVisible         bool       `json:"isVisible"`
 	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
@@ -208,10 +207,9 @@ func NewMemberDTO(m *Member) *MemberDTO {
 		ChannelID:         m.ChannelID,
 		UserID:            m.UserID,
 		LastReadMessageID: m.LastReadMessageID,
-		LastReadMessageAt: m.LastReadMessageAt,
 		MutedUntil:        m.MutedUntil,
 		PinnedAt:          m.PinnedAt,
-		MentionCount:      m.MentionCount,
+		UnreadCount:       m.UnreadCount,
 		IsVisible:         m.IsVisible,
 		CreatedAt:         m.CreatedAt,
 		UpdatedAt:         m.UpdatedAt,
@@ -239,140 +237,3 @@ func NewMemberDTOsMap(members map[uuid.UUID]*Member) map[uuid.UUID]*MemberDTO {
 
 	return dtos
 }
-
-// func getChannels(channelMap map[uuid.UUID]*Channel) []*Channel {
-// 	channels := make([]*Channel, 0, len(channelMap))
-// 	for _, ch := range channelMap {
-// 		if ch != nil {
-// 			channels = append(channels, ch)
-// 		}
-// 	}
-// 	return channels
-// }
-
-// func filterMembership(membs []*Member, actorID uuid.UUID) *Member {
-// 	for _, m := range membs {
-// 		if m != nil && m.UserID == actorID {
-// 			return m
-// 		}
-// 	}
-// 	return nil
-// }
-
-// func filterPeerIDs(parsedPeerIDs []uuid.UUID, actorID uuid.UUID) []uuid.UUID {
-// 	peerIDs := make([]uuid.UUID, 0, len(parsedPeerIDs))
-// 	seen := make(map[uuid.UUID]struct{}, len(parsedPeerIDs))
-
-// 	for _, id := range parsedPeerIDs {
-// 		if id == actorID || id == (uuid.UUID{}) {
-// 			continue
-// 		}
-// 		if _, exists := seen[id]; !exists {
-// 			seen[id] = struct{}{}
-// 			peerIDs = append(peerIDs, id)
-// 		}
-// 	}
-
-// 	return peerIDs
-// }
-
-// func filterRequiredPeerIDs(parsedPeerIDs []uuid.UUID, actorID uuid.UUID) ([]uuid.UUID, error) {
-// 	peerIDs := filterPeerIDs(parsedPeerIDs, actorID)
-// 	if len(peerIDs) == 0 {
-// 		return nil, ErrNoNewMembers()
-// 	}
-// 	return peerIDs, nil
-// }
-
-// func getMemberIDs(members []*Member) []uuid.UUID {
-// 	ids := make([]uuid.UUID, 0, len(members))
-// 	seen := make(map[uuid.UUID]struct{}, len(members))
-
-// 	for _, m := range members {
-// 		if m != nil && m.UserID != (uuid.UUID{}) {
-// 			if _, exists := seen[m.UserID]; !exists {
-// 				seen[m.UserID] = struct{}{}
-// 				ids = append(ids, m.UserID)
-// 			}
-// 		}
-// 	}
-
-// 	return ids
-// }
-
-// func indexMemberships(members []*Member) ([]uuid.UUID, map[uuid.UUID]*Member) {
-// 	channelIDs := make([]uuid.UUID, 0, len(members))
-// 	membershipMap := make(map[uuid.UUID]*Member, len(members))
-
-// 	for _, m := range members {
-// 		if m == nil {
-// 			continue
-// 		}
-// 		chID := m.ChannelID
-// 		channelIDs = append(channelIDs, chID)
-// 		membershipMap[chID] = m
-// 	}
-
-// 	return channelIDs, membershipMap
-// }
-
-// func sortMembers(members []*Member, userMap map[uuid.UUID]*user.User) {
-// 	displayName := func(m *Member) string {
-// 		if m == nil {
-// 			return ""
-// 		}
-// 		if u := userMap[m.UserID]; u != nil {
-// 			return u.DisplayName
-// 		}
-// 		return ""
-// 	}
-
-// 	slices.SortFunc(members, func(a, b *Member) int {
-// 		if cmpVal := cmp.Compare(displayName(a), displayName(b)); cmpVal != 0 {
-// 			return cmpVal
-// 		}
-
-// 		var idA, idB string
-// 		if a != nil {
-// 			idA = a.UserID.String()
-// 		}
-// 		if b != nil {
-// 			idB = b.UserID.String()
-// 		}
-// 		return strings.Compare(idA, idB)
-// 	})
-// }
-
-// func sortMemberIDs(memberIDs []uuid.UUID, users map[uuid.UUID]*user.User) {
-// 	slices.SortFunc(memberIDs, func(a, b uuid.UUID) int {
-// 		uA, okA := users[a]
-// 		uB, okB := users[b]
-
-// 		if !okA && !okB {
-// 			return 0
-// 		}
-// 		if !okA {
-// 			return 1
-// 		}
-// 		if !okB {
-// 			return -1
-// 		}
-
-// 		return strings.Compare(uA.DisplayName, uB.DisplayName)
-// 	})
-// }
-
-// func validateMembership(members []*Member, userID uuid.UUID) error {
-// 	for _, m := range members {
-// 		if m != nil && m.UserID == userID {
-// 			return nil
-// 		}
-// 	}
-// 	return ErrNotChannelMember()
-// }
-
-// func getChMemberIDs(rawMemberIDs []uuid.UUID, actorID uuid.UUID) (memberIDs []uuid.UUID, peerIDs []uuid.UUID) {
-// 	memberIDs = helpers.DedupeIDs(append(rawMemberIDs, actorID))
-// 	peerIDs = helpers.RemoveID(memberIDs, actorID)
-// 	return memberIDs, peerIDs
-// }

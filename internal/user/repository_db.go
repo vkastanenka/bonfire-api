@@ -20,26 +20,20 @@ func NewRepository(store *db.Store) *Repository {
 }
 
 func (r *Repository) Create(ctx context.Context, u *User) (*User, error) {
-	if u == nil {
-		return nil, ErrPayloadRequired()
-	}
-
 	row, err := r.store.UserCreate(ctx, db.UserCreateParams{
 		ID:                     db.ToUUID(u.ID),
 		Email:                  u.Email,
 		Username:               u.Username,
 		DisplayName:            u.DisplayName,
 		PasswordHash:           u.PasswordHash,
-		Phone:                  db.ToTextPtr(u.Phone),
 		Bio:                    db.ToTextPtr(u.Bio),
-		AvatarURL:              db.ToTextPtr(u.AvatarURL),
 		BannerColor:            db.ToTextPtr(u.BannerColor),
 		PreferredPresence:      db.ToInt2Ptr(u.PreferredPresence),
 		PreferredPresenceUntil: db.ToTimestamptzPtr(u.PreferredPresenceUntil),
 		VerifiedAt:             db.ToTimestamptzPtr(u.VerifiedAt),
 		DisabledAt:             db.ToTimestamptzPtr(u.DisabledAt),
 		DeleteScheduledAt:      db.ToTimestamptzPtr(u.DeleteScheduledAt),
-		CreatedAt:              db.ToTimestamptz(u.CreatedAt),
+		DeletedAt:              db.ToTimestamptzPtr(u.DeletedAt),
 		UpdatedAt:              db.ToTimestamptz(u.UpdatedAt),
 	})
 	if err != nil {
@@ -76,17 +70,17 @@ func (r *Repository) GetByUsername(ctx context.Context, username string) (*User,
 	return userFromRow(row), nil
 }
 
-func (r *Repository) GetBatch(ctx context.Context, ids []uuid.UUID) ([]*User, error) {
+func (r *Repository) ListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]*User, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 
-	rows, err := r.store.UserGetBatch(ctx, db.ToUUIDs(ids))
+	rows, err := r.store.UserListPublicByIDs(ctx, db.ToUUIDs(ids))
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceUser)
 	}
 
-	return usersFromRows(rows), nil
+	return usersFromPublicRows(rows), nil
 }
 
 func (r *Repository) ListDeleteScheduled(ctx context.Context, currentTime time.Time, limitVal int) ([]*User, error) {
@@ -102,25 +96,20 @@ func (r *Repository) ListDeleteScheduled(ctx context.Context, currentTime time.T
 }
 
 func (r *Repository) Update(ctx context.Context, u *User) (*User, error) {
-	if u == nil {
-		return nil, ErrPayloadRequired()
-	}
-
 	row, err := r.store.UserUpdate(ctx, db.UserUpdateParams{
 		ID:                     db.ToUUID(u.ID),
 		Email:                  u.Email,
 		Username:               u.Username,
 		DisplayName:            u.DisplayName,
 		PasswordHash:           u.PasswordHash,
-		Phone:                  db.ToTextPtr(u.Phone),
 		Bio:                    db.ToTextPtr(u.Bio),
-		AvatarURL:              db.ToTextPtr(u.AvatarURL),
 		BannerColor:            db.ToTextPtr(u.BannerColor),
 		PreferredPresence:      db.ToInt2Ptr(u.PreferredPresence),
 		PreferredPresenceUntil: db.ToTimestamptzPtr(u.PreferredPresenceUntil),
 		VerifiedAt:             db.ToTimestamptzPtr(u.VerifiedAt),
 		DisabledAt:             db.ToTimestamptzPtr(u.DisabledAt),
 		DeleteScheduledAt:      db.ToTimestamptzPtr(u.DeleteScheduledAt),
+		DeletedAt:              db.ToTimestamptzPtr(u.DeletedAt),
 		UpdatedAt:              db.ToTimestamptz(u.UpdatedAt),
 	})
 	if err != nil {
@@ -156,19 +145,6 @@ func (r *Repository) UpdateUsername(ctx context.Context, id uuid.UUID, username 
 	return userFromRow(row), nil
 }
 
-func (r *Repository) UpdatePhone(ctx context.Context, id uuid.UUID, phone *string, updatedAt time.Time) (*User, error) {
-	row, err := r.store.UserUpdatePhone(ctx, db.UserUpdatePhoneParams{
-		ID:        db.ToUUID(id),
-		Phone:     db.ToTextPtr(phone),
-		UpdatedAt: db.ToTimestamptz(updatedAt),
-	})
-	if err != nil {
-		return nil, db.NewError(err, db.ResourceUser)
-	}
-
-	return userFromRow(row), nil
-}
-
 func (r *Repository) UpdatePasswordHash(ctx context.Context, id uuid.UUID, passwordHash string, updatedAt time.Time) (*User, error) {
 	row, err := r.store.UserUpdatePasswordHash(ctx, db.UserUpdatePasswordHashParams{
 		ID:           db.ToUUID(id),
@@ -187,7 +163,6 @@ func (r *Repository) UpdateProfile(
 	id uuid.UUID,
 	displayName string,
 	bio *string,
-	avatarURL *string,
 	bannerColor *string,
 	updatedAt time.Time,
 ) (*User, error) {
@@ -195,7 +170,6 @@ func (r *Repository) UpdateProfile(
 		ID:          db.ToUUID(id),
 		DisplayName: displayName,
 		Bio:         db.ToTextPtr(bio),
-		AvatarURL:   db.ToTextPtr(avatarURL),
 		BannerColor: db.ToTextPtr(bannerColor),
 		UpdatedAt:   db.ToTimestamptz(updatedAt),
 	})
@@ -284,28 +258,60 @@ func (r *Repository) UpdateBatch(ctx context.Context, users []*User) ([]*User, e
 	return usersFromRows(rows), nil
 }
 
+func parsePreferredPresence(v int16, valid bool) *gateway.Presence {
+	if !valid {
+		return nil
+	}
+	if p, err := gateway.ParsePresenceInt(int(v)); err == nil {
+		return &p
+	}
+	return nil
+}
+
 func userFromRow(row db.User) *User {
 	var preferredPresence *gateway.Presence
-	if p, err := gateway.ParsePresenceInt(db.FromInt2(row.PreferredPresence)); err == nil {
-		preferredPresence = &p
+	if row.PreferredPresence.Valid {
+		preferredPresence = parsePreferredPresence(row.PreferredPresence.Int16, true)
 	}
 
 	return Reconstitute(
 		db.FromUUID(row.ID),
 		row.Email,
 		row.Username,
-		row.PasswordHash,
-		db.FromTextPtr(row.Phone),
 		row.DisplayName,
+		row.PasswordHash,
 		db.FromTextPtr(row.Bio),
-		db.FromTextPtr(row.AvatarURL),
 		db.FromTextPtr(row.BannerColor),
 		preferredPresence,
 		db.FromTimestamptzPtr(row.PreferredPresenceUntil),
 		db.FromTimestamptzPtr(row.VerifiedAt),
 		db.FromTimestamptzPtr(row.DisabledAt),
 		db.FromTimestamptzPtr(row.DeleteScheduledAt),
-		db.FromTimestamptz(row.CreatedAt),
+		db.FromTimestamptzPtr(row.DeletedAt),
+		db.FromTimestamptz(row.UpdatedAt),
+	)
+}
+
+func userFromPublicRow(row db.UserListPublicByIDsRow) *User {
+	var preferredPresence *gateway.Presence
+	if row.PreferredPresence.Valid {
+		preferredPresence = parsePreferredPresence(row.PreferredPresence.Int16, true)
+	}
+
+	return Reconstitute(
+		db.FromUUID(row.ID),
+		"",
+		row.Username,
+		row.DisplayName,
+		"",
+		db.FromTextPtr(row.Bio),
+		db.FromTextPtr(row.BannerColor),
+		preferredPresence,
+		db.FromTimestamptzPtr(row.PreferredPresenceUntil),
+		db.FromTimestamptzPtr(row.VerifiedAt),
+		db.FromTimestamptzPtr(row.DisabledAt),
+		db.FromTimestamptzPtr(row.DeleteScheduledAt),
+		db.FromTimestamptzPtr(row.DeletedAt),
 		db.FromTimestamptz(row.UpdatedAt),
 	)
 }
@@ -323,21 +329,33 @@ func usersFromRows(rows []db.User) []*User {
 	return users
 }
 
+func usersFromPublicRows(rows []db.UserListPublicByIDsRow) []*User {
+	if len(rows) == 0 {
+		return nil
+	}
+
+	users := make([]*User, 0, len(rows))
+	for _, row := range rows {
+		users = append(users, userFromPublicRow(row))
+	}
+
+	return users
+}
+
 type userUpdatePayload struct {
 	ID                     uuid.UUID  `json:"id"`
 	Email                  string     `json:"email"`
 	Username               string     `json:"username"`
 	DisplayName            string     `json:"display_name"`
 	PasswordHash           string     `json:"password_hash"`
-	Phone                  *string    `json:"phone"`
 	Bio                    *string    `json:"bio"`
-	AvatarURL              *string    `json:"avatar_url"`
 	BannerColor            *string    `json:"banner_color"`
 	PreferredPresence      *int16     `json:"preferred_presence"`
 	PreferredPresenceUntil *time.Time `json:"preferred_presence_until"`
 	VerifiedAt             *time.Time `json:"verified_at"`
 	DisabledAt             *time.Time `json:"disabled_at"`
 	DeleteScheduledAt      *time.Time `json:"delete_scheduled_at"`
+	DeletedAt              *time.Time `json:"deleted_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
@@ -346,7 +364,7 @@ func newUserUpdatePayload(u *User) *userUpdatePayload {
 		return nil
 	}
 
-	var preferredPresence *int16 = nil
+	var preferredPresence *int16
 	if u.PreferredPresence != nil {
 		v := int16(*u.PreferredPresence)
 		preferredPresence = &v
@@ -358,15 +376,14 @@ func newUserUpdatePayload(u *User) *userUpdatePayload {
 		Username:               u.Username,
 		DisplayName:            u.DisplayName,
 		PasswordHash:           u.PasswordHash,
-		Phone:                  u.Phone,
 		Bio:                    u.Bio,
-		AvatarURL:              u.AvatarURL,
 		BannerColor:            u.BannerColor,
 		PreferredPresence:      preferredPresence,
 		PreferredPresenceUntil: u.PreferredPresenceUntil,
 		VerifiedAt:             u.VerifiedAt,
 		DisabledAt:             u.DisabledAt,
 		DeleteScheduledAt:      u.DeleteScheduledAt,
+		DeletedAt:              u.DeletedAt,
 		UpdatedAt:              u.UpdatedAt,
 	}
 }

@@ -2,23 +2,9 @@
 INSERT INTO user_blocks(blocker_id, blocked_id, created_at)
     VALUES (@blocker_id::uuid, @blocked_id::uuid, @created_at::timestamptz)
 ON CONFLICT (blocker_id, blocked_id)
-    DO UPDATE SET
-        created_at = user_blocks.created_at
-    RETURNING
-        user_blocks.*;
-
--- name: UserBlockCreateAndRemoveRelation :one
-WITH removed AS (
-    DELETE FROM relations
-    WHERE user1_id = LEAST(@blocker_id::uuid, @blocked_id::uuid)
-        AND user2_id = GREATEST(@blocker_id::uuid, @blocked_id::uuid))
-INSERT INTO user_blocks(blocker_id, blocked_id, created_at)
-    VALUES (@blocker_id::uuid, @blocked_id::uuid, @created_at::timestamptz)
-ON CONFLICT (blocker_id, blocked_id)
-    DO UPDATE SET
-        created_at = user_blocks.created_at
-    RETURNING
-        user_blocks.*;
+    DO NOTHING
+RETURNING
+    user_blocks.*;
 
 -- name: UserBlockGet :one
 SELECT
@@ -41,16 +27,22 @@ SELECT
         OR (blocker_id = @user2_id::uuid
             AND blocked_id = @user1_id::uuid));
 
--- name: UserBlockListOutgoing :many
+-- name: UserBlockListOutgoingUserIDs :many
 SELECT
-    user_blocks.*
+    blocked_id
 FROM
     user_blocks
 WHERE
     blocker_id = @user_id::uuid
-ORDER BY
-    created_at DESC,
-    blocked_id DESC
+LIMIT @limit_val::int;
+
+-- name: UserBlockListIncomingUserIDs :many
+SELECT
+    blocker_id
+FROM
+    user_blocks
+WHERE
+    blocked_id = @user_id::uuid
 LIMIT @limit_val::int;
 
 -- name: UserBlockCountOutgoing :one
@@ -73,4 +65,9 @@ WHERE
 DELETE FROM user_blocks
 WHERE blocker_id = @blocker_id::uuid
     AND blocked_id = @blocked_id::uuid;
+
+-- name: UserBlockDeleteAllByUserID :execrows
+DELETE FROM user_blocks
+WHERE blocker_id = @user_id::uuid
+    OR blocked_id = @user_id::uuid;
 

@@ -13,16 +13,15 @@ import (
 )
 
 const sessionCreate = `-- name: SessionCreate :one
-INSERT INTO sessions(id, user_id, created_at, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent)
-    VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::inet, $9::bytea, $10::text, $11::text, $12::text)
+INSERT INTO sessions(id, user_id, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent)
+    VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::inet, $8::bytea, $9::text, $10::text, $11::text)
 RETURNING
-    id, user_id, created_at, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent
+    id, user_id, updated_at, last_seen_at, expires_at, revoked_at, client_ip, refresh_token_hash, os, client, user_agent
 `
 
 type SessionCreateParams struct {
 	ID               pgtype.UUID        `json:"id"`
 	UserID           pgtype.UUID        `json:"user_id"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	LastSeenAt       pgtype.Timestamptz `json:"last_seen_at"`
 	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
@@ -38,7 +37,6 @@ func (q *Queries) SessionCreate(ctx context.Context, arg SessionCreateParams) (S
 	row := q.db.QueryRow(ctx, sessionCreate,
 		arg.ID,
 		arg.UserID,
-		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.LastSeenAt,
 		arg.ExpiresAt,
@@ -53,7 +51,6 @@ func (q *Queries) SessionCreate(ctx context.Context, arg SessionCreateParams) (S
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.ExpiresAt,
@@ -134,7 +131,7 @@ func (q *Queries) SessionDeleteBatchRevoked(ctx context.Context, arg SessionDele
 
 const sessionGet = `-- name: SessionGet :one
 SELECT
-    sessions.id, sessions.user_id, sessions.created_at, sessions.updated_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.client_ip, sessions.refresh_token_hash, sessions.os, sessions.client, sessions.user_agent
+    sessions.id, sessions.user_id, sessions.updated_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.client_ip, sessions.refresh_token_hash, sessions.os, sessions.client, sessions.user_agent
 FROM
     sessions
 WHERE
@@ -147,7 +144,6 @@ func (q *Queries) SessionGet(ctx context.Context, id pgtype.UUID) (Session, erro
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.ExpiresAt,
@@ -163,7 +159,7 @@ func (q *Queries) SessionGet(ctx context.Context, id pgtype.UUID) (Session, erro
 
 const sessionListValidByUserID = `-- name: SessionListValidByUserID :many
 SELECT
-    sessions.id, sessions.user_id, sessions.created_at, sessions.updated_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.client_ip, sessions.refresh_token_hash, sessions.os, sessions.client, sessions.user_agent
+    sessions.id, sessions.user_id, sessions.updated_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.client_ip, sessions.refresh_token_hash, sessions.os, sessions.client, sessions.user_agent
 FROM
     sessions
 WHERE
@@ -193,7 +189,6 @@ func (q *Queries) SessionListValidByUserID(ctx context.Context, arg SessionListV
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
-			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.LastSeenAt,
 			&i.ExpiresAt,
@@ -333,7 +328,7 @@ WHERE
     AND revoked_at IS NULL
     AND expires_at > $3::timestamptz
 RETURNING
-    sessions.id, sessions.user_id, sessions.created_at, sessions.updated_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.client_ip, sessions.refresh_token_hash, sessions.os, sessions.client, sessions.user_agent
+    sessions.id, sessions.user_id, sessions.updated_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.client_ip, sessions.refresh_token_hash, sessions.os, sessions.client, sessions.user_agent
 `
 
 type SessionRotateRefreshTokenHashParams struct {
@@ -364,7 +359,6 @@ func (q *Queries) SessionRotateRefreshTokenHash(ctx context.Context, arg Session
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.LastSeenAt,
 		&i.ExpiresAt,

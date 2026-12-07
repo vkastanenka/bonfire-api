@@ -24,6 +24,7 @@ const (
 	ResourceRelation        Resource = "relation"
 	ResourceSession         Resource = "session"
 	ResourceUser            Resource = "user"
+	ResourceUserBlock       Resource = "user_block"
 )
 
 func (e Resource) String() string { return string(e) }

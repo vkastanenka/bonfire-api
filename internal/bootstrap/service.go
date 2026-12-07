@@ -1,136 +1,134 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
-	"slices"
-	"time"
 
 	"bonfire-api/internal/channel"
+	"bonfire-api/internal/relation"
+	"bonfire-api/internal/user"
 
 	"github.com/google/uuid"
 )
 
 type Service struct {
-	cache        *Cache
-	channelRepo  ChannelRepository
-	memberRepo   ChannelMemberRepository
-	relationRepo RelationRepository
-	userRepo     UserRepository
+	gatewayCache      gatewayCache
+	channelMemberRepo channelMemberRepository
+	relationRepo      relationRepository
+	userRepo          userRepository
+	userBlockRepo     userBlockRepository
 }
 
 func NewService(
-	cache *Cache,
-	channelRepo ChannelRepository,
-	memberRepo ChannelMemberRepository,
-	relationRepo RelationRepository,
-	userRepo UserRepository,
+	gatewayCache gatewayCache,
+	channelMemberRepo channelMemberRepository,
+	relationRepo relationRepository,
+	userRepo userRepository,
+	userBlockRepo userBlockRepository,
 ) *Service {
 	return &Service{
-		cache:        cache,
-		channelRepo:  channelRepo,
-		memberRepo:   memberRepo,
-		relationRepo: relationRepo,
-		userRepo:     userRepo,
+		gatewayCache:      gatewayCache,
+		channelMemberRepo: channelMemberRepo,
+		relationRepo:      relationRepo,
+		userRepo:          userRepo,
+		userBlockRepo:     userBlockRepo,
 	}
 }
 
 type Result struct {
-	// User          *user.User                       // me
-	// Relations map[uuid.UUID]Relationship       // key: peer user ID
-	// Channels      map[uuid.UUID]ChannelView        // key: channel ID
-	// ChannelMembers   map[uuid.UUID]*channel.Member    // key: channel ID (mine only)
-	// PeerUsers         map[uuid.UUID]*user.User         // key: user ID
-	// PeerPresences     map[uuid.UUID]gateway.Presence   // key: user ID
+	User      *user.User
+	Relations []*relation.Relation
+	Channels  []*channel.Membership
+	Peers     []*user.Peer
+	BlockIDs  []uuid.UUID
 }
 
 func (s *Service) Bootstrap(ctx context.Context, userID uuid.UUID) (*Result, error) {
-	// Get user relations
-	// > RelationListByUserID
-
-	// Get user outgoing blocks
-	// > UserBlockListOutgoing
-
-	// Get user channel members
-	// > ChannelMemberListVisibleByUserID
-
-	// Get channel members channel ids
-
-	// Get channels
-	// > ChannelListByIDs
-
-	// Get channel peer ids
-	// > ChannelMemberListPeerIDsByChannelIDs
-
-	// Get all users
-	// > UserListByIDs
-
-	// Get peer presences
-	// > Gateway cache
-
-	// Extract request user model from users slice
-
-	// Create views / DTOs
-
-	return nil, nil
-}
-
-func sortSidebar(channels []*channel.Channel, userMembersMap map[uuid.UUID]*channel.Member) {
-	pinnedAt := func(c *channel.Channel) time.Time {
-		if c == nil {
-			return time.Time{}
-		}
-		if m := userMembersMap[c.ID]; m != nil && m.PinnedAt != nil {
-			return *m.PinnedAt
-		}
-		return time.Time{}
+	// Get user
+	u, err := s.userRepo.Get(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 
-	slices.SortFunc(channels, func(a, b *channel.Channel) int {
-		pinA, pinB := pinnedAt(a), pinnedAt(b)
-		isPinnedA, isPinnedB := !pinA.IsZero(), !pinB.IsZero()
+	// Get user relations
+	relations, err := s.relationRepo.ListByUserID(ctx, userID, relation.MaxRelations)
+	if err != nil {
+		return nil, err
+	}
 
-		if isPinnedA != isPinnedB {
-			if isPinnedA {
-				return -1
-			}
-			return 1
-		}
-		if isPinnedA && isPinnedB {
-			if cmp := pinB.Compare(pinA); cmp != 0 {
-				return cmp
-			}
-		}
+	// Get user outgoing blocks
+	blockIDs, err := s.userBlockRepo.ListOutgoingUserIDs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 
-		var tA, tB time.Time
-		if a != nil {
-			tA = a.LastMessageAt
-		}
-		if b != nil {
-			tB = b.LastMessageAt
-		}
-		if cmp := tB.Compare(tA); cmp != 0 {
-			return cmp
-		}
+	// Get channel memberships
+	channels, err := s.channelMemberRepo.ListVisibleByUserID(ctx, userID, channel.MaxMemberships)
+	if err != nil {
+		return nil, err
+	}
 
-		var cA, cB time.Time
-		if a != nil {
-			cA = a.CreatedAt
-		}
-		if b != nil {
-			cB = b.CreatedAt
-		}
-		if cmp := cB.Compare(cA); cmp != 0 {
-			return cmp
-		}
+	// Get user and presence ids
+	userIDs := make(idSet)
+	presenceIDs := make(idSet)
 
-		var idA, idB uuid.UUID
-		if a != nil {
-			idA = a.ID
+	userIDs.add(blockIDs...)
+
+	for _, r := range relations {
+		peerID := r.PeerID(userID)
+		userIDs.add(peerID)
+		if r.Type == relation.TypeFriend {
+			presenceIDs.add(peerID)
 		}
-		if b != nil {
-			idB = b.ID
+	}
+
+	for _, c := range channels {
+		userIDs.add(c.PeerIDs...)
+		presenceIDs.add(c.PeerIDs...)
+	}
+
+	// Get all users
+	users, err := s.userRepo.ListPublicByIDs(ctx, userIDs.slice())
+	if err != nil {
+		return nil, err
+	}
+
+	// Get peer presences
+	presences, err := s.gatewayCache.GetPresenceByUserIDs(ctx, presenceIDs.slice())
+	if err != nil {
+		return nil, err
+	}
+
+	// Create peers
+	peers := make([]*user.Peer, 0, len(users))
+	for _, pu := range users {
+		p := &user.Peer{User: pu}
+		if pr, ok := presences[pu.ID]; ok {
+			p.Presence = pr
 		}
-		return bytes.Compare(idA[:], idB[:])
-	})
+		peers = append(peers, p)
+	}
+
+	return &Result{
+		User:      u,
+		Relations: relations,
+		Channels:  channels,
+		Peers:     peers,
+		BlockIDs:  blockIDs,
+	}, nil
+}
+
+type idSet map[uuid.UUID]struct{}
+
+func (s idSet) add(ids ...uuid.UUID) {
+	for _, id := range ids {
+		s[id] = struct{}{}
+	}
+}
+
+func (s idSet) slice() []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(s))
+	for id := range s {
+		out = append(out, id)
+	}
+	return out
 }

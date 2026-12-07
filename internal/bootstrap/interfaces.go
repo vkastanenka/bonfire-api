@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"bonfire-api/internal/channel"
+	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/relation"
 	"bonfire-api/internal/user"
 	"context"
@@ -9,20 +10,23 @@ import (
 	"github.com/google/uuid"
 )
 
-type ChannelRepository interface {
-	GetBatch(ctx context.Context, ids []uuid.UUID) ([]*channel.Channel, error)
+type gatewayCache interface {
+	GetPresenceByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]gateway.Presence, error)
 }
 
-type ChannelMemberRepository interface {
-	GetBatchByChannelIDs(ctx context.Context, channelIDs []uuid.UUID) (map[uuid.UUID][]*channel.Member, error)
-	ListVisibleByUserID(ctx context.Context, userID uuid.UUID, limit int) ([]*channel.Member, error)
+type channelMemberRepository interface {
+	ListVisibleByUserID(ctx context.Context, userID uuid.UUID, limit int) ([]*channel.Membership, error)
 }
 
-type RelationRepository interface {
-	ListPendingsAndFriendsByUserID(ctx context.Context, userID uuid.UUID, limit int) ([]*relation.Relation, error)
-	ListOutgoingBlocksByUserID(ctx context.Context, userID uuid.UUID, limit int) ([]*relation.Relation, error)
+type relationRepository interface {
+	ListByUserID(ctx context.Context, userID uuid.UUID, limit int) ([]*relation.Relation, error)
 }
 
-type UserRepository interface {
-	GetBatch(ctx context.Context, ids []uuid.UUID) ([]*user.User, error)
+type userRepository interface {
+	Get(ctx context.Context, id uuid.UUID) (*user.User, error)
+	ListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]*user.User, error)
+}
+
+type userBlockRepository interface {
+	ListOutgoingUserIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 }

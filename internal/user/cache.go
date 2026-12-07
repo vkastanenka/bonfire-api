@@ -90,16 +90,14 @@ type CacheDTO struct {
 	Email                  string            `json:"email"`
 	Username               string            `json:"username"`
 	DisplayName            string            `json:"display_name"`
-	Phone                  *string           `json:"phone,omitempty"`
 	Bio                    *string           `json:"bio,omitempty"`
-	AvatarURL              *string           `json:"avatar_url,omitempty"`
 	BannerColor            *string           `json:"banner_color,omitempty"`
 	PreferredPresence      *gateway.Presence `json:"preferred_presence,omitempty"`
 	PreferredPresenceUntil *time.Time        `json:"preferred_presence_until,omitempty"`
 	VerifiedAt             *time.Time        `json:"verified_at,omitempty"`
 	DisabledAt             *time.Time        `json:"disabled_at,omitempty"`
 	DeleteScheduledAt      *time.Time        `json:"delete_scheduled_at,omitempty"`
-	CreatedAt              time.Time         `json:"created_at"`
+	DeletedAt              *time.Time        `json:"deleted_at,omitempty"`
 	UpdatedAt              time.Time         `json:"updated_at"`
 }
 
@@ -112,16 +110,14 @@ func NewCacheDTO(u *User) *CacheDTO {
 		Email:                  u.Email,
 		Username:               u.Username,
 		DisplayName:            u.DisplayName,
-		Phone:                  u.Phone,
 		Bio:                    u.Bio,
-		AvatarURL:              u.AvatarURL,
 		BannerColor:            u.BannerColor,
 		PreferredPresence:      u.PreferredPresence,
 		PreferredPresenceUntil: u.PreferredPresenceUntil,
 		VerifiedAt:             u.VerifiedAt,
 		DisabledAt:             u.DisabledAt,
 		DeleteScheduledAt:      u.DeleteScheduledAt,
-		CreatedAt:              u.CreatedAt,
+		DeletedAt:             u.DeletedAt,
 		UpdatedAt:              u.UpdatedAt,
 	}
 }
@@ -131,18 +127,16 @@ func (dto CacheDTO) ToDomain() *User {
 		dto.ID,
 		dto.Email,
 		dto.Username,
-		"",
-		dto.Phone,
 		dto.DisplayName,
+		"",
 		dto.Bio,
-		dto.AvatarURL,
 		dto.BannerColor,
 		dto.PreferredPresence,
 		dto.PreferredPresenceUntil,
 		dto.VerifiedAt,
 		dto.DisabledAt,
 		dto.DeleteScheduledAt,
-		dto.CreatedAt,
+		dto.DeletedAt,
 		dto.UpdatedAt,
 	)
 }

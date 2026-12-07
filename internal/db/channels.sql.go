@@ -12,64 +12,28 @@ import (
 )
 
 const channelCreate = `-- name: ChannelCreate :one
-INSERT INTO channels(id, last_message_id, owner_id, created_at, updated_at, last_message_at, type, name, icon_url)
-    VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::smallint, $8::text, $9::text)
+INSERT INTO channels(id, last_message_id, updated_at)
+    VALUES ($1::uuid, $2::uuid, $3::timestamptz)
 RETURNING
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
+    channels.id, channels.last_message_id, channels.updated_at
 `
 
 type ChannelCreateParams struct {
 	ID            pgtype.UUID        `json:"id"`
 	LastMessageID pgtype.UUID        `json:"last_message_id"`
-	OwnerID       pgtype.UUID        `json:"owner_id"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	LastMessageAt pgtype.Timestamptz `json:"last_message_at"`
-	Type          int16              `json:"type"`
-	Name          pgtype.Text        `json:"name"`
-	IconURL       pgtype.Text        `json:"icon_url"`
 }
 
 func (q *Queries) ChannelCreate(ctx context.Context, arg ChannelCreateParams) (Channel, error) {
-	row := q.db.QueryRow(ctx, channelCreate,
-		arg.ID,
-		arg.LastMessageID,
-		arg.OwnerID,
-		arg.CreatedAt,
-		arg.UpdatedAt,
-		arg.LastMessageAt,
-		arg.Type,
-		arg.Name,
-		arg.IconURL,
-	)
+	row := q.db.QueryRow(ctx, channelCreate, arg.ID, arg.LastMessageID, arg.UpdatedAt)
 	var i Channel
-	err := row.Scan(
-		&i.ID,
-		&i.LastMessageID,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastMessageAt,
-		&i.Type,
-		&i.Name,
-		&i.IconURL,
-	)
+	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
 	return i, err
-}
-
-const channelDelete = `-- name: ChannelDelete :exec
-DELETE FROM channels
-WHERE id = $1::uuid
-`
-
-func (q *Queries) ChannelDelete(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, channelDelete, id)
-	return err
 }
 
 const channelGet = `-- name: ChannelGet :one
 SELECT
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
+    channels.id, channels.last_message_id, channels.updated_at
 FROM
     channels
 WHERE
@@ -79,31 +43,54 @@ WHERE
 func (q *Queries) ChannelGet(ctx context.Context, id pgtype.UUID) (Channel, error) {
 	row := q.db.QueryRow(ctx, channelGet, id)
 	var i Channel
-	err := row.Scan(
-		&i.ID,
-		&i.LastMessageID,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastMessageAt,
-		&i.Type,
-		&i.Name,
-		&i.IconURL,
-	)
+	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
 	return i, err
 }
 
-const channelGetBatch = `-- name: ChannelGetBatch :many
+const channelGetForNoKeyUpdate = `-- name: ChannelGetForNoKeyUpdate :one
 SELECT
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
+    channels.id, channels.last_message_id, channels.updated_at
+FROM
+    channels
+WHERE
+    id = $1::uuid
+FOR NO KEY UPDATE
+`
+
+func (q *Queries) ChannelGetForNoKeyUpdate(ctx context.Context, id pgtype.UUID) (Channel, error) {
+	row := q.db.QueryRow(ctx, channelGetForNoKeyUpdate, id)
+	var i Channel
+	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
+	return i, err
+}
+
+const channelGetForShare = `-- name: ChannelGetForShare :one
+SELECT
+    channels.id, channels.last_message_id, channels.updated_at
+FROM
+    channels
+WHERE
+    id = $1::uuid FOR SHARE
+`
+
+func (q *Queries) ChannelGetForShare(ctx context.Context, id pgtype.UUID) (Channel, error) {
+	row := q.db.QueryRow(ctx, channelGetForShare, id)
+	var i Channel
+	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
+	return i, err
+}
+
+const channelListByIDs = `-- name: ChannelListByIDs :many
+SELECT
+    channels.id, channels.last_message_id, channels.updated_at
 FROM
     channels
 WHERE
     id = ANY ($1::uuid[])
 `
 
-func (q *Queries) ChannelGetBatch(ctx context.Context, ids []pgtype.UUID) ([]Channel, error) {
-	rows, err := q.db.Query(ctx, channelGetBatch, ids)
+func (q *Queries) ChannelListByIDs(ctx context.Context, ids []pgtype.UUID) ([]Channel, error) {
+	rows, err := q.db.Query(ctx, channelListByIDs, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -111,17 +98,7 @@ func (q *Queries) ChannelGetBatch(ctx context.Context, ids []pgtype.UUID) ([]Cha
 	var items []Channel
 	for rows.Next() {
 		var i Channel
-		if err := rows.Scan(
-			&i.ID,
-			&i.LastMessageID,
-			&i.OwnerID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.LastMessageAt,
-			&i.Type,
-			&i.Name,
-			&i.IconURL,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -132,73 +109,39 @@ func (q *Queries) ChannelGetBatch(ctx context.Context, ids []pgtype.UUID) ([]Cha
 	return items, nil
 }
 
-const channelGetForUpdate = `-- name: ChannelGetForUpdate :one
-SELECT
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
-FROM
-    channels
-WHERE
-    id = $1::uuid
-FOR UPDATE
-`
-
-func (q *Queries) ChannelGetForUpdate(ctx context.Context, id pgtype.UUID) (Channel, error) {
-	row := q.db.QueryRow(ctx, channelGetForUpdate, id)
-	var i Channel
-	err := row.Scan(
-		&i.ID,
-		&i.LastMessageID,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastMessageAt,
-		&i.Type,
-		&i.Name,
-		&i.IconURL,
-	)
-	return i, err
-}
-
-const channelUpdateGroup = `-- name: ChannelUpdateGroup :one
+const channelRewindLastMessage = `-- name: ChannelRewindLastMessage :one
 UPDATE
-    channels
+    channels c
 SET
-    name = $1::text,
-    icon_url = $2::text,
-    updated_at = $3::timestamptz
+    last_message_id =(
+        SELECT
+            m.id
+        FROM
+            messages m
+        WHERE
+            m.channel_id = c.id
+            AND m.id < $1::uuid
+        ORDER BY
+            m.id DESC
+        LIMIT 1),
+updated_at = $2::timestamptz
 WHERE
-    id = $4::uuid
-    AND type = 2
+    c.id = $3::uuid
+    AND c.last_message_id = $1::uuid
 RETURNING
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
+    c.id, c.last_message_id, c.updated_at
 `
 
-type ChannelUpdateGroupParams struct {
-	Name      pgtype.Text        `json:"name"`
-	IconURL   pgtype.Text        `json:"icon_url"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
+type ChannelRewindLastMessageParams struct {
+	DeletedMessageID pgtype.UUID        `json:"deleted_message_id"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ID               pgtype.UUID        `json:"id"`
 }
 
-func (q *Queries) ChannelUpdateGroup(ctx context.Context, arg ChannelUpdateGroupParams) (Channel, error) {
-	row := q.db.QueryRow(ctx, channelUpdateGroup,
-		arg.Name,
-		arg.IconURL,
-		arg.UpdatedAt,
-		arg.ID,
-	)
+func (q *Queries) ChannelRewindLastMessage(ctx context.Context, arg ChannelRewindLastMessageParams) (Channel, error) {
+	row := q.db.QueryRow(ctx, channelRewindLastMessage, arg.DeletedMessageID, arg.UpdatedAt, arg.ID)
 	var i Channel
-	err := row.Scan(
-		&i.ID,
-		&i.LastMessageID,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastMessageAt,
-		&i.Type,
-		&i.Name,
-		&i.IconURL,
-	)
+	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
 	return i, err
 }
 
@@ -206,76 +149,28 @@ const channelUpdateLastMessage = `-- name: ChannelUpdateLastMessage :one
 UPDATE
     channels
 SET
-    last_message_id = $1::uuid,
-    last_message_at = $2::timestamptz,
-    updated_at = $3::timestamptz
+    last_message_id = GREATEST(last_message_id, $1::uuid),
+    updated_at = CASE WHEN last_message_id IS NULL
+        OR $1::uuid > last_message_id THEN
+        $2::timestamptz
+    ELSE
+        updated_at
+    END
 WHERE
-    id = $4::uuid
+    id = $3::uuid
 RETURNING
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
+    channels.id, channels.last_message_id, channels.updated_at
 `
 
 type ChannelUpdateLastMessageParams struct {
 	LastMessageID pgtype.UUID        `json:"last_message_id"`
-	LastMessageAt pgtype.Timestamptz `json:"last_message_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	ID            pgtype.UUID        `json:"id"`
 }
 
 func (q *Queries) ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error) {
-	row := q.db.QueryRow(ctx, channelUpdateLastMessage,
-		arg.LastMessageID,
-		arg.LastMessageAt,
-		arg.UpdatedAt,
-		arg.ID,
-	)
+	row := q.db.QueryRow(ctx, channelUpdateLastMessage, arg.LastMessageID, arg.UpdatedAt, arg.ID)
 	var i Channel
-	err := row.Scan(
-		&i.ID,
-		&i.LastMessageID,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastMessageAt,
-		&i.Type,
-		&i.Name,
-		&i.IconURL,
-	)
-	return i, err
-}
-
-const channelUpdateOwnerID = `-- name: ChannelUpdateOwnerID :one
-UPDATE
-    channels
-SET
-    owner_id = $1::uuid,
-    updated_at = $2::timestamptz
-WHERE
-    id = $3::uuid
-    AND type = 2
-RETURNING
-    channels.id, channels.last_message_id, channels.owner_id, channels.created_at, channels.updated_at, channels.last_message_at, channels.type, channels.name, channels.icon_url
-`
-
-type ChannelUpdateOwnerIDParams struct {
-	OwnerID   pgtype.UUID        `json:"owner_id"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
-}
-
-func (q *Queries) ChannelUpdateOwnerID(ctx context.Context, arg ChannelUpdateOwnerIDParams) (Channel, error) {
-	row := q.db.QueryRow(ctx, channelUpdateOwnerID, arg.OwnerID, arg.UpdatedAt, arg.ID)
-	var i Channel
-	err := row.Scan(
-		&i.ID,
-		&i.LastMessageID,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastMessageAt,
-		&i.Type,
-		&i.Name,
-		&i.IconURL,
-	)
+	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
 	return i, err
 }

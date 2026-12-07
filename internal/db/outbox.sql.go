@@ -19,6 +19,7 @@ WITH target_events AS (
         outbox_events
     WHERE
         processed_at IS NULL
+        AND dead_lettered_at IS NULL
         AND attempts < max_attempts
         AND next_attempt_at <= $3::timestamptz
         AND (lease_expires_at IS NULL
@@ -42,7 +43,7 @@ FROM
 WHERE
     o.id = t.id
 RETURNING
-    o.id, o.locked_by, o.created_at, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
+    o.id, o.locked_by, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
 `
 
 type OutboxEventClaimPendingParams struct {
@@ -69,11 +70,11 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 		if err := rows.Scan(
 			&i.ID,
 			&i.LockedBy,
-			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.NextAttemptAt,
 			&i.LeaseExpiresAt,
 			&i.ProcessedAt,
+			&i.DeadLetteredAt,
 			&i.Attempts,
 			&i.MaxAttempts,
 			&i.Type,
@@ -91,15 +92,14 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 }
 
 const outboxEventCreate = `-- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, attempts, max_attempts)
-    VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::int, $8::int)
+INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, attempts, max_attempts)
+    VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz, $5::timestamptz, $6::int, $7::int)
 `
 
 type OutboxEventCreateParams struct {
 	ID            pgtype.UUID        `json:"id"`
 	Type          string             `json:"type"`
 	Payload       []byte             `json:"payload"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
 	Attempts      int32              `json:"attempts"`
@@ -111,7 +111,6 @@ func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreatePa
 		arg.ID,
 		arg.Type,
 		arg.Payload,
-		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.NextAttemptAt,
 		arg.Attempts,
@@ -124,7 +123,6 @@ type OutboxEventCreateBatchParams struct {
 	ID            pgtype.UUID        `json:"id"`
 	Type          string             `json:"type"`
 	Payload       []byte             `json:"payload"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
 	Attempts      int32              `json:"attempts"`
@@ -166,25 +164,28 @@ UPDATE
     outbox_events
 SET
     attempts = max_attempts,
-    last_error = $1::text,
+    dead_lettered_at = $1::timestamptz,
+    last_error = $2::text,
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = $2::timestamptz
+    updated_at = $3::timestamptz
 WHERE
-    id = $3::uuid
-    AND locked_by = $4::uuid
+    id = $4::uuid
+    AND locked_by = $5::uuid
     AND processed_at IS NULL
 `
 
 type OutboxEventMarkDeadLetterParams struct {
-	LastError pgtype.Text        `json:"last_error"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
-	WorkerID  pgtype.UUID        `json:"worker_id"`
+	DeadLetteredAt pgtype.Timestamptz `json:"dead_lettered_at"`
+	LastError      pgtype.Text        `json:"last_error"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ID             pgtype.UUID        `json:"id"`
+	WorkerID       pgtype.UUID        `json:"worker_id"`
 }
 
 func (q *Queries) OutboxEventMarkDeadLetter(ctx context.Context, arg OutboxEventMarkDeadLetterParams) (int64, error) {
 	result, err := q.db.Exec(ctx, outboxEventMarkDeadLetter,
+		arg.DeadLetteredAt,
 		arg.LastError,
 		arg.UpdatedAt,
 		arg.ID,

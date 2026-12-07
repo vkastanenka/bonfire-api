@@ -11,132 +11,146 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const relationCountIncomingTypeByUserID = `-- name: RelationCountIncomingTypeByUserID :one
-SELECT
-    COUNT(*)
-FROM
-    relations
-WHERE (user1_id = $1::uuid
-    OR user2_id = $1::uuid)
-AND is_active = TRUE
-AND type = $2::smallint
-AND actor_id != $1::uuid
-`
-
-type RelationCountIncomingTypeByUserIDParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Type   int16       `json:"type"`
-}
-
-func (q *Queries) RelationCountIncomingTypeByUserID(ctx context.Context, arg RelationCountIncomingTypeByUserIDParams) (int64, error) {
-	row := q.db.QueryRow(ctx, relationCountIncomingTypeByUserID, arg.UserID, arg.Type)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const relationCountOutgoingTypeByUserID = `-- name: RelationCountOutgoingTypeByUserID :one
-SELECT
-    COUNT(*)
-FROM
-    relations
-WHERE (user1_id = $1::uuid
-    OR user2_id = $1::uuid)
-AND is_active = TRUE
-AND type = $2::smallint
-AND actor_id = $1::uuid
-`
-
-type RelationCountOutgoingTypeByUserIDParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Type   int16       `json:"type"`
-}
-
-func (q *Queries) RelationCountOutgoingTypeByUserID(ctx context.Context, arg RelationCountOutgoingTypeByUserIDParams) (int64, error) {
-	row := q.db.QueryRow(ctx, relationCountOutgoingTypeByUserID, arg.UserID, arg.Type)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const relationCountTypeByUserID = `-- name: RelationCountTypeByUserID :one
-SELECT
-    COUNT(*)
-FROM
-    relations
-WHERE (user1_id = $1::uuid
-    OR user2_id = $1::uuid)
-AND is_active = TRUE
-AND type = $2::smallint
-`
-
-type RelationCountTypeByUserIDParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Type   int16       `json:"type"`
-}
-
-func (q *Queries) RelationCountTypeByUserID(ctx context.Context, arg RelationCountTypeByUserIDParams) (int64, error) {
-	row := q.db.QueryRow(ctx, relationCountTypeByUserID, arg.UserID, arg.Type)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const relationDeactivateByUserID = `-- name: RelationDeactivateByUserID :exec
+const relationAccept = `-- name: RelationAccept :one
 UPDATE
     relations
 SET
-    is_active = FALSE,
-    updated_at = $1::timestamptz
+    type = 2,
+    since = $1::timestamptz
 WHERE
     user1_id = LEAST($2::uuid, $3::uuid)
     AND user2_id = GREATEST($2::uuid, $3::uuid)
-    AND is_active = TRUE
-    AND (type != 3
-        OR actor_id = $4::uuid)
+    AND type = 1
+    AND actor_id <> $4::uuid
+RETURNING
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type
 `
 
-type RelationDeactivateByUserIDParams struct {
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	User1ID   pgtype.UUID        `json:"user1_id"`
-	User2ID   pgtype.UUID        `json:"user2_id"`
-	ActorID   pgtype.UUID        `json:"actor_id"`
+type RelationAcceptParams struct {
+	Since      pgtype.Timestamptz `json:"since"`
+	User1ID    pgtype.UUID        `json:"user1_id"`
+	User2ID    pgtype.UUID        `json:"user2_id"`
+	AcceptorID pgtype.UUID        `json:"acceptor_id"`
 }
 
-func (q *Queries) RelationDeactivateByUserID(ctx context.Context, arg RelationDeactivateByUserIDParams) error {
-	_, err := q.db.Exec(ctx, relationDeactivateByUserID,
-		arg.UpdatedAt,
+func (q *Queries) RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error) {
+	row := q.db.QueryRow(ctx, relationAccept,
+		arg.Since,
+		arg.User1ID,
+		arg.User2ID,
+		arg.AcceptorID,
+	)
+	var i Relation
+	err := row.Scan(
+		&i.User1ID,
+		&i.User2ID,
+		&i.ActorID,
+		&i.Since,
+		&i.Type,
+	)
+	return i, err
+}
+
+const relationCountsByUserID = `-- name: RelationCountsByUserID :one
+SELECT
+    COUNT(*) AS total,
+    COUNT(*) FILTER (WHERE actor_id <> $1::uuid) AS incoming,
+    COUNT(*) FILTER (WHERE actor_id = $1::uuid) AS outgoing
+FROM
+    relations
+WHERE (user1_id = $1::uuid
+    OR user2_id = $1::uuid)
+AND type = $2::smallint
+`
+
+type RelationCountsByUserIDParams struct {
+	UserID pgtype.UUID `json:"user_id"`
+	Type   int16       `json:"type"`
+}
+
+type RelationCountsByUserIDRow struct {
+	Total    int64 `json:"total"`
+	Incoming int64 `json:"incoming"`
+	Outgoing int64 `json:"outgoing"`
+}
+
+func (q *Queries) RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error) {
+	row := q.db.QueryRow(ctx, relationCountsByUserID, arg.UserID, arg.Type)
+	var i RelationCountsByUserIDRow
+	err := row.Scan(&i.Total, &i.Incoming, &i.Outgoing)
+	return i, err
+}
+
+const relationCreatePending = `-- name: RelationCreatePending :one
+INSERT INTO relations(user1_id, user2_id, actor_id, since, type)
+    VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), $3::uuid, $4::timestamptz, 1)
+ON CONFLICT (user1_id, user2_id)
+    DO NOTHING
+RETURNING
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type
+`
+
+type RelationCreatePendingParams struct {
+	User1ID pgtype.UUID        `json:"user1_id"`
+	User2ID pgtype.UUID        `json:"user2_id"`
+	ActorID pgtype.UUID        `json:"actor_id"`
+	Since   pgtype.Timestamptz `json:"since"`
+}
+
+func (q *Queries) RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error) {
+	row := q.db.QueryRow(ctx, relationCreatePending,
 		arg.User1ID,
 		arg.User2ID,
 		arg.ActorID,
+		arg.Since,
 	)
-	return err
+	var i Relation
+	err := row.Scan(
+		&i.User1ID,
+		&i.User2ID,
+		&i.ActorID,
+		&i.Since,
+		&i.Type,
+	)
+	return i, err
 }
 
-const relationDeleteByUserID = `-- name: RelationDeleteByUserID :exec
+const relationDelete = `-- name: RelationDelete :execrows
 DELETE FROM relations
 WHERE user1_id = LEAST($1::uuid, $2::uuid)
     AND user2_id = GREATEST($1::uuid, $2::uuid)
-    AND channel_id IS NULL
-    AND is_active = TRUE
-    AND (type != 3
-        OR actor_id = $3::uuid)
 `
 
-type RelationDeleteByUserIDParams struct {
+type RelationDeleteParams struct {
 	User1ID pgtype.UUID `json:"user1_id"`
 	User2ID pgtype.UUID `json:"user2_id"`
-	ActorID pgtype.UUID `json:"actor_id"`
 }
 
-func (q *Queries) RelationDeleteByUserID(ctx context.Context, arg RelationDeleteByUserIDParams) error {
-	_, err := q.db.Exec(ctx, relationDeleteByUserID, arg.User1ID, arg.User2ID, arg.ActorID)
-	return err
+func (q *Queries) RelationDelete(ctx context.Context, arg RelationDeleteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, relationDelete, arg.User1ID, arg.User2ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const relationDeleteAllByUserID = `-- name: RelationDeleteAllByUserID :execrows
+DELETE FROM relations
+WHERE user1_id = $1::uuid
+    OR user2_id = $1::uuid
+`
+
+func (q *Queries) RelationDeleteAllByUserID(ctx context.Context, userID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, relationDeleteAllByUserID, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const relationGet = `-- name: RelationGet :one
 SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type
 FROM
     relations
 WHERE
@@ -156,18 +170,15 @@ func (q *Queries) RelationGet(ctx context.Context, arg RelationGetParams) (Relat
 		&i.User1ID,
 		&i.User2ID,
 		&i.ActorID,
-		&i.ChannelID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Since,
 		&i.Type,
-		&i.IsActive,
 	)
 	return i, err
 }
 
 const relationGetForUpdate = `-- name: RelationGetForUpdate :one
 SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type
 FROM
     relations
 WHERE
@@ -188,180 +199,61 @@ func (q *Queries) RelationGetForUpdate(ctx context.Context, arg RelationGetForUp
 		&i.User1ID,
 		&i.User2ID,
 		&i.ActorID,
-		&i.ChannelID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Since,
 		&i.Type,
-		&i.IsActive,
 	)
 	return i, err
 }
 
-const relationHasIncomingBlock = `-- name: RelationHasIncomingBlock :one
+const relationListByUserID = `-- name: RelationListByUserID :many
 SELECT
-    EXISTS (
-        SELECT
-            1
-        FROM
-            relations
-        WHERE ((user1_id = $1::uuid
-                AND user2_id = ANY ($2::uuid[]))
-            OR (user2_id = $1::uuid
-                AND user1_id = ANY ($2::uuid[])))
-        AND is_active = TRUE
-        AND type = 3
-        AND actor_id != $1::uuid)
-`
-
-type RelationHasIncomingBlockParams struct {
-	ActorID pgtype.UUID   `json:"actor_id"`
-	PeerIds []pgtype.UUID `json:"peer_ids"`
-}
-
-func (q *Queries) RelationHasIncomingBlock(ctx context.Context, arg RelationHasIncomingBlockParams) (bool, error) {
-	row := q.db.QueryRow(ctx, relationHasIncomingBlock, arg.ActorID, arg.PeerIds)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const relationListIncomingTypeByUserID = `-- name: RelationListIncomingTypeByUserID :many
-SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type,
+    CASE WHEN user1_id = $1::uuid THEN
+        user2_id
+    ELSE
+        user1_id
+    END AS other_user_id
 FROM
     relations
 WHERE (user1_id = $1::uuid
     OR user2_id = $1::uuid)
-AND is_active = TRUE
-AND type = $2::smallint
-AND actor_id != $1::uuid
 ORDER BY
-    created_at DESC
-LIMIT $3::int
-`
-
-type RelationListIncomingTypeByUserIDParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	Type     int16       `json:"type"`
-	LimitVal int32       `json:"limit_val"`
-}
-
-func (q *Queries) RelationListIncomingTypeByUserID(ctx context.Context, arg RelationListIncomingTypeByUserIDParams) ([]Relation, error) {
-	rows, err := q.db.Query(ctx, relationListIncomingTypeByUserID, arg.UserID, arg.Type, arg.LimitVal)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Relation
-	for rows.Next() {
-		var i Relation
-		if err := rows.Scan(
-			&i.User1ID,
-			&i.User2ID,
-			&i.ActorID,
-			&i.ChannelID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Type,
-			&i.IsActive,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const relationListOutgoingTypeByUserID = `-- name: RelationListOutgoingTypeByUserID :many
-SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
-FROM
-    relations
-WHERE (user1_id = $1::uuid
-    OR user2_id = $1::uuid)
-AND is_active = TRUE
-AND type = $2::smallint
-AND actor_id = $1::uuid
-ORDER BY
-    created_at DESC
-LIMIT $3::int
-`
-
-type RelationListOutgoingTypeByUserIDParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	Type     int16       `json:"type"`
-	LimitVal int32       `json:"limit_val"`
-}
-
-func (q *Queries) RelationListOutgoingTypeByUserID(ctx context.Context, arg RelationListOutgoingTypeByUserIDParams) ([]Relation, error) {
-	rows, err := q.db.Query(ctx, relationListOutgoingTypeByUserID, arg.UserID, arg.Type, arg.LimitVal)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Relation
-	for rows.Next() {
-		var i Relation
-		if err := rows.Scan(
-			&i.User1ID,
-			&i.User2ID,
-			&i.ActorID,
-			&i.ChannelID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Type,
-			&i.IsActive,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const relationListPendingsAndFriendsByUserID = `-- name: RelationListPendingsAndFriendsByUserID :many
-SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
-FROM
-    relations
-WHERE (user1_id = $1::uuid
-    OR user2_id = $1::uuid)
-AND is_active = TRUE
-AND type IN (1, 2)
-ORDER BY
-    created_at DESC
+    since DESC,
+    user1_id DESC,
+    user2_id DESC
 LIMIT $2::int
 `
 
-type RelationListPendingsAndFriendsByUserIDParams struct {
+type RelationListByUserIDParams struct {
 	UserID   pgtype.UUID `json:"user_id"`
 	LimitVal int32       `json:"limit_val"`
 }
 
-func (q *Queries) RelationListPendingsAndFriendsByUserID(ctx context.Context, arg RelationListPendingsAndFriendsByUserIDParams) ([]Relation, error) {
-	rows, err := q.db.Query(ctx, relationListPendingsAndFriendsByUserID, arg.UserID, arg.LimitVal)
+type RelationListByUserIDRow struct {
+	User1ID     pgtype.UUID        `json:"user1_id"`
+	User2ID     pgtype.UUID        `json:"user2_id"`
+	ActorID     pgtype.UUID        `json:"actor_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+	Type        int16              `json:"type"`
+	OtherUserID interface{}        `json:"other_user_id"`
+}
+
+func (q *Queries) RelationListByUserID(ctx context.Context, arg RelationListByUserIDParams) ([]RelationListByUserIDRow, error) {
+	rows, err := q.db.Query(ctx, relationListByUserID, arg.UserID, arg.LimitVal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Relation
+	var items []RelationListByUserIDRow
 	for rows.Next() {
-		var i Relation
+		var i RelationListByUserIDRow
 		if err := rows.Scan(
 			&i.User1ID,
 			&i.User2ID,
 			&i.ActorID,
-			&i.ChannelID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Since,
 			&i.Type,
-			&i.IsActive,
+			&i.OtherUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -375,15 +267,21 @@ func (q *Queries) RelationListPendingsAndFriendsByUserID(ctx context.Context, ar
 
 const relationListTypeByUserID = `-- name: RelationListTypeByUserID :many
 SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type,
+    CASE WHEN user1_id = $1::uuid THEN
+        user2_id
+    ELSE
+        user1_id
+    END AS other_user_id
 FROM
     relations
 WHERE (user1_id = $1::uuid
     OR user2_id = $1::uuid)
-AND is_active = TRUE
 AND type = $2::smallint
 ORDER BY
-    created_at DESC
+    since DESC,
+    user1_id DESC,
+    user2_id DESC
 LIMIT $3::int
 `
 
@@ -393,24 +291,31 @@ type RelationListTypeByUserIDParams struct {
 	LimitVal int32       `json:"limit_val"`
 }
 
-func (q *Queries) RelationListTypeByUserID(ctx context.Context, arg RelationListTypeByUserIDParams) ([]Relation, error) {
+type RelationListTypeByUserIDRow struct {
+	User1ID     pgtype.UUID        `json:"user1_id"`
+	User2ID     pgtype.UUID        `json:"user2_id"`
+	ActorID     pgtype.UUID        `json:"actor_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+	Type        int16              `json:"type"`
+	OtherUserID interface{}        `json:"other_user_id"`
+}
+
+func (q *Queries) RelationListTypeByUserID(ctx context.Context, arg RelationListTypeByUserIDParams) ([]RelationListTypeByUserIDRow, error) {
 	rows, err := q.db.Query(ctx, relationListTypeByUserID, arg.UserID, arg.Type, arg.LimitVal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Relation
+	var items []RelationListTypeByUserIDRow
 	for rows.Next() {
-		var i Relation
+		var i RelationListTypeByUserIDRow
 		if err := rows.Scan(
 			&i.User1ID,
 			&i.User2ID,
 			&i.ActorID,
-			&i.ChannelID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Since,
 			&i.Type,
-			&i.IsActive,
+			&i.OtherUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -420,54 +325,4 @@ func (q *Queries) RelationListTypeByUserID(ctx context.Context, arg RelationList
 		return nil, err
 	}
 	return items, nil
-}
-
-const relationSave = `-- name: RelationSave :one
-INSERT INTO relations(user1_id, user2_id, actor_id, channel_id, created_at, updated_at, type, is_active)
-    VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), $3::uuid, $4::uuid, $5::timestamptz, $6::timestamptz, $7::smallint, $8::boolean)
-ON CONFLICT (user1_id, user2_id)
-    DO UPDATE SET
-        actor_id = EXCLUDED.actor_id,
-        channel_id = COALESCE(EXCLUDED.channel_id, relations.channel_id),
-        updated_at = EXCLUDED.updated_at,
-        type = EXCLUDED.type,
-        is_active = EXCLUDED.is_active
-    RETURNING
-        relations.user1_id, relations.user2_id, relations.actor_id, relations.channel_id, relations.created_at, relations.updated_at, relations.type, relations.is_active
-`
-
-type RelationSaveParams struct {
-	User1ID   pgtype.UUID        `json:"user1_id"`
-	User2ID   pgtype.UUID        `json:"user2_id"`
-	ActorID   pgtype.UUID        `json:"actor_id"`
-	ChannelID pgtype.UUID        `json:"channel_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	Type      int16              `json:"type"`
-	IsActive  bool               `json:"is_active"`
-}
-
-func (q *Queries) RelationSave(ctx context.Context, arg RelationSaveParams) (Relation, error) {
-	row := q.db.QueryRow(ctx, relationSave,
-		arg.User1ID,
-		arg.User2ID,
-		arg.ActorID,
-		arg.ChannelID,
-		arg.CreatedAt,
-		arg.UpdatedAt,
-		arg.Type,
-		arg.IsActive,
-	)
-	var i Relation
-	err := row.Scan(
-		&i.User1ID,
-		&i.User2ID,
-		&i.ActorID,
-		&i.ChannelID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Type,
-		&i.IsActive,
-	)
-	return i, err
 }

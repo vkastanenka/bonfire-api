@@ -318,7 +318,7 @@ func (c *Cache) SetPresence(ctx context.Context, userID uuid.UUID, p Presence) e
 	return nil
 }
 
-func (c *Cache) GetBatchPresence(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]Presence, error) {
+func (c *Cache) GetPresenceByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]Presence, error) {
 	if len(userIDs) == 0 {
 		return make(map[uuid.UUID]Presence), nil
 	}

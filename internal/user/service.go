@@ -263,7 +263,6 @@ type UpdateProfileParams struct {
 	SessionID   uuid.UUID
 	DisplayName string
 	Bio         *string
-	AvatarURL   *string
 	BannerColor *string
 }
 
@@ -275,7 +274,6 @@ func (s *Service) UpdateProfile(ctx context.Context, p UpdateProfileParams) (*Us
 
 	if u.DisplayName == p.DisplayName &&
 		equalStringPtr(u.Bio, p.Bio) &&
-		equalStringPtr(u.AvatarURL, p.AvatarURL) &&
 		equalStringPtr(u.BannerColor, p.BannerColor) {
 		return u, nil
 	}
@@ -287,7 +285,6 @@ func (s *Service) UpdateProfile(ctx context.Context, p UpdateProfileParams) (*Us
 		p.UserID,
 		p.DisplayName,
 		p.Bio,
-		p.AvatarURL,
 		p.BannerColor,
 		now,
 	)
@@ -302,7 +299,7 @@ func (s *Service) UpdateProfile(ctx context.Context, p UpdateProfileParams) (*Us
 		u.ID,
 		s.getBroadcastTargetIDs(ctx, p.UserID),
 		MessageProfileUpdated,
-		newProfileUpdatedPayload(u.ID, u.DisplayName, u.Bio, u.AvatarURL, u.BannerColor, u.UpdatedAt),
+		newProfileUpdatedPayload(u.ID, u.DisplayName, u.Bio, u.BannerColor, u.UpdatedAt),
 		"failed to broadcast profile updated",
 	)
 

@@ -12,7 +12,6 @@ FROM
 WHERE
     id = @id::uuid;
 
--- TODO: Confirm after implementations!
 -- name: ChannelGetForShare :one
 SELECT
     channels.*
@@ -21,7 +20,6 @@ FROM
 WHERE
     id = @id::uuid FOR SHARE;
 
--- TODO: Confirm after implementations!
 -- name: ChannelGetForNoKeyUpdate :one
 SELECT
     channels.*

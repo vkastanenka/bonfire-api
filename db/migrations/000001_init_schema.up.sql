@@ -30,7 +30,7 @@ CREATE TABLE outbox_events(
     next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     lease_expires_at timestamptz,
     processed_at timestamptz,
-    dead_lettered_at timestamptz,
+    -- dead_lettered_at timestamptz,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     max_attempts integer NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
     type text NOT NULL CHECK (type ~ '\S' AND char_length(type) <= 100),
@@ -38,7 +38,7 @@ CREATE TABLE outbox_events(
     payload jsonb NOT NULL CHECK (payload NOT IN ('{}'::jsonb, '[]'::jsonb) AND octet_length(payload::text) < 102400),
     CHECK (attempts <= max_attempts),
     CHECK ((locked_by IS NULL) =(lease_expires_at IS NULL)),
-    CHECK (processed_at IS NULL OR dead_lettered_at IS NULL)
+    -- CHECK (processed_at IS NULL OR dead_lettered_at IS NULL)
 );
 
 CREATE INDEX idx_outbox_events_claim ON outbox_events(next_attempt_at, id)

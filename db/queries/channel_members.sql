@@ -7,7 +7,6 @@ FROM
 RETURNING
     *;
 
--- TODO: Confirm after implementations!
 -- name: ChannelMemberGet :one
 SELECT
     channel_members.*
@@ -17,16 +16,6 @@ WHERE
     channel_id = @channel_id::uuid
     AND user_id = @user_id::uuid;
 
--- TODO: Confirm after implementations!
--- name: ChannelMemberListByChannelIDs :many
-SELECT
-    channel_members.*
-FROM
-    channel_members
-WHERE
-    channel_id = ANY (@channel_ids::uuid[]);
-
--- TODO: Confirm after implementations!
 -- name: ChannelMemberListPeerIDsByChannelIDs :many
 SELECT
     channel_id,

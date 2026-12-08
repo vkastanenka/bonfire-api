@@ -27,7 +27,7 @@ SELECT
         OR (blocker_id = @user2_id::uuid
             AND blocked_id = @user1_id::uuid));
 
--- name: UserBlockListOutgoingUserIDs :many
+-- name: UserBlockListOutgoingIDs :many
 SELECT
     blocked_id
 FROM
@@ -36,7 +36,7 @@ WHERE
     blocker_id = @user_id::uuid
 LIMIT @limit_val::int;
 
--- name: UserBlockListIncomingUserIDs :many
+-- name: UserBlockListIncomingIDs :many
 SELECT
     blocker_id
 FROM
@@ -44,6 +44,15 @@ FROM
 WHERE
     blocked_id = @user_id::uuid
 LIMIT @limit_val::int;
+
+-- name: UserBlockListOutgoingIDsAmong :many
+SELECT
+    blocked_id
+FROM
+    user_blocks
+WHERE
+    blocker_id = @user_id::uuid
+    AND blocked_id = ANY (@peer_ids::uuid[]);
 
 -- name: UserBlockCountOutgoing :one
 SELECT

@@ -4,31 +4,15 @@ INSERT INTO users(id, email, username, display_name, password_hash, bio, banner_
 RETURNING
     users.*;
 
--- name: UserGet :one
+-- name: UserGetAuthByEmail :one
 SELECT
     users.*
 FROM
     users
 WHERE
-    id = $1;
+    email = @email::citext;
 
--- name: UserGetByEmail :one
-SELECT
-    users.*
-FROM
-    users
-WHERE
-    email = $1;
-
--- name: UserGetByUsername :one
-SELECT
-    users.*
-FROM
-    users
-WHERE
-    username = $1;
-
--- name: UserListPublicByIDs :many
+-- name: UserGetMe :one
 SELECT
     id,
     updated_at,
@@ -36,8 +20,9 @@ SELECT
     disabled_at,
     delete_scheduled_at,
     deleted_at,
-    preferred_presence_until,
     preferred_presence,
+    preferred_presence_until,
+    email,
     username,
     display_name,
     bio,
@@ -45,7 +30,31 @@ SELECT
 FROM
     users
 WHERE
-    id = ANY (@ids::uuid[]);
+    id = @id::uuid;
+
+-- name: UserGetPublic :one
+SELECT
+    users_public.*
+FROM
+    users_public
+WHERE
+    id = @id::uuid;
+
+-- name: UserGetPublicByUsername :one
+SELECT
+    users_public.*
+FROM
+    users_public
+WHERE
+    username = @username::citext;
+
+-- name: UserListPublicByIDs :many
+SELECT
+    users_public.*
+FROM
+    users_public
+WHERE
+    id = ANY (@user_ids::uuid[]);
 
 -- name: UserListDeleteScheduled :many
 SELECT

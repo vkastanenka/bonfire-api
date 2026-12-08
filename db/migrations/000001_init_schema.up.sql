@@ -23,6 +23,18 @@ CREATE INDEX idx_users_delete_scheduled_at ON users(delete_scheduled_at)
 WHERE
     delete_scheduled_at IS NOT NULL;
 
+CREATE VIEW users_public AS
+SELECT
+    id,
+    updated_at,
+    disabled_at,
+    username,
+    display_name,
+    bio,
+    banner_color
+FROM
+    users;
+
 CREATE TABLE outbox_events(
     id uuid PRIMARY KEY,
     locked_by uuid,

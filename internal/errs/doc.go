@@ -1,28 +1,34 @@
-// Package errs defines structured API errors modeled on Google AIP-193.
+// Package errs provides a structured application error modeled on gRPC's
+// status: a canonical Code, a message, and typed details such as ErrorInfo,
+// BadRequest, and RetryInfo.
 //
-// Each [Error] has a [Code], a message for people, and typed details. Every
-// error made by [New] or a constructor includes an [ErrorInfo] whose reason
-// defaults to the code name.
+// # Defining errors
 //
-// # Creating errors
+// Construct a fresh *Error each time, with a stable reason that clients can
+// switch on:
 //
-// Start with a constructor, then add context:
+//	func ErrUserDisabled() *errs.Error {
+//		return errs.PermissionDenied("User is disabled.").Reason("USER_DISABLED")
+//	}
 //
-//	err := errs.AlreadyExists("Username is taken.").
-//		Reason("USERNAME_TAKEN").
-//		Wrap(cause)
+// Do not share an *Error in a package-level variable. Wrap, Detail, Reason,
+// and Meta mutate the receiver.
 //
-// Builder methods modify the error they are called on, so create a new error
-// each time instead of sharing a package-level variable. Invalid reasons and
-// metadata keys are ignored.
+// # Matching
 //
-// # Checking errors
+// errors.Is reports whether two errors have the same Code and reason, so a
+// freshly constructed ErrUserDisabled() matches any other instance. Use As to
+// extract an *Error from a wrapped chain, and IsCode or IsNotFound to branch
+// on the code alone.
 //
-// Use [IsCode] to check the category of an error. Use [errors.Is] to match
-// both code and reason.
+// # Wrapping causes
 //
-// # Client safety
+// Wrap attaches an underlying error for logs and errors.Is/As. The cause is
+// not serialized to clients.
 //
-// [DebugInfo] and wrapped causes are meant for logs. Code that writes
-// responses must not send them to clients.
+// # Clients
+//
+// Reasons must match ^[A-Z][A-Z0-9_]+[A-Z0-9]$ (at most 63 characters);
+// invalid reasons and metadata keys are ignored. Call SetDomain at startup so
+// ErrorInfo carries your service's domain instead of the placeholder default.
 package errs

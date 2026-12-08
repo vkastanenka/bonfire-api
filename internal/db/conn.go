@@ -2,82 +2,81 @@ package db
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ConnConfig defines the configuration for PostgreSQL connection pool lifecycle management.
-type ConnConfig struct {
-	ConnString      string
-	MaxConns        int
-	MinConns        int
-	MaxConnLifetime time.Duration
-	MaxConnIdleTime time.Duration
-	HealthCheck     time.Duration
+const pingTimeout = 5 * time.Second
+
+// PoolConfig configures the PostgreSQL connection pool.
+type PoolConfig struct {
+	ConnString        string
+	MaxConns          int32
+	MinConns          int32
+	MaxConnLifetime   time.Duration
+	MaxConnIdleTime   time.Duration
+	HealthCheckPeriod time.Duration
 }
 
-// NewConn initializes a pgxpool client, configures pool settings, and verifies connectivity with a ping.
-func NewConn(ctx context.Context, cfg ConnConfig) (*pgxpool.Pool, error) {
+// NewPool creates a connection pool and verifies connectivity with a ping.
+func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 	if cfg.ConnString == "" {
-		return nil, ErrDBConfigInvalid()
+		return nil, ErrConfigInvalid()
 	}
 
 	config, err := pgxpool.ParseConfig(cfg.ConnString)
 	if err != nil {
-		return nil, ErrDBURLInvalid()
+		return nil, ErrURLInvalid().Wrap(err)
 	}
 
-	start := time.Now()
+	cfg.apply(config)
 
-	slog.InfoContext(ctx, "initializing db connection pool",
+	log := slog.With(
 		slog.String("host", config.ConnConfig.Host),
 		slog.Int("port", int(config.ConnConfig.Port)),
 		slog.String("database", config.ConnConfig.Database),
 	)
+	
+	log.InfoContext(ctx, "initializing db connection pool")
+	
+	start := time.Now()
 
-	if cfg.MaxConns > 0 {
-		config.MaxConns = int32(cfg.MaxConns)
-	}
-	if cfg.MinConns > 0 {
-		config.MinConns = int32(cfg.MinConns)
-	}
-	if cfg.MaxConnLifetime > 0 {
-		config.MaxConnLifetime = cfg.MaxConnLifetime
-	}
-	if cfg.MaxConnIdleTime > 0 {
-		config.MaxConnIdleTime = cfg.MaxConnIdleTime
-	}
-	if cfg.HealthCheck > 0 {
-		config.HealthCheckPeriod = cfg.HealthCheck
-	}
-
-	dbPool, err := pgxpool.NewWithConfig(ctx, config)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, ErrDBPoolCreateFailed().
-			Meta("host", config.ConnConfig.Host).
-			Meta("database", config.ConnConfig.Database).
-			Wrap(err)
+		return nil, ErrPoolCreateFailed().Wrap(err)
 	}
 
-	pingCtx, cancel := context.WithTimeoutCause(ctx, 5*time.Second, fmt.Errorf("database ping timeout after 5s"))
+	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
 
-	if err := dbPool.Ping(pingCtx); err != nil {
-		dbPool.Close()
-		return nil, ErrDBPingFailed().
-			Meta("host", config.ConnConfig.Host).
-			Meta("database", config.ConnConfig.Database).
-			Wrap(err)
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, ErrPingFailed().Wrap(err)
 	}
 
-	slog.InfoContext(ctx, "db connection established",
+	log.InfoContext(ctx, "db connection pool established",
 		slog.Duration("duration", time.Since(start)),
-		slog.String("host", config.ConnConfig.Host),
-		slog.String("database", config.ConnConfig.Database),
 	)
 
-	return dbPool, nil
+	return pool, nil
+}
+
+func (c PoolConfig) apply(config *pgxpool.Config) {
+	if c.MaxConns > 0 {
+		config.MaxConns = c.MaxConns
+	}
+	if c.MinConns > 0 {
+		config.MinConns = c.MinConns
+	}
+	if c.MaxConnLifetime > 0 {
+		config.MaxConnLifetime = c.MaxConnLifetime
+	}
+	if c.MaxConnIdleTime > 0 {
+		config.MaxConnIdleTime = c.MaxConnIdleTime
+	}
+	if c.HealthCheckPeriod > 0 {
+		config.HealthCheckPeriod = c.HealthCheckPeriod
+	}
 }

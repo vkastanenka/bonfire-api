@@ -24,126 +24,116 @@ const (
 	ErrReasonDBInternal          = "DB_INTERNAL_ERROR"
 )
 
-// ErrDBConfigInvalid returns an InvalidArgument error when the database connection string is empty.
-func ErrDBConfigInvalid() *errs.Error {
-	return errs.InvalidArgument("Database connection string cannot be empty.").
-		Reason(ErrReasonDBConfigInvalid).
-		FieldViolation(
-			"conn_string",
-			"Connection string is required.",
-			"REQUIRED",
-		)
+// ErrConfigInvalid reports a missing database connection string.
+func ErrConfigInvalid() *errs.Error {
+	return errs.Internal("Database connection string is empty.").
+		Reason(ErrReasonDBConfigInvalid)
 }
 
-// ErrDBURLInvalid returns an InvalidArgument error when parsing the database connection string fails.
-func ErrDBURLInvalid() *errs.Error {
-	return errs.InvalidArgument("Invalid database connection string.").
-		Reason(ErrReasonDBURLInvalid).
-		FieldViolation(
-			"conn_string",
-			"Failed to parse database connection string.",
-			"INVALID_FORMAT",
-		)
+// ErrURLInvalid reports an unparseable database connection string.
+func ErrURLInvalid() *errs.Error {
+	return errs.Internal("Database connection string is invalid.").
+		Reason(ErrReasonDBURLInvalid)
 }
 
-// ErrDBPoolCreateFailed returns an Unavailable error when the database connection pool cannot be created.
-func ErrDBPoolCreateFailed() *errs.Error {
-	return errs.Unavailable("Failed to create database pool.").
+// ErrPoolCreateFailed reports a failure to create the connection pool.
+func ErrPoolCreateFailed() *errs.Error {
+	return errs.Internal("Failed to create database pool.").
 		Reason(ErrReasonDBPoolCreateFailed)
 }
 
-// ErrDBPingFailed returns an Unavailable error when the database connectivity check fails during setup.
-func ErrDBPingFailed() *errs.Error {
+// ErrPingFailed returns an Unavailable error when the database connectivity check fails during setup.
+func ErrPingFailed() *errs.Error {
 	return errs.Unavailable("Database connection ping failed.").
 		Reason(ErrReasonDBPingFailed)
 }
 
-// ErrDBTXStartFailed returns an Internal error when a database transaction cannot be started.
-func ErrDBTXStartFailed() *errs.Error {
+// ErrTXStartFailed returns an Internal error when a database transaction cannot be started.
+func ErrTXStartFailed() *errs.Error {
 	return errs.Internal("Failed to begin database transaction.").
 		Reason(ErrReasonDBTXStartFailed)
 }
 
-// ErrDBTXCommitFailed returns an Internal error when a database transaction cannot be committed.
-func ErrDBTXCommitFailed() *errs.Error {
+// ErrTXCommitFailed returns an Internal error when a database transaction cannot be committed.
+func ErrTXCommitFailed() *errs.Error {
 	return errs.Internal("Failed to commit database transaction.").
 		Reason(ErrReasonDBTXCommitFailed)
 }
 
-// ErrDBNotFound returns a NotFound error when a requested database record does not exist.
-func ErrDBNotFound() *errs.Error {
+// ErrNotFound returns a NotFound error when a requested database record does not exist.
+func ErrNotFound() *errs.Error {
 	return errs.NotFound("The requested resource could not be found.").
 		Reason(ErrReasonDBNotFound)
 }
 
-// ErrDBAlreadyExists returns an AlreadyExists error when a database uniqueness constraint is violated.
-func ErrDBAlreadyExists() *errs.Error {
+// ErrAlreadyExists returns an AlreadyExists error when a database uniqueness constraint is violated.
+func ErrAlreadyExists() *errs.Error {
 	return errs.AlreadyExists("A resource with these details already exists.").
 		Reason(ErrReasonDBAlreadyExists)
 }
 
-// ErrDBRequiredField returns an InvalidArgument error when a required database field is missing.
-func ErrDBRequiredField() *errs.Error {
+// ErrRequiredField returns an InvalidArgument error when a required database field is missing.
+func ErrRequiredField() *errs.Error {
 	return errs.InvalidArgument("A required field is missing.").
 		Reason(ErrReasonDBRequiredField)
 }
 
-// ErrDBForeignKey returns an InvalidArgument error when a referenced database resource does not exist.
-func ErrDBForeignKey() *errs.Error {
+// ErrForeignKey returns an InvalidArgument error when a referenced database resource does not exist.
+func ErrForeignKey() *errs.Error {
 	return errs.InvalidArgument("Referenced resource does not exist or was deleted.").
 		Reason(ErrReasonDBForeignKey)
 }
 
-// ErrDBConstraint returns an InvalidArgument error when a database check constraint is violated.
-func ErrDBConstraint() *errs.Error {
+// ErrConstraint returns an InvalidArgument error when a database check constraint is violated.
+func ErrConstraint() *errs.Error {
 	return errs.InvalidArgument("The provided value violates a domain constraint.").
 		Reason(ErrReasonDBConstraint)
 }
 
-// ErrDBStringTooLong returns an InvalidArgument error when a string exceeds its database column limit.
-func ErrDBStringTooLong() *errs.Error {
+// ErrStringTooLong returns an InvalidArgument error when a string exceeds its database column limit.
+func ErrStringTooLong() *errs.Error {
 	return errs.InvalidArgument("A provided field exceeds the maximum allowed length.").
 		Reason(ErrReasonDBStringTooLong)
 }
 
-// ErrDBNumericOutOfRange returns an OutOfRange error when a numeric value exceeds its database type range.
-func ErrDBNumericOutOfRange() *errs.Error {
+// ErrNumericOutOfRange returns an OutOfRange error when a numeric value exceeds its database type range.
+func ErrNumericOutOfRange() *errs.Error {
 	return errs.OutOfRange("A numeric value was out of allowed range.").
 		Reason(ErrReasonDBNumericOutOfRange)
 }
 
-// ErrDBInvalidData returns an InvalidArgument error when a database value has an invalid format.
-func ErrDBInvalidData() *errs.Error {
+// ErrInvalidData returns an InvalidArgument error when a database value has an invalid format.
+func ErrInvalidData() *errs.Error {
 	return errs.InvalidArgument("Invalid data format provided.").
 		Reason(ErrReasonDBInvalidData)
 }
 
-// ErrDBConcurrency returns an Aborted error when a database operation encounters a concurrency conflict.
-func ErrDBConcurrency() *errs.Error {
+// ErrConcurrency returns an Aborted error when a database operation encounters a concurrency conflict.
+func ErrConcurrency() *errs.Error {
 	return errs.Aborted("Concurrent modification conflict. Please retry.").
 		Reason(ErrReasonDBConcurrency)
 }
 
-// ErrDBTimeout returns a DeadlineExceeded error when a database operation exceeds its allowed time.
-func ErrDBTimeout() *errs.Error {
+// ErrTimeout returns a DeadlineExceeded error when a database operation exceeds its allowed time.
+func ErrTimeout() *errs.Error {
 	return errs.DeadlineExceeded("Database operation timed out.").
 		Reason(ErrReasonDBTimeout)
 }
 
-// ErrDBCanceled returns a Canceled error when a database operation is canceled by its context.
-func ErrDBCanceled() *errs.Error {
+// ErrCanceled returns a Canceled error when a database operation is canceled by its context.
+func ErrCanceled() *errs.Error {
 	return errs.Cancelled("Database operation was canceled.").
 		Reason(ErrReasonDBCanceled)
 }
 
-// ErrDBUnavailable returns an Unavailable error when the database service cannot be reached or is temporarily unavailable.
-func ErrDBUnavailable() *errs.Error {
+// ErrUnavailable returns an Unavailable error when the database service cannot be reached or is temporarily unavailable.
+func ErrUnavailable() *errs.Error {
 	return errs.Unavailable("Database service is temporarily unavailable.").
 		Reason(ErrReasonDBUnavailable)
 }
 
-// ErrDBInternal returns an Internal error for unexpected database failures that cannot be classified more specifically.
-func ErrDBInternal() *errs.Error {
+// ErrInternal returns an Internal error for unexpected database failures that cannot be classified more specifically.
+func ErrInternal() *errs.Error {
 	return errs.Internal("An internal database error occurred.").
 		Reason(ErrReasonDBInternal)
 }

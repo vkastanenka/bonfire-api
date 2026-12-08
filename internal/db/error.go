@@ -97,7 +97,7 @@ func NewError(err error, resource Resource) error {
 // handleDBError classifies general database failures into domain errors, prioritizing record misses and Postgres-specific errors.
 func handleDBError(err error, resource Resource) error {
 	if IsNotFoundError(err) {
-		return ErrWithResource(ErrDBNotFound(), resource).Wrap(err)
+		return ErrWithResource(ErrNotFound(), resource).Wrap(err)
 	}
 
 	var pgErr *pgconn.PgError
@@ -107,16 +107,16 @@ func handleDBError(err error, resource Resource) error {
 
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return ErrWithResource(ErrDBTimeout(), resource).Wrap(err)
+		return ErrWithResource(ErrTimeout(), resource).Wrap(err)
 
 	case errors.Is(err, context.Canceled):
-		return ErrWithResource(ErrDBCanceled(), resource).Wrap(err)
+		return ErrWithResource(ErrCanceled(), resource).Wrap(err)
 
 	case isNetworkError(err):
-		return ErrWithResource(ErrDBUnavailable(), resource).Wrap(err)
+		return ErrWithResource(ErrUnavailable(), resource).Wrap(err)
 
 	default:
-		return ErrWithResource(ErrDBInternal(), resource).Wrap(err)
+		return ErrWithResource(ErrInternal(), resource).Wrap(err)
 	}
 }
 
@@ -127,7 +127,7 @@ func handlePGError(
 	resource Resource,
 ) error {
 	if pgErr == nil {
-		return ErrWithResource(ErrDBInternal(), resource).Wrap(origErr)
+		return ErrWithResource(ErrInternal(), resource).Wrap(origErr)
 	}
 
 	var e *errs.Error
@@ -135,7 +135,7 @@ func handlePGError(
 	switch pgErr.Code {
 	case pgCodeUniqueViolation:
 		fieldName := resolveUniqueField(pgErr)
-		e = ErrDBAlreadyExists().
+		e = ErrAlreadyExists().
 			FieldViolation(
 				fieldName,
 				errDBAlreadyExists,
@@ -143,7 +143,7 @@ func handlePGError(
 			)
 
 	case pgCodeNotNullViolation:
-		e = ErrDBRequiredField().
+		e = ErrRequiredField().
 			FieldViolation(
 				pgErr.ColumnName,
 				errDBRequired,
@@ -151,7 +151,7 @@ func handlePGError(
 			)
 
 	case pgCodeForeignKeyViolation:
-		e = ErrDBForeignKey().
+		e = ErrForeignKey().
 			FieldViolation(
 				pgErr.ColumnName,
 				errDBForeignKeyNotFound,
@@ -159,10 +159,10 @@ func handlePGError(
 			)
 
 	case pgCodeCheckViolation:
-		e = ErrDBConstraint()
+		e = ErrConstraint()
 
 	case pgCodeStringDataTruncated:
-		e = ErrDBStringTooLong().
+		e = ErrStringTooLong().
 			FieldViolation(
 				pgErr.ColumnName,
 				errDBStringTooLong,
@@ -170,7 +170,7 @@ func handlePGError(
 			)
 
 	case pgCodeNumericOutOfRange:
-		e = ErrDBNumericOutOfRange().
+		e = ErrNumericOutOfRange().
 			FieldViolation(
 				pgErr.ColumnName,
 				errDBNumericOutOfRange,
@@ -178,7 +178,7 @@ func handlePGError(
 			)
 
 	case pgCodeInvalidTextRepr:
-		e = ErrDBInvalidData().
+		e = ErrInvalidData().
 			FieldViolation(
 				pgErr.ColumnName,
 				errDBInvalidData,
@@ -187,13 +187,13 @@ func handlePGError(
 
 	case pgCodeSerializationFail,
 		pgCodeDeadlockDetected:
-		e = ErrDBConcurrency()
+		e = ErrConcurrency()
 
 	case pgCodeQueryCanceled:
-		e = ErrDBTimeout()
+		e = ErrTimeout()
 
 	default:
-		e = ErrDBInternal()
+		e = ErrInternal()
 	}
 
 	e = ErrWithResource(e, resource)

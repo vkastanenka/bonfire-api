@@ -73,12 +73,10 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-// Is compares whether target error shares the same Code.
+// Is reports whether target is an *Error with the same code and reason.
 func (e *Error) Is(target error) bool {
-	if appErr := As(target); appErr != nil {
-		return e.Code == appErr.Code
-	}
-	return false
+	t, ok := target.(*Error)
+	return ok && e.Code == t.Code && e.reason() == t.reason()
 }
 
 // Wrap sets underlying wrapped Err and returns mutated *Error.
@@ -128,7 +126,7 @@ func (e *Error) Reason(reason string) *Error {
 		return e
 	}
 
-	if info, ok := getDetail[*ErrorInfo](e); ok && info != nil {
+	if info, ok := detail[*ErrorInfo](e); ok && info != nil {
 		info.Reason = reason
 		return e
 	}
@@ -142,7 +140,7 @@ func (e *Error) Meta(key, value string) *Error {
 		return e
 	}
 
-	info, ok := getDetail[*ErrorInfo](e)
+	info, ok := detail[*ErrorInfo](e)
 	if !ok || info == nil {
 		info = NewErrorInfo(e.Code.Name(), getDomain(), map[string]string{key: value})
 		return e.Detail(info)
@@ -183,7 +181,7 @@ func (e *Error) FieldViolation(field, description, reason string) *Error {
 		return e
 	}
 
-	if br, ok := getDetail[*BadRequest](e); ok && br != nil {
+	if br, ok := detail[*BadRequest](e); ok && br != nil {
 		br.FieldViolations = append(br.FieldViolations, *fv)
 		return e
 	}
@@ -207,6 +205,13 @@ func (e *Error) Resource(rType, name, owner, description string) *Error {
 	return e.Detail(NewResourceInfo(rType, name, owner, description))
 }
 
+func (e *Error) reason() string {
+	if info, ok := detail[*ErrorInfo](e); ok {
+		return info.Reason
+	}
+	return ""
+}
+
 func detailURL(d any) string {
 	if v, ok := d.(Detail); ok && v != nil {
 		return v.TypeURL()
@@ -214,7 +219,7 @@ func detailURL(d any) string {
 	return ""
 }
 
-func getDetail[T any](e *Error) (T, bool) {
+func detail[T any](e *Error) (T, bool) {
 	var zero T
 	if e == nil {
 		return zero, false

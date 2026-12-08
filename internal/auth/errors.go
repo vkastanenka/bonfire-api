@@ -1,7 +1,7 @@
 package auth
 
 import (
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 )
 
 const (

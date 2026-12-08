@@ -2,8 +2,8 @@ package gateway
 
 import (
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/httpio"
-	"bonfire-api/internal/pkg/errs"
 	"context"
 	"net/http"
 

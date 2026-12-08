@@ -1,6 +1,6 @@
 package channel
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 // ErrMemberOrMessageNotFound is returned when the caller isn't a member of the channel,
 // or the message doesn't exist in it. One error avoids leaking which one failed.

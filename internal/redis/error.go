@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 
 	redisdriver "github.com/redis/go-redis/v9"
 )

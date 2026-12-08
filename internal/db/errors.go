@@ -1,6 +1,6 @@
 package db
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 const (
 	ErrReasonDBConfigInvalid     = "DB_CONFIG_INVALID"

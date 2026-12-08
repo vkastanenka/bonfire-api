@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/redis"
 
 	redisdriver "github.com/redis/go-redis/v9"

@@ -1,6 +1,6 @@
 package parse
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 const (
 	// Error reasons

@@ -2,9 +2,9 @@ package auth
 
 import (
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/outbox"
 	"bonfire-api/internal/pkg/crypto"
-	"bonfire-api/internal/pkg/errs"
 	"bonfire-api/internal/user"
 	"context"
 	"log/slog"

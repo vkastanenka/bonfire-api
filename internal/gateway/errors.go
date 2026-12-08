@@ -1,6 +1,6 @@
 package gateway
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 func ErrTicketInvalid() *errs.Error {
 	return errs.InvalidArgument("Invalid ticket format.").

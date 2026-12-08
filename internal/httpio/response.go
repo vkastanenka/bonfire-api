@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"sync"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 )
 
 const (

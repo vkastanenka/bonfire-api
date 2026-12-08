@@ -1,7 +1,7 @@
 package relation
 
 import (
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 )
 
 func ErrSendingFriendRequest() *errs.Error {

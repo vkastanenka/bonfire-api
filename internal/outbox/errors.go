@@ -1,7 +1,7 @@
 package outbox
 
 import (
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"errors"
 )
 

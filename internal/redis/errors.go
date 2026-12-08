@@ -1,6 +1,6 @@
 package redis
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 const (
 	ErrReasonCacheCorrupted          = "CACHE_CORRUPTED"

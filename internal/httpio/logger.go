@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 )
 
 // StatusRecordingWriter intercepts HTTP response metrics like status code and byte count.

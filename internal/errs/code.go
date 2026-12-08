@@ -25,7 +25,7 @@ const (
 	codeMax
 )
 
-var codeNames = [...]string{
+var codeNames = [codeMax]string{
 	CodeOK:                 "OK",
 	CodeCancelled:          "CANCELLED",
 	CodeUnknown:            "UNKNOWN",
@@ -45,7 +45,7 @@ var codeNames = [...]string{
 	CodeUnauthenticated:    "UNAUTHENTICATED",
 }
 
-var codeMessages = [...]string{
+var codeMessages = [codeMax]string{
 	CodeOK:                 "The operation completed successfully.",
 	CodeCancelled:          "The operation was cancelled.",
 	CodeUnknown:            "An unknown error occurred.",
@@ -65,7 +65,7 @@ var codeMessages = [...]string{
 	CodeUnauthenticated:    "The request does not have valid authentication credentials for the operation.",
 }
 
-var codeHTTPStatuses = [...]int{
+var codeHTTPStatuses = [codeMax]int{
 	CodeOK:                 200,
 	CodeCancelled:          499,
 	CodeUnknown:            500,

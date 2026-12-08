@@ -1,6 +1,6 @@
 package channel
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 func ErrJSONMarshalFailed() *errs.Error {
 	return errs.Internal("Failed to marshal json payload.").

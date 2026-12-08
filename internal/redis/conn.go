@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 
 	goredis "github.com/redis/go-redis/v9"
 )

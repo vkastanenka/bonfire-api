@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 
 	goValidator "github.com/go-playground/validator/v10"
 )

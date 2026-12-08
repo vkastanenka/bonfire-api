@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/form"

@@ -1,7 +1,7 @@
 package email
 
 import (
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"bytes"
 	"context"
 	"embed"

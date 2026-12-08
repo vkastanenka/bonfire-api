@@ -1,7 +1,7 @@
 package channel
 
 import (
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"encoding/json"
 	"time"
 

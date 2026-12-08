@@ -1,6 +1,6 @@
 package channel
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 func ErrIDInvalid() *errs.Error {
 	return errs.InvalidArgument("Invalid ID format.").

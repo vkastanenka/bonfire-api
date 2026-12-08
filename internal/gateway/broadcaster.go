@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"context"
 	"encoding/json"
 

@@ -1,6 +1,6 @@
 package user
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 const (
 	ErrReasonJSONMarshalFailed                = "JSON_MARSHAL_FAILED"

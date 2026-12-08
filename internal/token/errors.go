@@ -1,6 +1,6 @@
 package token
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 const (
 	ErrReasonTokenConfigInvalid    = "TOKEN_CONFIG_INVALID"

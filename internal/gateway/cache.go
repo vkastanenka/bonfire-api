@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/redis"
 
 	"github.com/google/uuid"

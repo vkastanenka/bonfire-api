@@ -1,6 +1,6 @@
 package crypto
 
-import "bonfire-api/internal/pkg/errs"
+import "bonfire-api/internal/errs"
 
 const (
 	ErrReasonPasswordHashFailed = "PASSWORD_HASH_FAILED"

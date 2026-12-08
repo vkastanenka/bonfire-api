@@ -9,10 +9,6 @@ var domain atomic.Value
 
 const defaultDomain = "api.domain.com"
 
-func init() {
-	domain.Store(defaultDomain)
-}
-
 // SetDomain sets the app domain name used when auto-populating domain metadata in ErrorInfo payloads.
 func SetDomain(d string) {
 	domain.Store(d)

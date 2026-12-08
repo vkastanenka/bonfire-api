@@ -35,6 +35,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (LoginResult, error)
 
 	u, err := s.userRepo.GetByEmail(ctx, p.Email)
 	if err != nil {
+		// TODO: adopt this pattern: errors.Is(err, user.ErrNotFound)
 		if errs.IsNotFound(err) {
 			crypto.CompareDummyHashAndPassword(p.Password)
 			return LoginResult{}, ErrCredentialsInvalid().Wrap(err)

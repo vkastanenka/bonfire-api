@@ -25,9 +25,8 @@ const (
 	CodeUnauthenticated    Code = 16
 )
 
-// The HTTP statuses follow the google.rpc.Code mapping documented in
-// code.proto and AIP-193. 499 (client closed request) has no net/http constant.
-
+// HTTP statuses follow the google.rpc.Code mapping in code.proto and AIP-193.
+// 499 (client closed request) has no net/http constant.
 var codes = [...]struct {
 	name    string
 	status  int

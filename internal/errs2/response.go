@@ -2,6 +2,22 @@ package errs
 
 import "errors"
 
+// ErrEmptyDomain is returned by NewResponseFormatter for an empty domain.
+var ErrEmptyDomain = errors.New("errs: response formatter domain must not be empty")
+
+// unsetDomain is used when a zero-value ResponseFormatter is used, so the
+// misconfiguration is visible in responses instead of emitting an empty domain.
+const unsetDomain = "unconfigured.invalid"
+
+// Status is the JSON form of google.rpc.Status. Code holds the HTTP status
+// code, as AIP-193 specifies for the HTTP/JSON mapping.
+type Status struct {
+	Code    int      `json:"code"`
+	Message string   `json:"message"`
+	Status  string   `json:"status"`
+	Details []Detail `json:"details,omitempty"`
+}
+
 // Response is the AIP-193 HTTP/JSON error envelope.
 //
 // A Response aliases the immutable internals of the Error it was built from
@@ -15,22 +31,6 @@ type Response struct {
 
 // StatusCode returns the HTTP status code carried by the envelope.
 func (r Response) StatusCode() int { return r.Error.Code }
-
-// Status is the JSON form of google.rpc.Status. Code holds the HTTP status
-// code, as AIP-193 specifies for the HTTP/JSON mapping.
-type Status struct {
-	Code    int      `json:"code"`
-	Message string   `json:"message"`
-	Status  string   `json:"status"`
-	Details []Detail `json:"details,omitempty"`
-}
-
-// unsetDomain is used when a zero-value ResponseFormatter is used, so the
-// misconfiguration is visible in responses instead of emitting an empty domain.
-const unsetDomain = "unconfigured.invalid"
-
-// ErrEmptyDomain is returned by NewResponseFormatter for an empty domain.
-var ErrEmptyDomain = errors.New("errs: response formatter domain must not be empty")
 
 // ResponseFormatter converts errors into client-safe AIP-193 responses. It is
 // immutable and safe for concurrent use. Construct it with

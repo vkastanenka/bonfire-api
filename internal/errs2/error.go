@@ -23,6 +23,11 @@ type Error struct {
 	cause      error
 }
 
+var (
+	_ error          = (*Error)(nil)
+	_ slog.LogValuer = (*Error)(nil)
+)
+
 // Config holds optional fields applied by New and Error.With. Zero fields are
 // ignored, so a Config cannot clear a field. Details are appended, Metadata is
 // merged (invalid keys dropped), and Message, RetryDelay, and Cause override
@@ -74,7 +79,7 @@ func (e *Error) With(cfg ...Config) *Error {
 	return &c
 }
 
-// As extracts the first *Error in err's chain using errors.As. It returns nil
+// As extracts the first *Error in err's error chain using errors.As. It returns nil
 // if err is nil or no non-nil *Error is present.
 func As(err error) *Error {
 	if err == nil {
@@ -225,11 +230,6 @@ func (e *Error) LogValue() slog.Value {
 	}
 	return slog.GroupValue(attrs...)
 }
-
-var (
-	_ error          = (*Error)(nil)
-	_ slog.LogValuer = (*Error)(nil)
-)
 
 // apply merges cfg into e in place. Callers must own e (fresh or copied).
 func (e *Error) apply(cfgs []Config) {

@@ -97,34 +97,6 @@ func (d RetryInfo) clone() Detail {
 
 func (RetryInfo) clientSafe() bool { return true }
 
-// formatDelay renders d as seconds with up to nine fractional digits using
-// integer math, avoiding float formatting edge cases.
-func formatDelay(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int64(d / time.Second)
-	nanos := int64(d % time.Second)
-
-	buf := make([]byte, 0, 24)
-	buf = strconv.AppendInt(buf, secs, 10)
-	if nanos != 0 {
-		var frac [9]byte
-		for i := len(frac) - 1; i >= 0; i-- {
-			frac[i] = byte('0' + nanos%10)
-			nanos /= 10
-		}
-		n := len(frac)
-		for frac[n-1] == '0' {
-			n--
-		}
-		buf = append(buf, '.')
-		buf = append(buf, frac[:n]...)
-	}
-	buf = append(buf, 's')
-	return string(buf)
-}
-
 // DebugInfo holds debugging details and stack entries for an error. It is never
 // sent to clients by ResponseFormatter.
 type DebugInfo struct {
@@ -177,14 +149,6 @@ func (v QuotaViolation) clone() QuotaViolation {
 		v.FutureQuotaValue = &f
 	}
 	return v
-}
-
-func cloneQuotaViolations(vs []QuotaViolation) []QuotaViolation {
-	out := make([]QuotaViolation, len(vs))
-	for i := range vs {
-		out[i] = vs[i].clone()
-	}
-	return out
 }
 
 // QuotaFailure lists quota limit violations for a failed request.
@@ -287,14 +251,6 @@ func (v FieldViolation) clone() FieldViolation {
 		v.LocalizedMessage = &c
 	}
 	return v
-}
-
-func cloneFieldViolations(vs []FieldViolation) []FieldViolation {
-	out := make([]FieldViolation, len(vs))
-	for i := range vs {
-		out[i] = vs[i].clone()
-	}
-	return out
 }
 
 // BadRequest lists field-level validation failures for an invalid request.
@@ -442,6 +398,50 @@ func (d LocalizedMessage) clone() Detail {
 }
 
 func (LocalizedMessage) clientSafe() bool { return true }
+
+// formatDelay renders d as seconds with up to nine fractional digits using
+// integer math, avoiding float formatting edge cases.
+func formatDelay(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := int64(d / time.Second)
+	nanos := int64(d % time.Second)
+
+	buf := make([]byte, 0, 24)
+	buf = strconv.AppendInt(buf, secs, 10)
+	if nanos != 0 {
+		var frac [9]byte
+		for i := len(frac) - 1; i >= 0; i-- {
+			frac[i] = byte('0' + nanos%10)
+			nanos /= 10
+		}
+		n := len(frac)
+		for frac[n-1] == '0' {
+			n--
+		}
+		buf = append(buf, '.')
+		buf = append(buf, frac[:n]...)
+	}
+	buf = append(buf, 's')
+	return string(buf)
+}
+
+func cloneQuotaViolations(vs []QuotaViolation) []QuotaViolation {
+	out := make([]QuotaViolation, len(vs))
+	for i := range vs {
+		out[i] = vs[i].clone()
+	}
+	return out
+}
+
+func cloneFieldViolations(vs []FieldViolation) []FieldViolation {
+	out := make([]FieldViolation, len(vs))
+	for i := range vs {
+		out[i] = vs[i].clone()
+	}
+	return out
+}
 
 // cloneSlice returns a non-nil shallow copy of s so empty slices marshal as
 // [] rather than null.

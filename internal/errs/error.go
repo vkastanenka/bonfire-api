@@ -76,7 +76,7 @@ func (e *Error) Unwrap() error {
 // Is reports whether target is an *Error with the same code and reason.
 func (e *Error) Is(target error) bool {
 	t, ok := target.(*Error)
-	return ok && e.Code == t.Code && e.reason() == t.reason()
+	return ok && t != nil && e.Code == t.Code && e.reason() == t.reason()
 }
 
 // Wrap sets underlying wrapped Err and returns mutated *Error.

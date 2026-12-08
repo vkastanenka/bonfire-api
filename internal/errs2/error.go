@@ -79,6 +79,9 @@ func (e *Error) With(cfg ...Config) *Error {
 	return &c
 }
 
+// WithCause returns a copy of e wrapping cause.
+func (e *Error) WithCause(cause error) *Error { return e.With(Config{Cause: cause}) }
+
 // As extracts the first *Error in err's error chain using errors.As. It returns nil
 // if err is nil or no non-nil *Error is present.
 func As(err error) *Error {

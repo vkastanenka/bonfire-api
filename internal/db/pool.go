@@ -1,10 +1,13 @@
 package db
 
 import (
+	"bonfire-api/internal/errs2"
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -23,12 +26,12 @@ type PoolConfig struct {
 // NewPool creates a connection pool and verifies connectivity with a ping.
 func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 	if cfg.ConnString == "" {
-		return nil, ErrConfigInvalid()
+		return nil, ErrConnStringEmpty
 	}
 
 	config, err := pgxpool.ParseConfig(cfg.ConnString)
 	if err != nil {
-		return nil, ErrURLInvalid().Wrap(err)
+		return nil, ErrConnStringInvalid.WithCause(err)
 	}
 
 	cfg.apply(config)
@@ -38,14 +41,14 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 		slog.Int("port", int(config.ConnConfig.Port)),
 		slog.String("database", config.ConnConfig.Database),
 	)
-	
+
 	log.InfoContext(ctx, "initializing db connection pool")
-	
+
 	start := time.Now()
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, ErrPoolCreateFailed().Wrap(err)
+		return nil, ErrPoolConfigInvalid.WithCause(err)
 	}
 
 	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
@@ -53,7 +56,7 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 
 	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
-		return nil, ErrPingFailed().Wrap(err)
+		return nil, classifyPing(err).WithCause(err)
 	}
 
 	log.InfoContext(ctx, "db connection pool established",
@@ -79,4 +82,16 @@ func (c PoolConfig) apply(config *pgxpool.Config) {
 	if c.HealthCheckPeriod > 0 {
 		config.HealthCheckPeriod = c.HealthCheckPeriod
 	}
+}
+
+// classifyPing maps a ping failure to the most specific sentinel.
+func classifyPing(err error) *errs.Error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "28P01", "28000": // invalid_password, invalid_authorization_specification
+			return ErrAuthFailed
+		}
+	}
+	return ErrPingFailed
 }

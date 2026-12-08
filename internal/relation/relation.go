@@ -128,13 +128,13 @@ func (r *Relation) Accept(actorID uuid.UUID, since time.Time) {
 }
 
 type DTO struct {
-	PeerID  uuid.UUID `json:"peer_id"`
-	ActorID uuid.UUID `json:"actor_id"`
+	PeerID  uuid.UUID `json:"peerId"`
+	ActorID uuid.UUID `json:"actorId"`
 	Type    Type      `json:"type"`
 	Since   time.Time `json:"since"`
 }
 
-func NewDTO(r Relation, userID uuid.UUID) DTO {
+func NewDTO(r *Relation, userID uuid.UUID) DTO {
 	return DTO{
 		PeerID:  r.PeerID(userID),
 		ActorID: r.ActorID,
@@ -143,7 +143,7 @@ func NewDTO(r Relation, userID uuid.UUID) DTO {
 	}
 }
 
-func NewDTOs(relations []Relation, userID uuid.UUID) []DTO {
+func NewDTOs(relations []*Relation, userID uuid.UUID) []DTO {
 	dtos := make([]DTO, len(relations))
 	for i, r := range relations {
 		dtos[i] = NewDTO(r, userID)
@@ -214,5 +214,5 @@ func sortIDPair(id1, id2 uuid.UUID) (uuid.UUID, uuid.UUID) {
 }
 
 func countAtLimit(count int) bool {
-	return count >= MaxTypeLimit
+	return count >= MaxRelations
 }

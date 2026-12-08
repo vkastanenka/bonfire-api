@@ -201,12 +201,173 @@ func (u *User) touch(at time.Time) {
 	u.UpdatedAt = at.UTC()
 }
 
+type Me struct {
+	ID                     uuid.UUID
+	Email                  string
+	Username               string
+	DisplayName            string
+	Bio                    *string
+	BannerColor            *string
+	PreferredPresence      *gateway.Presence
+	PreferredPresenceUntil *time.Time
+	VerifiedAt             *time.Time
+	DisabledAt             *time.Time
+	DeleteScheduledAt      *time.Time
+	DeletedAt              *time.Time
+	UpdatedAt              time.Time
+}
+
+func ReconstituteMe(
+	id uuid.UUID,
+	email,
+	username,
+	displayName string,
+	bio,
+	bannerColor *string,
+	preferredPresence *gateway.Presence,
+	preferredPresenceUntil,
+	verifiedAt,
+	disabledAt,
+	deleteScheduledAt,
+	deletedAt *time.Time,
+	updatedAt time.Time,
+) *Me {
+	return &Me{
+		ID:                     id,
+		Email:                  email,
+		Username:               username,
+		DisplayName:            displayName,
+		Bio:                    bio,
+		BannerColor:            bannerColor,
+		PreferredPresence:      preferredPresence,
+		PreferredPresenceUntil: preferredPresenceUntil,
+		VerifiedAt:             verifiedAt,
+		DisabledAt:             disabledAt,
+		DeleteScheduledAt:      deleteScheduledAt,
+		DeletedAt:              deletedAt,
+		UpdatedAt:              updatedAt,
+	}
+}
+
+func (m *Me) IsVerified() bool             { return m.VerifiedAt != nil }
+func (m *Me) IsDisabled() bool             { return m.DisabledAt != nil }
+func (m *Me) IsScheduledForDeletion() bool { return m.DeleteScheduledAt != nil }
+func (m *Me) IsDeleted() bool              { return m.DeletedAt != nil }
+
+func (m *Me) EffectivePresence(now time.Time) *gateway.Presence {
+	if m.PreferredPresenceUntil != nil && now.After(*m.PreferredPresenceUntil) {
+		return nil
+	}
+	return m.PreferredPresence
+}
+
+func (m *Me) EnsureActive() error {
+	if m.IsDeleted() {
+		return ErrUserDeleted()
+	}
+	if m.IsDisabled() {
+		return ErrUserDisabled()
+	}
+	if m.IsScheduledForDeletion() {
+		return ErrUserScheduledDeletion()
+	}
+	return nil
+}
+
+type MeDTO struct {
+	ID                     uuid.UUID         `json:"id"`
+	Email                  string            `json:"email"`
+	Username               string            `json:"username"`
+	DisplayName            string            `json:"displayName"`
+	Bio                    *string           `json:"bio,omitempty"`
+	BannerColor            *string           `json:"bannerColor,omitempty"`
+	IsVerified             bool              `json:"isVerified"`
+	PreferredPresence      *gateway.Presence `json:"preferredPresence,omitempty"`
+	PreferredPresenceUntil *time.Time        `json:"preferredPresenceUntil,omitempty"`
+	UpdatedAt              time.Time         `json:"updatedAt"`
+}
+
+func NewMeDTO(m *Me) MeDTO {
+	return MeDTO{
+		ID:                     m.ID,
+		Email:                  m.Email,
+		Username:               m.Username,
+		DisplayName:            m.DisplayName,
+		Bio:                    m.Bio,
+		BannerColor:            m.BannerColor,
+		IsVerified:             m.IsVerified(),
+		PreferredPresence:      m.PreferredPresence,
+		PreferredPresenceUntil: m.PreferredPresenceUntil,
+		UpdatedAt:              m.UpdatedAt,
+	}
+}
+
+type Public struct {
+	ID          uuid.UUID
+	Username    string
+	DisplayName string
+	Bio         *string
+	BannerColor *string
+	IsDisabled  bool
+	UpdatedAt   time.Time
+}
+
+func ReconstitutePublic(
+	id uuid.UUID,
+	username,
+	displayName string,
+	bio,
+	bannerColor *string,
+	disabledAt *time.Time,
+	updatedAt time.Time,
+) *Public {
+	return &Public{
+		ID:          id,
+		Username:    username,
+		DisplayName: displayName,
+		Bio:         bio,
+		BannerColor: bannerColor,
+		IsDisabled:  disabledAt != nil,
+		UpdatedAt:   updatedAt,
+	}
+}
+
+type PublicDTO struct {
+	ID          uuid.UUID `json:"id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"displayName"`
+	Bio         *string   `json:"bio,omitempty"`
+	BannerColor *string   `json:"bannerColor,omitempty"`
+	IsDisabled  bool      `json:"isDisabled"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+func NewPublicDTO(p *Public) PublicDTO {
+	return PublicDTO{
+		ID:          p.ID,
+		Username:    p.Username,
+		DisplayName: p.DisplayName,
+		Bio:         p.Bio,
+		BannerColor: p.BannerColor,
+		IsDisabled:  p.IsDisabled,
+		UpdatedAt:   p.UpdatedAt,
+	}
+}
+
+func NewPublicDTOs(users []*Public) []PublicDTO {
+	out := make([]PublicDTO, len(users))
+	for i, p := range users {
+		out[i] = NewPublicDTO(p)
+	}
+	return out
+}
+
 type Peer struct {
-	User     *User
+	User     *Public
 	Presence gateway.Presence
 }
 
-func NewPeer(u *User, p gateway.Presence) *Peer {
+func NewPeer(u *Public, p gateway.Presence) *Peer {
 	if u == nil {
 		return nil
 	}
@@ -216,7 +377,7 @@ func NewPeer(u *User, p gateway.Presence) *Peer {
 	}
 }
 
-func NewPeers(users []*User, presences map[uuid.UUID]gateway.Presence) []*Peer {
+func NewPeers(users []*Public, presences map[uuid.UUID]gateway.Presence) []*Peer {
 	if len(users) == 0 {
 		return nil
 	}
@@ -236,90 +397,22 @@ func NewPeers(users []*User, presences map[uuid.UUID]gateway.Presence) []*Peer {
 	return peers
 }
 
-type DTO struct {
-	ID                     uuid.UUID         `json:"id"`
-	Username               string            `json:"username"`
-	DisplayName            string            `json:"displayName"`
-	Bio                    *string           `json:"bio,omitempty"`
-	BannerColor            *string           `json:"bannerColor,omitempty"`
-	PreferredPresence      *gateway.Presence `json:"preferredPresence,omitempty"`
-	PreferredPresenceUntil *time.Time        `json:"preferredPresenceUntil,omitempty"`
-	IsDisabled             bool              `json:"isDisabled"`
-	UpdatedAt              time.Time         `json:"updatedAt"`
+type PeerDTO struct {
+	User     PublicDTO        `json:"user"`
+	Presence gateway.Presence `json:"presence"`
 }
 
-func NewDTO(u *User) *DTO {
-	if u == nil {
-		return nil
-	}
-	return &DTO{
-		ID:                     u.ID,
-		Username:               u.Username,
-		DisplayName:            u.DisplayName,
-		Bio:                    u.Bio,
-		BannerColor:            u.BannerColor,
-		PreferredPresence:      u.PreferredPresence,
-		PreferredPresenceUntil: u.PreferredPresenceUntil,
-		IsDisabled:             u.IsDisabled(),
-		UpdatedAt:              u.UpdatedAt,
+func NewPeerDTO(p *Peer) PeerDTO {
+	return PeerDTO{
+		User:     NewPublicDTO(p.User),
+		Presence: p.Presence,
 	}
 }
 
-func NewDTOs(users []*User) []DTO {
-	if len(users) == 0 {
-		return nil
+func NewPeerDTOs(peers []*Peer) []PeerDTO {
+	out := make([]PeerDTO, len(peers))
+	for i, p := range peers {
+		out[i] = NewPeerDTO(p)
 	}
-
-	dtos := make([]DTO, 0, len(users))
-	for _, u := range users {
-		if dto := NewDTO(u); dto != nil {
-			dtos = append(dtos, *dto)
-		}
-	}
-
-	return dtos
-}
-
-func NewDTOsMap(users map[uuid.UUID]*User) map[uuid.UUID]*DTO {
-	dtos := make(map[uuid.UUID]*DTO, len(users))
-	for id, u := range users {
-		if dto := NewDTO(u); dto != nil {
-			dtos[id] = dto
-		}
-	}
-
-	return dtos
-}
-
-type MeDTO struct {
-	ID                     uuid.UUID         `json:"id"`
-	Email                  string            `json:"email"`
-	Username               string            `json:"username"`
-	DisplayName            string            `json:"displayName"`
-	Bio                    *string           `json:"bio,omitempty"`
-	BannerColor            *string           `json:"bannerColor,omitempty"`
-	IsVerified             bool              `json:"isVerified"`
-	VerifiedAt             *time.Time        `json:"verifiedAt,omitempty"`
-	PreferredPresence      *gateway.Presence `json:"preferredPresence,omitempty"`
-	PreferredPresenceUntil *time.Time        `json:"preferredPresenceUntil,omitempty"`
-	UpdatedAt              time.Time         `json:"updatedAt"`
-}
-
-func NewMeDTO(u *User) *MeDTO {
-	if u == nil {
-		return nil
-	}
-	return &MeDTO{
-		ID:                     u.ID,
-		Email:                  u.Email,
-		Username:               u.Username,
-		DisplayName:            u.DisplayName,
-		Bio:                    u.Bio,
-		BannerColor:            u.BannerColor,
-		IsVerified:             u.IsVerified(),
-		VerifiedAt:             u.VerifiedAt,
-		PreferredPresence:      u.PreferredPresence,
-		PreferredPresenceUntil: u.PreferredPresenceUntil,
-		UpdatedAt:              u.UpdatedAt,
-	}
+	return out
 }

@@ -207,16 +207,12 @@ func (q *Queries) RelationGetForUpdate(ctx context.Context, arg RelationGetForUp
 
 const relationListByUserID = `-- name: RelationListByUserID :many
 SELECT
-    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type,
-    CASE WHEN user1_id = $1::uuid THEN
-        user2_id
-    ELSE
-        user1_id
-    END AS other_user_id
+    relations.user1_id, relations.user2_id, relations.actor_id, relations.since, relations.type
 FROM
     relations
-WHERE (user1_id = $1::uuid
-    OR user2_id = $1::uuid)
+WHERE
+    user1_id = $1::uuid
+    OR user2_id = $1::uuid
 ORDER BY
     since DESC,
     user1_id DESC,
@@ -229,31 +225,21 @@ type RelationListByUserIDParams struct {
 	LimitVal int32       `json:"limit_val"`
 }
 
-type RelationListByUserIDRow struct {
-	User1ID     pgtype.UUID        `json:"user1_id"`
-	User2ID     pgtype.UUID        `json:"user2_id"`
-	ActorID     pgtype.UUID        `json:"actor_id"`
-	Since       pgtype.Timestamptz `json:"since"`
-	Type        int16              `json:"type"`
-	OtherUserID interface{}        `json:"other_user_id"`
-}
-
-func (q *Queries) RelationListByUserID(ctx context.Context, arg RelationListByUserIDParams) ([]RelationListByUserIDRow, error) {
+func (q *Queries) RelationListByUserID(ctx context.Context, arg RelationListByUserIDParams) ([]Relation, error) {
 	rows, err := q.db.Query(ctx, relationListByUserID, arg.UserID, arg.LimitVal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []RelationListByUserIDRow
+	var items []Relation
 	for rows.Next() {
-		var i RelationListByUserIDRow
+		var i Relation
 		if err := rows.Scan(
 			&i.User1ID,
 			&i.User2ID,
 			&i.ActorID,
 			&i.Since,
 			&i.Type,
-			&i.OtherUserID,
 		); err != nil {
 			return nil, err
 		}

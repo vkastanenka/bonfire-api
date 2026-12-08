@@ -23,10 +23,10 @@ type relationRepository interface {
 }
 
 type userRepository interface {
-	Get(ctx context.Context, id uuid.UUID) (*user.User, error)
-	ListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]*user.User, error)
+	GetMe(ctx context.Context, id uuid.UUID) (*user.Me, error)
+	ListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]*user.Public, error)
 }
 
 type userBlockRepository interface {
-	ListOutgoingUserIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	ListOutgoingIDsAmong(ctx context.Context, userID uuid.UUID, peerIDs []uuid.UUID) ([]uuid.UUID, error)
 }

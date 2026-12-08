@@ -79,35 +79,18 @@ type ChannelDTO struct {
 	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
-func NewDTO(c *Channel) *ChannelDTO {
-	if c == nil {
-		return nil
-	}
-	return &ChannelDTO{
+func NewDTO(c *Channel) ChannelDTO {
+	return ChannelDTO{
 		ID:            c.ID,
 		LastMessageID: c.LastMessageID,
 		UpdatedAt:     c.UpdatedAt,
 	}
 }
 
-func NewDTOs(channels []*Channel) []*ChannelDTO {
-	dtos := make([]*ChannelDTO, 0, len(channels))
-	for _, c := range channels {
-		if dto := NewDTO(c); dto != nil {
-			dtos = append(dtos, dto)
-		}
+func NewDTOs(channels []*Channel) []ChannelDTO {
+	dtos := make([]ChannelDTO, len(channels))
+	for i, c := range channels {
+		dtos[i] = NewDTO(c)
 	}
-
-	return dtos
-}
-
-func NewDTOsMap(channels map[uuid.UUID]*Channel) map[uuid.UUID]*ChannelDTO {
-	dtos := make(map[uuid.UUID]*ChannelDTO, len(channels))
-	for id, c := range channels {
-		if dto := NewDTO(c); dto != nil {
-			dtos[id] = dto
-		}
-	}
-
 	return dtos
 }

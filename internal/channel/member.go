@@ -199,11 +199,8 @@ type MemberDTO struct {
 	UpdatedAt         time.Time  `json:"updatedAt"`
 }
 
-func NewMemberDTO(m *Member) *MemberDTO {
-	if m == nil {
-		return nil
-	}
-	return &MemberDTO{
+func NewMemberDTO(m *Member) MemberDTO {
+	return MemberDTO{
 		ChannelID:         m.ChannelID,
 		UserID:            m.UserID,
 		LastReadMessageID: m.LastReadMessageID,
@@ -216,24 +213,43 @@ func NewMemberDTO(m *Member) *MemberDTO {
 	}
 }
 
-func NewMemberDTOs(members []*Member) []*MemberDTO {
-	dtos := make([]*MemberDTO, 0, len(members))
-	for _, m := range members {
-		if dto := NewMemberDTO(m); dto != nil {
-			dtos = append(dtos, dto)
-		}
+func NewMemberDTOs(members []*Member) []MemberDTO {
+	dtos := make([]MemberDTO, len(members))
+	for i, m := range members {
+		dtos[i] = NewMemberDTO(m)
 	}
-
 	return dtos
 }
 
-func NewMemberDTOsMap(members map[uuid.UUID]*Member) map[uuid.UUID]*MemberDTO {
-	dtos := make(map[uuid.UUID]*MemberDTO, len(members))
-	for id, m := range members {
-		if dto := NewMemberDTO(m); dto != nil {
-			dtos[id] = dto
-		}
+type Membership struct {
+	Channel *Channel
+	Member  *Member
+	PeerIDs []uuid.UUID
+}
+
+type MembershipDTO struct {
+	Channel ChannelDTO  `json:"channel"`
+	Member  MemberDTO   `json:"member"`
+	PeerIDs []uuid.UUID `json:"peerIds"`
+}
+
+func NewMembershipDTO(m *Membership) MembershipDTO {
+	peerIDs := m.PeerIDs
+	if peerIDs == nil {
+		peerIDs = []uuid.UUID{}
 	}
 
+	return MembershipDTO{
+		Channel: NewDTO(m.Channel),
+		Member:  NewMemberDTO(m.Member),
+		PeerIDs: peerIDs,
+	}
+}
+
+func NewMembershipDTOs(memberships []*Membership) []MembershipDTO {
+	dtos := make([]MembershipDTO, len(memberships))
+	for i, m := range memberships {
+		dtos[i] = NewMembershipDTO(m)
+	}
 	return dtos
 }

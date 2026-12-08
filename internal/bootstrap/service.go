@@ -2,12 +2,15 @@ package bootstrap
 
 import (
 	"context"
+	"log/slog"
 
 	"bonfire-api/internal/channel"
+	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/relation"
 	"bonfire-api/internal/user"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 )
 
 type Service struct {
@@ -35,86 +38,137 @@ func NewService(
 }
 
 type Result struct {
-	User      *user.User
-	Relations []*relation.Relation
-	Channels  []*channel.Membership
-	Peers     []*user.Peer
-	BlockIDs  []uuid.UUID
+	Me             *user.Me
+	Relations      []*relation.Relation
+	Channels       []*channel.Membership
+	Peers          []*user.Peer
+	BlockedPeerIDs []uuid.UUID
 }
 
 func (s *Service) Bootstrap(ctx context.Context, userID uuid.UUID) (*Result, error) {
-	// Get user
-	u, err := s.userRepo.Get(ctx, userID)
-	if err != nil {
+	var (
+		me        *user.Me
+		relations []*relation.Relation
+		channels  []*channel.Membership
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	g.Go(func() (err error) {
+		me, err = s.userRepo.GetMe(gctx, userID)
+		return err
+	})
+
+	g.Go(func() (err error) {
+		relations, err = s.relationRepo.ListByUserID(gctx, userID, relation.MaxRelations)
+		return err
+	})
+
+	g.Go(func() (err error) {
+		channels, err = s.channelMemberRepo.ListVisibleByUserID(gctx, userID, channel.MaxMemberships)
+		return err
+	})
+
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 
-	// Get user relations
-	relations, err := s.relationRepo.ListByUserID(ctx, userID, relation.MaxRelations)
-	if err != nil {
+	if err := me.EnsureActive(); err != nil {
 		return nil, err
 	}
 
-	// Get user outgoing blocks
-	blockIDs, err := s.userBlockRepo.ListOutgoingUserIDs(ctx, userID)
-	if err != nil {
+	ids := collectIDs(userID, relations, channels)
+
+	var (
+		users          []*user.Public
+		presences      map[uuid.UUID]gateway.Presence
+		blockedPeerIDs []uuid.UUID
+	)
+
+	g2, gctx2 := errgroup.WithContext(ctx)
+
+	g2.Go(func() (err error) {
+		if len(ids.users) == 0 {
+			return nil
+		}
+		users, err = s.userRepo.ListPublicByIDs(gctx2, ids.users)
+		return err
+	})
+
+	g2.Go(func() error {
+		if len(ids.presence) == 0 {
+			return nil
+		}
+		p, err := s.gatewayCache.GetPresenceByUserIDs(gctx2, ids.presence)
+		if err != nil {
+			slog.WarnContext(gctx2, "bootstrap: presence lookup failed", "err", err)
+			return nil
+		}
+		presences = p
+		return nil
+	})
+
+	g2.Go(func() (err error) {
+		if len(ids.channelPeers) == 0 {
+			blockedPeerIDs = []uuid.UUID{}
+			return nil
+		}
+		blockedPeerIDs, err = s.userBlockRepo.ListOutgoingIDsAmong(gctx2, userID, ids.channelPeers)
+		return err
+	})
+
+	if err := g2.Wait(); err != nil {
 		return nil, err
 	}
 
-	// Get channel memberships
-	channels, err := s.channelMemberRepo.ListVisibleByUserID(ctx, userID, channel.MaxMemberships)
-	if err != nil {
-		return nil, err
+	peers := make([]*user.Peer, 0, len(users))
+	for _, pu := range users {
+		peers = append(peers, &user.Peer{User: pu, Presence: presences[pu.ID]})
 	}
 
-	// Get user and presence ids
-	userIDs := make(idSet)
-	presenceIDs := make(idSet)
+	return &Result{
+		Me:             me,
+		Relations:      relations,
+		Channels:       channels,
+		Peers:          peers,
+		BlockedPeerIDs: blockedPeerIDs,
+	}, nil
+}
 
-	userIDs.add(blockIDs...)
+type lookupIDs struct {
+	users        []uuid.UUID
+	presence     []uuid.UUID
+	channelPeers []uuid.UUID
+}
+
+func collectIDs(
+	userID uuid.UUID,
+	relations []*relation.Relation,
+	channels []*channel.Membership,
+) lookupIDs {
+	users := make(idSet)
+	presence := make(idSet)
+	channelPeers := make(idSet)
 
 	for _, r := range relations {
 		peerID := r.PeerID(userID)
-		userIDs.add(peerID)
+		users.add(peerID)
 		if r.Type == relation.TypeFriend {
-			presenceIDs.add(peerID)
+			presence.add(peerID)
 		}
 	}
 
 	for _, c := range channels {
-		userIDs.add(c.PeerIDs...)
-		presenceIDs.add(c.PeerIDs...)
+		users.add(c.PeerIDs...)
+		presence.add(c.PeerIDs...)
+		channelPeers.add(c.PeerIDs...)
 	}
 
-	// Get all users
-	users, err := s.userRepo.ListPublicByIDs(ctx, userIDs.slice())
-	if err != nil {
-		return nil, err
+	return lookupIDs{
+		users:        users.slice(),
+		presence:     presence.slice(),
+		channelPeers: channelPeers.slice(),
 	}
-
-	// Get peer presences
-	presences, err := s.gatewayCache.GetPresenceByUserIDs(ctx, presenceIDs.slice())
-	if err != nil {
-		return nil, err
-	}
-
-	// Create peers
-	peers := make([]*user.Peer, 0, len(users))
-	for _, pu := range users {
-		p := &user.Peer{User: pu}
-		if pr, ok := presences[pu.ID]; ok {
-			p.Presence = pr
-		}
-		peers = append(peers, p)
-	}
-
-	return &Result{
-		User:      u,
-		Relations: relations,
-		Channels:  channels,
-		Peers:     peers,
-		BlockIDs:  blockIDs,
-	}, nil
 }
 
 type idSet map[uuid.UUID]struct{}

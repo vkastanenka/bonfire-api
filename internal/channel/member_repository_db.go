@@ -9,12 +9,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type Membership struct {
-	Channel *Channel
-	Member  *Member
-	PeerIDs []uuid.UUID
-}
-
 type MemberRepository struct {
 	store *db.Store
 }

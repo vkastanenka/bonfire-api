@@ -6,6 +6,10 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	MaxOutgoingBlocks = 1000
+)
+
 type UserBlock struct {
 	BlockerID uuid.UUID
 	BlockedID uuid.UUID

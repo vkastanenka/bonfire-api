@@ -72,7 +72,7 @@ func (r *Repository) ListOutgoingUserIDs(
 	userID uuid.UUID,
 	limit int,
 ) ([]uuid.UUID, error) {
-	rows, err := r.store.UserBlockListOutgoingUserIDs(ctx, db.UserBlockListOutgoingUserIDsParams{
+	rows, err := r.store.UserBlockListOutgoingIDs(ctx, db.UserBlockListOutgoingIDsParams{
 		UserID:   db.ToUUID(userID),
 		LimitVal: int32(limit),
 	})
@@ -88,9 +88,25 @@ func (r *Repository) ListIncomingUserIDs(
 	userID uuid.UUID,
 	limit int,
 ) ([]uuid.UUID, error) {
-	rows, err := r.store.UserBlockListIncomingUserIDs(ctx, db.UserBlockListIncomingUserIDsParams{
+	rows, err := r.store.UserBlockListIncomingIDs(ctx, db.UserBlockListIncomingIDsParams{
 		UserID:   db.ToUUID(userID),
 		LimitVal: int32(limit),
+	})
+	if err != nil {
+		return nil, db.NewError(err, db.ResourceUserBlock)
+	}
+
+	return db.FromUUIDs(rows), nil
+}
+
+func (r *Repository) ListOutgoingIDsAmong(
+	ctx context.Context,
+	userID uuid.UUID,
+	peerIDs []uuid.UUID,
+) ([]uuid.UUID, error) {
+	rows, err := r.store.UserBlockListOutgoingIDsAmong(ctx, db.UserBlockListOutgoingIDsAmongParams{
+		UserID:  db.ToUUID(userID),
+		PeerIds: db.ToUUIDs(peerIDs),
 	})
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceUserBlock)

@@ -43,8 +43,8 @@ func (r *Repository) Create(ctx context.Context, u *User) (*User, error) {
 	return userFromRow(row), nil
 }
 
-func (r *Repository) Get(ctx context.Context, id uuid.UUID) (*User, error) {
-	row, err := r.store.UserGet(ctx, db.ToUUID(id))
+func (r *Repository) GetAuthByEmail(ctx context.Context, email string) (*User, error) {
+	row, err := r.store.UserGetAuthByEmail(ctx, email)
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceUser)
 	}
@@ -52,35 +52,40 @@ func (r *Repository) Get(ctx context.Context, id uuid.UUID) (*User, error) {
 	return userFromRow(row), nil
 }
 
-func (r *Repository) GetByEmail(ctx context.Context, email string) (*User, error) {
-	row, err := r.store.UserGetByEmail(ctx, email)
+func (r *Repository) GetMe(ctx context.Context, id uuid.UUID) (*Me, error) {
+	row, err := r.store.UserGetMe(ctx, db.ToUUID(id))
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceUser)
 	}
 
-	return userFromRow(row), nil
+	return meFromRow(row), nil
 }
 
-func (r *Repository) GetByUsername(ctx context.Context, username string) (*User, error) {
-	row, err := r.store.UserGetByUsername(ctx, username)
+func (r *Repository) GetPublic(ctx context.Context, id uuid.UUID) (*Public, error) {
+	row, err := r.store.UserGetPublic(ctx, db.ToUUID(id))
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceUser)
 	}
 
-	return userFromRow(row), nil
+	return publicFromRow(row), nil
 }
 
-func (r *Repository) ListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]*User, error) {
-	if len(ids) == 0 {
-		return nil, nil
+func (r *Repository) GetPublicByUsername(ctx context.Context, username string) (*Public, error) {
+	row, err := r.store.UserGetPublicByUsername(ctx, username)
+	if err != nil {
+		return nil, db.NewError(err, db.ResourceUser)
 	}
 
+	return publicFromRow(row), nil
+}
+
+func (r *Repository) ListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]*Public, error) {
 	rows, err := r.store.UserListPublicByIDs(ctx, db.ToUUIDs(ids))
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceUser)
 	}
 
-	return usersFromPublicRows(rows), nil
+	return publicsFromRows(rows), nil
 }
 
 func (r *Repository) ListDeleteScheduled(ctx context.Context, currentTime time.Time, limitVal int) ([]*User, error) {
@@ -269,11 +274,6 @@ func parsePreferredPresence(v int16, valid bool) *gateway.Presence {
 }
 
 func userFromRow(row db.User) *User {
-	var preferredPresence *gateway.Presence
-	if row.PreferredPresence.Valid {
-		preferredPresence = parsePreferredPresence(row.PreferredPresence.Int16, true)
-	}
-
 	return Reconstitute(
 		db.FromUUID(row.ID),
 		row.Email,
@@ -282,7 +282,7 @@ func userFromRow(row db.User) *User {
 		row.PasswordHash,
 		db.FromTextPtr(row.Bio),
 		db.FromTextPtr(row.BannerColor),
-		preferredPresence,
+		parsePreferredPresence(row.PreferredPresence.Int16, row.PreferredPresence.Valid),
 		db.FromTimestamptzPtr(row.PreferredPresenceUntil),
 		db.FromTimestamptzPtr(row.VerifiedAt),
 		db.FromTimestamptzPtr(row.DisabledAt),
@@ -292,53 +292,49 @@ func userFromRow(row db.User) *User {
 	)
 }
 
-func userFromPublicRow(row db.UserListPublicByIDsRow) *User {
-	var preferredPresence *gateway.Presence
-	if row.PreferredPresence.Valid {
-		preferredPresence = parsePreferredPresence(row.PreferredPresence.Int16, true)
-	}
-
-	return Reconstitute(
+func meFromRow(row db.UserGetMeRow) *Me {
+	return ReconstituteMe(
 		db.FromUUID(row.ID),
-		"",
+		row.Email,
 		row.Username,
 		row.DisplayName,
-		"",
 		db.FromTextPtr(row.Bio),
 		db.FromTextPtr(row.BannerColor),
-		preferredPresence,
+		parsePreferredPresence(row.PreferredPresence.Int16, row.PreferredPresence.Valid),
 		db.FromTimestamptzPtr(row.PreferredPresenceUntil),
 		db.FromTimestamptzPtr(row.VerifiedAt),
 		db.FromTimestamptzPtr(row.DisabledAt),
 		db.FromTimestamptzPtr(row.DeleteScheduledAt),
 		db.FromTimestamptzPtr(row.DeletedAt),
+		db.FromTimestamptz(row.UpdatedAt),
+	)
+}
+
+func publicFromRow(row db.UsersPublic) *Public {
+	return ReconstitutePublic(
+		db.FromUUID(row.ID),
+		row.Username,
+		row.DisplayName,
+		db.FromTextPtr(row.Bio),
+		db.FromTextPtr(row.BannerColor),
+		db.FromTimestamptzPtr(row.DisabledAt),
 		db.FromTimestamptz(row.UpdatedAt),
 	)
 }
 
 func usersFromRows(rows []db.User) []*User {
-	if len(rows) == 0 {
-		return nil
+	users := make([]*User, len(rows))
+	for i, row := range rows {
+		users[i] = userFromRow(row)
 	}
-
-	users := make([]*User, 0, len(rows))
-	for _, row := range rows {
-		users = append(users, userFromRow(row))
-	}
-
 	return users
 }
 
-func usersFromPublicRows(rows []db.UserListPublicByIDsRow) []*User {
-	if len(rows) == 0 {
-		return nil
+func publicsFromRows(rows []db.UsersPublic) []*Public {
+	users := make([]*Public, len(rows))
+	for i, row := range rows {
+		users[i] = publicFromRow(row)
 	}
-
-	users := make([]*User, 0, len(rows))
-	for _, row := range rows {
-		users = append(users, userFromPublicRow(row))
-	}
-
 	return users
 }
 

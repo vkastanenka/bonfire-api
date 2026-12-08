@@ -103,3 +103,13 @@ type UserBlock struct {
 	BlockedID pgtype.UUID        `json:"blocked_id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
+
+type UsersPublic struct {
+	ID          pgtype.UUID        `json:"id"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	DisabledAt  pgtype.Timestamptz `json:"disabled_at"`
+	Username    string             `json:"username"`
+	DisplayName string             `json:"display_name"`
+	Bio         pgtype.Text        `json:"bio"`
+	BannerColor pgtype.Text        `json:"banner_color"`
+}

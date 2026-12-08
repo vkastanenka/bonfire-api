@@ -145,7 +145,7 @@ func (q *Queries) UserBlockGet(ctx context.Context, arg UserBlockGetParams) (Use
 	return i, err
 }
 
-const userBlockListIncomingUserIDs = `-- name: UserBlockListIncomingUserIDs :many
+const userBlockListIncomingIDs = `-- name: UserBlockListIncomingIDs :many
 SELECT
     blocker_id
 FROM
@@ -155,13 +155,13 @@ WHERE
 LIMIT $2::int
 `
 
-type UserBlockListIncomingUserIDsParams struct {
+type UserBlockListIncomingIDsParams struct {
 	UserID   pgtype.UUID `json:"user_id"`
 	LimitVal int32       `json:"limit_val"`
 }
 
-func (q *Queries) UserBlockListIncomingUserIDs(ctx context.Context, arg UserBlockListIncomingUserIDsParams) ([]pgtype.UUID, error) {
-	rows, err := q.db.Query(ctx, userBlockListIncomingUserIDs, arg.UserID, arg.LimitVal)
+func (q *Queries) UserBlockListIncomingIDs(ctx context.Context, arg UserBlockListIncomingIDsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, userBlockListIncomingIDs, arg.UserID, arg.LimitVal)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +180,7 @@ func (q *Queries) UserBlockListIncomingUserIDs(ctx context.Context, arg UserBloc
 	return items, nil
 }
 
-const userBlockListOutgoingUserIDs = `-- name: UserBlockListOutgoingUserIDs :many
+const userBlockListOutgoingIDs = `-- name: UserBlockListOutgoingIDs :many
 SELECT
     blocked_id
 FROM
@@ -190,13 +190,48 @@ WHERE
 LIMIT $2::int
 `
 
-type UserBlockListOutgoingUserIDsParams struct {
+type UserBlockListOutgoingIDsParams struct {
 	UserID   pgtype.UUID `json:"user_id"`
 	LimitVal int32       `json:"limit_val"`
 }
 
-func (q *Queries) UserBlockListOutgoingUserIDs(ctx context.Context, arg UserBlockListOutgoingUserIDsParams) ([]pgtype.UUID, error) {
-	rows, err := q.db.Query(ctx, userBlockListOutgoingUserIDs, arg.UserID, arg.LimitVal)
+func (q *Queries) UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, userBlockListOutgoingIDs, arg.UserID, arg.LimitVal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var blocked_id pgtype.UUID
+		if err := rows.Scan(&blocked_id); err != nil {
+			return nil, err
+		}
+		items = append(items, blocked_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const userBlockListOutgoingIDsAmong = `-- name: UserBlockListOutgoingIDsAmong :many
+SELECT
+    blocked_id
+FROM
+    user_blocks
+WHERE
+    blocker_id = $1::uuid
+    AND blocked_id = ANY ($2::uuid[])
+`
+
+type UserBlockListOutgoingIDsAmongParams struct {
+	UserID  pgtype.UUID   `json:"user_id"`
+	PeerIds []pgtype.UUID `json:"peer_ids"`
+}
+
+func (q *Queries) UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, userBlockListOutgoingIDsAmong, arg.UserID, arg.PeerIds)
 	if err != nil {
 		return nil, err
 	}

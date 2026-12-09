@@ -9,47 +9,40 @@ import (
 	"time"
 )
 
-// Error is an immutable structured error following the Google AIP-193 error
-// model (https://google.aip.dev/193). All fields are unexported and never
-// mutated after construction; With returns a modified copy, so an
-// *Error is safe for concurrent use and for use as a package-level sentinel.
+// Error is an immutable error following the Google AIP-193 error protocol
+// https://google.aip.dev/193
 type Error struct {
 	code       Code
 	reason     string
 	message    string
-	details    []Detail // deep-copied, stamped, never mutated
+	details    []Detail
 	metadata   map[string]string
 	retryDelay time.Duration
 	cause      error
 }
 
+// Compile-time proof that *Error implements error and slog.LogValuer.
 var (
 	_ error          = (*Error)(nil)
 	_ slog.LogValuer = (*Error)(nil)
 )
 
-// Config holds optional fields applied by New and Error.With. Zero fields are
-// ignored, so a Config cannot clear a field. Details are appended, Metadata is
-// merged (invalid keys dropped), and Message, RetryDelay, and Cause override
-// when set. Configs are applied in order.
+// Config holds optional fields applied in order by New and Error.With; zero
+// fields are ignored. Details are appended, Metadata is merged with invalid
+// keys dropped, and RetryDelay and Cause override existing values.
 //
-// ErrorInfo, RetryInfo, and RequestInfo details are owned by ResponseFormatter
+// ErrorInfo, RetryInfo, and RequestInfo details are owned by Formatter
 // and are dropped when formatting; use RetryDelay to set retry timing.
 type Config struct {
-	Message    string
 	Details    []Detail
 	Metadata   map[string]string
 	RetryDelay time.Duration
 	Cause      error
 }
 
-// New constructs an *Error. It is intended for package-level sentinels and
-// panics on programmer error: a code that is OK or out of range, or a
-// non-empty reason that is not a valid AIP-193 reason ([A-Z][A-Z0-9_]+[A-Z0-9],
-// 2..63 chars, no consecutive underscores). An empty reason defaults to the
-// code name and an empty message to the code's default message. Derive
-// request-specific errors from a sentinel with With rather than calling New
-// at runtime.
+// New constructs a sentinel *Error, defaulting empty reason and message values
+// and panicking on invalid codes or malformed AIP-193 reasons.
+// Valid reason follows [A-Z][A-Z0-9_]+[A-Z0-9], 2..63 chars, no consecutive underscores.
 func New(code Code, reason, message string, cfg ...Config) *Error {
 	if code == CodeOK || code.normalized() != code {
 		panic("errs: invalid code " + strconv.Itoa(int(code)))
@@ -67,9 +60,7 @@ func New(code Code, reason, message string, cfg ...Config) *Error {
 	return e
 }
 
-// With returns a copy of e with cfg applied, leaving e untouched. It returns
-// nil if e is nil. Identity (code and reason) is preserved, so the result still
-// matches e under errors.Is.
+// With returns a copy of e with cfg applied, or nil if e is nil.
 func (e *Error) With(cfg ...Config) *Error {
 	if e == nil {
 		return nil
@@ -79,12 +70,17 @@ func (e *Error) With(cfg ...Config) *Error {
 	return &c
 }
 
-// Thin conveniences over With for the common single-field case.
-func (e *Error) WithMessage(m string) *Error             { return e.With(Config{Message: m}) }
-func (e *Error) WithCause(err error) *Error              { return e.With(Config{Cause: err}) }
+// WithCause returns a copy of e with Cause set to err, or nil if e is nil.
+func (e *Error) WithCause(err error) *Error { return e.With(Config{Cause: err}) }
+
+// WithMetadata returns a copy of e with m merged into Metadata, or nil if e is nil.
 func (e *Error) WithMetadata(m map[string]string) *Error { return e.With(Config{Metadata: m}) }
-func (e *Error) WithDetails(d ...Detail) *Error          { return e.With(Config{Details: d}) }
-func (e *Error) WithRetryDelay(d time.Duration) *Error   { return e.With(Config{RetryDelay: d}) }
+
+// WithDetails returns a copy of e with d appended to Details, or nil if e is nil.
+func (e *Error) WithDetails(d ...Detail) *Error { return e.With(Config{Details: d}) }
+
+// WithRetryDelay returns a copy of e with RetryDelay set to d, or nil if e is nil.
+func (e *Error) WithRetryDelay(d time.Duration) *Error { return e.With(Config{RetryDelay: d}) }
 
 // As extracts the first *Error in err's error chain using errors.As. It returns nil
 // if err is nil or no non-nil *Error is present.
@@ -137,7 +133,7 @@ func (e *Error) Code() Code {
 // Reason returns the error reason, defaulting to the code name when unset or empty.
 func (e *Error) Reason() string {
 	if e == nil || e.reason == "" {
-		return e.Code().String() // Code() handles nil
+		return e.Code().String()
 	}
 	return e.reason
 }
@@ -175,8 +171,8 @@ func (e *Error) Metadata() map[string]string {
 	return maps.Clone(e.metadata)
 }
 
-// Error implements the error interface with a readable summary for logs and
-// debugging; it may include internal causes and must not be sent to clients.
+// Error implements the error interface with a readable summary.
+// It may include internal causes and must not be sent to clients.
 func (e *Error) Error() string {
 	if e == nil {
 		return "<nil>"
@@ -238,65 +234,89 @@ func (e *Error) LogValue() slog.Value {
 	return slog.GroupValue(attrs...)
 }
 
-// Constructors for each canonical code. They are shorthand for New and share
-// its contract: an invalid reason panics, so use them for package-level
-// sentinels and derive request-specific errors with With.
-
+// Cancelled returns *Error with CodeCancelled.
 func Cancelled(reason, message string, cfg ...Config) *Error {
 	return New(CodeCancelled, reason, message, cfg...)
 }
+
+// Unknown returns *Error with CodeUnknown.
 func Unknown(reason, message string, cfg ...Config) *Error {
 	return New(CodeUnknown, reason, message, cfg...)
 }
+
+// InvalidArgument returns *Error with CodeInvalidArgument.
 func InvalidArgument(reason, message string, cfg ...Config) *Error {
 	return New(CodeInvalidArgument, reason, message, cfg...)
 }
+
+// DeadlineExceeded returns *Error with CodeDeadlineExceeded.
 func DeadlineExceeded(reason, message string, cfg ...Config) *Error {
 	return New(CodeDeadlineExceeded, reason, message, cfg...)
 }
+
+// NotFound returns *Error with CodeNotFound.
 func NotFound(reason, message string, cfg ...Config) *Error {
 	return New(CodeNotFound, reason, message, cfg...)
 }
+
+// AlreadyExists returns *Error with CodeAlreadyExists.
 func AlreadyExists(reason, message string, cfg ...Config) *Error {
 	return New(CodeAlreadyExists, reason, message, cfg...)
 }
+
+// PermissionDenied returns *Error with CodePermissionDenied.
 func PermissionDenied(reason, message string, cfg ...Config) *Error {
 	return New(CodePermissionDenied, reason, message, cfg...)
 }
+
+// ResourceExhausted returns *Error with CodeResourceExhausted.
 func ResourceExhausted(reason, message string, cfg ...Config) *Error {
 	return New(CodeResourceExhausted, reason, message, cfg...)
 }
+
+// FailedPrecondition returns *Error with CodeFailedPrecondition.
 func FailedPrecondition(reason, message string, cfg ...Config) *Error {
 	return New(CodeFailedPrecondition, reason, message, cfg...)
 }
+
+// Aborted returns *Error with CodeAborted.
 func Aborted(reason, message string, cfg ...Config) *Error {
 	return New(CodeAborted, reason, message, cfg...)
 }
+
+// OutOfRange returns *Error with CodeOutOfRange.
 func OutOfRange(reason, message string, cfg ...Config) *Error {
 	return New(CodeOutOfRange, reason, message, cfg...)
 }
+
+// Unimplemented returns *Error with CodeUnimplemented.
 func Unimplemented(reason, message string, cfg ...Config) *Error {
 	return New(CodeUnimplemented, reason, message, cfg...)
 }
+
+// Internal returns *Error with CodeInternal.
 func Internal(reason, message string, cfg ...Config) *Error {
 	return New(CodeInternal, reason, message, cfg...)
 }
+
+// Unavailable returns *Error with CodeUnavailable.
 func Unavailable(reason, message string, cfg ...Config) *Error {
 	return New(CodeUnavailable, reason, message, cfg...)
 }
+
+// DataLoss returns *Error with CodeDataLoss.
 func DataLoss(reason, message string, cfg ...Config) *Error {
 	return New(CodeDataLoss, reason, message, cfg...)
 }
+
+// Unauthenticated returns *Error with CodeUnauthenticated.
 func Unauthenticated(reason, message string, cfg ...Config) *Error {
 	return New(CodeUnauthenticated, reason, message, cfg...)
 }
 
-// apply merges cfg into e in place. Callers must own e (fresh or copied).
+// apply applies each non zero Config field in cfgs to e in place.
 func (e *Error) apply(cfgs []Config) {
 	for _, c := range cfgs {
-		if c.Message != "" {
-			e.message = c.Message
-		}
 		if len(c.Details) > 0 {
 			e.details = cloneDetails(e.details, c.Details)
 		}
@@ -312,8 +332,7 @@ func (e *Error) apply(cfgs []Config) {
 	}
 }
 
-// cloneDetails returns a new slice of base (already immutable, shared as-is)
-// followed by deep copies of extra, skipping nils. It returns nil if empty.
+// cloneDetails returns a slice combining base and cloned non nil extra details, or nil if empty.
 func cloneDetails(base, extra []Detail) []Detail {
 	out := make([]Detail, 0, len(base)+len(extra))
 	for _, d := range base {
@@ -332,8 +351,7 @@ func cloneDetails(base, extra []Detail) []Detail {
 	return out
 }
 
-// cloneMetadata copies base (already validated) and merges extra entries with
-// valid keys into a new map. It returns nil if the result is empty.
+// cloneMetadata returns a map copying base and valid extra entries, or nil if empty.
 func cloneMetadata(base, extra map[string]string) map[string]string {
 	if len(base) == 0 && len(extra) == 0 {
 		return nil
@@ -393,7 +411,14 @@ func validMetadataKey(k string) bool {
 	return true
 }
 
-func isLowerASCII(c byte) bool      { return c >= 'a' && c <= 'z' }
-func isUpperASCII(c byte) bool      { return c >= 'A' && c <= 'Z' }
-func isAlnumASCII(c byte) bool      { return isLowerASCII(c) || isUpperASCII(c) || (c >= '0' && c <= '9') }
+// isLowerASCII reports whether c is an ASCII lowercase letter.
+func isLowerASCII(c byte) bool { return c >= 'a' && c <= 'z' }
+
+// isUpperASCII reports whether c is an ASCII uppercase letter.
+func isUpperASCII(c byte) bool { return c >= 'A' && c <= 'Z' }
+
+// isAlnumASCII reports whether c is an ASCII letter or digit.
+func isAlnumASCII(c byte) bool { return isLowerASCII(c) || isUpperASCII(c) || (c >= '0' && c <= '9') }
+
+// isUpperAlnumASCII reports whether c is an ASCII uppercase letter or digit.
 func isUpperAlnumASCII(c byte) bool { return isUpperASCII(c) || (c >= '0' && c <= '9') }

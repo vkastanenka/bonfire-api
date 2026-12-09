@@ -1,7 +1,7 @@
 package db
 
 import (
-	"bonfire-api/internal/errs2"
+	"bonfire-api/internal/errs"
 	"context"
 	"errors"
 	"log/slog"

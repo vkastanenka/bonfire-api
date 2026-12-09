@@ -1,39 +1,89 @@
 package errs
 
 import (
+	"context"
 	"errors"
+	"log/slog"
+	"maps"
+	"strconv"
 	"time"
 )
 
-// Structured error implementation of gRPC status error.
+// Error is an immutable structured error following the Google AIP-193 error
+// model (https://google.aip.dev/193). All fields are unexported and never
+// mutated after construction; With returns a modified copy, so an
+// *Error is safe for concurrent use and for use as a package-level sentinel.
 type Error struct {
-	Code    Code   `json:"code"`
-	Message string `json:"message"`
-	Details []any  `json:"details,omitempty"`
-	Err     error  `json:"-"`
+	code       Code
+	reason     string
+	message    string
+	details    []Detail // deep-copied, stamped, never mutated
+	metadata   map[string]string
+	retryDelay time.Duration
+	cause      error
 }
 
-// Constructs new *Error with code and message.
-// Automatically initializes and appends default ErrorInfo payload containing code name as reason.
-// Fallbacks to default code message if `msg` is empty.
-func New(code Code, msg string) *Error {
-	if msg == "" {
-		msg = code.Message()
+var (
+	_ error          = (*Error)(nil)
+	_ slog.LogValuer = (*Error)(nil)
+)
+
+// Config holds optional fields applied by New and Error.With. Zero fields are
+// ignored, so a Config cannot clear a field. Details are appended, Metadata is
+// merged (invalid keys dropped), and Message, RetryDelay, and Cause override
+// when set. Configs are applied in order.
+//
+// ErrorInfo, RetryInfo, and RequestInfo details are owned by ResponseFormatter
+// and are dropped when formatting; use RetryDelay to set retry timing.
+type Config struct {
+	Message    string
+	Details    []Detail
+	Metadata   map[string]string
+	RetryDelay time.Duration
+	Cause      error
+}
+
+// New constructs an *Error. It is intended for package-level sentinels and
+// panics on programmer error: a code that is OK or out of range, or a
+// non-empty reason that is not a valid AIP-193 reason ([A-Z][A-Z0-9_]+[A-Z0-9],
+// 2..63 chars, no consecutive underscores). An empty reason defaults to the
+// code name and an empty message to the code's default message. Derive
+// request-specific errors from a sentinel with With rather than calling New
+// at runtime.
+func New(code Code, reason, message string, cfg ...Config) *Error {
+	if code == CodeOK || code.normalized() != code {
+		panic("errs: invalid code " + strconv.Itoa(int(code)))
 	}
-
-	e := &Error{
-		Code:    code,
-		Message: msg,
+	if reason == "" {
+		reason = code.String()
+	} else if !validReason(reason) {
+		panic("errs: invalid reason " + strconv.Quote(reason))
 	}
-
-	info := NewErrorInfo(code.Name(), getDomain(), nil)
-	e.Detail(info)
-
+	if message == "" {
+		message = code.DefaultMessage()
+	}
+	e := &Error{code: code, reason: reason, message: message}
+	e.apply(cfg)
 	return e
 }
 
-// As parses *Error from error using errors.As.
-// Returns nil if target error does not contain *Error.
+// With returns a copy of e with cfg applied, leaving e untouched. It returns
+// nil if e is nil. Identity (code and reason) is preserved, so the result still
+// matches e under errors.Is.
+func (e *Error) With(cfg ...Config) *Error {
+	if e == nil {
+		return nil
+	}
+	c := *e
+	c.apply(cfg)
+	return &c
+}
+
+// WithCause returns a copy of e wrapping cause.
+func (e *Error) WithCause(cause error) *Error { return e.With(Config{Cause: cause}) }
+
+// As extracts the first *Error in err's error chain using errors.As. It returns nil
+// if err is nil or no non-nil *Error is present.
 func As(err error) *Error {
 	if err == nil {
 		return nil
@@ -45,208 +95,301 @@ func As(err error) *Error {
 	return nil
 }
 
-// Error formats error message into readable string including code name and underlying wrapped error if present.
+// From normalizes an arbitrary error into an *Error. It returns nil if err is
+// nil, the existing *Error if one is in the chain, or a new *Error mapped from
+// context errors (CANCELLED, DEADLINE_EXCEEDED) and otherwise INTERNAL, with
+// err retained as the cause.
+func From(err error) *Error {
+	if err == nil {
+		return nil
+	}
+	if appErr := As(err); appErr != nil {
+		return appErr
+	}
+	code := CodeInternal
+	switch {
+	case errors.Is(err, context.Canceled):
+		code = CodeCancelled
+	case errors.Is(err, context.DeadlineExceeded):
+		code = CodeDeadlineExceeded
+	}
+	return &Error{
+		code:    code,
+		reason:  code.String(),
+		message: code.DefaultMessage(),
+		cause:   err,
+	}
+}
+
+// Code returns the normalized code. It returns CodeUnknown if e is nil or
+// holds no code (the zero value), so an Error never reports OK.
+func (e *Error) Code() Code {
+	if e == nil || e.code.normalized() == CodeOK {
+		return CodeUnknown
+	}
+	return e.code
+}
+
+// Reason returns the error reason, defaulting to the code name when unset or empty.
+func (e *Error) Reason() string {
+	if e == nil || e.reason == "" {
+		return e.Code().String() // Code() handles nil
+	}
+	return e.reason
+}
+
+// Message returns the error message, defaulting to the code's generic message
+// when unset or empty.
+func (e *Error) Message() string {
+	if e == nil || e.message == "" {
+		return e.Code().DefaultMessage()
+	}
+	return e.message
+}
+
+// RetryDelay returns the suggested retry delay, or 0 if e is nil or unset.
+func (e *Error) RetryDelay() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.retryDelay
+}
+
+// Details returns a deep copy of the detail payloads, or nil if there are none.
+func (e *Error) Details() []Detail {
+	if e == nil {
+		return nil
+	}
+	return cloneDetails(nil, e.details)
+}
+
+// Metadata returns a copy of the metadata, or nil if there is none.
+func (e *Error) Metadata() map[string]string {
+	if e == nil || len(e.metadata) == 0 {
+		return nil
+	}
+	return maps.Clone(e.metadata)
+}
+
+// Error implements the error interface with a readable summary for logs and
+// debugging; it may include internal causes and must not be sent to clients.
 func (e *Error) Error() string {
 	if e == nil {
 		return "<nil>"
 	}
-
-	var msg string
-	if e.Code != 0 {
-		msg = e.Code.Name() + ": " + e.Message
-	} else {
-		msg = e.Message
+	code := e.Code().String()
+	s := code
+	if r := e.Reason(); r != code {
+		s += " (" + r + ")"
 	}
-
-	if e.Err != nil {
-		return msg + ": " + e.Err.Error()
+	s += ": " + e.Message()
+	if e.cause != nil {
+		s += ": " + e.cause.Error()
 	}
-
-	return msg
+	return s
 }
 
-// Unwrap returns wrapped inner error Err for errors.Unwrap compatibility.
+// Unwrap returns the underlying cause, supporting errors.Is and errors.As.
 func (e *Error) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.Err
+	return e.cause
 }
 
-// Is reports whether target is an *Error with the same code and reason.
+// Is reports whether target is a non-nil *Error with the same code and reason.
+// Message, metadata, details, and cause are not part of identity, so errors
+// derived from a sentinel with With still match it.
 func (e *Error) Is(target error) bool {
 	t, ok := target.(*Error)
-	return ok && t != nil && e.Code == t.Code && e.reason() == t.reason()
+	if e == nil || !ok || t == nil {
+		return false
+	}
+	return e.Code() == t.Code() && e.Reason() == t.Reason()
 }
 
-// Wrap sets underlying wrapped Err and returns mutated *Error.
-func (e *Error) Wrap(err error) *Error {
-	if e != nil {
-		e.Err = err
+// LogValue implements slog.LogValuer so *Error logs as a structured group.
+func (e *Error) LogValue() slog.Value {
+	if e == nil {
+		return slog.StringValue("<nil>")
 	}
-	return e
+	attrs := make([]slog.Attr, 0, 7)
+	attrs = append(attrs,
+		slog.String("code", e.Code().String()),
+		slog.String("reason", e.Reason()),
+		slog.String("message", e.Message()),
+	)
+	if len(e.metadata) > 0 {
+		attrs = append(attrs, slog.Any("metadata", e.metadata))
+	}
+	if e.retryDelay > 0 {
+		attrs = append(attrs, slog.Duration("retry_delay", e.retryDelay))
+	}
+	if len(e.details) > 0 {
+		attrs = append(attrs, slog.Any("details", e.details))
+	}
+	if e.cause != nil {
+		attrs = append(attrs, slog.String("cause", e.cause.Error()))
+	}
+	return slog.GroupValue(attrs...)
 }
 
-// IsCode checks whether any error in chain resolves to *Error with matching code.
-func IsCode(err error, code Code) bool {
-	if appErr := As(err); appErr != nil {
-		return appErr.Code == code
-	}
-	return false
+// Constructors for each canonical code. They are shorthand for New and share
+// its contract: an invalid reason panics, so use them for package-level
+// sentinels and derive request-specific errors with With.
+
+func Cancelled(reason, message string, cfg ...Config) *Error {
+	return New(CodeCancelled, reason, message, cfg...)
+}
+func Unknown(reason, message string, cfg ...Config) *Error {
+	return New(CodeUnknown, reason, message, cfg...)
+}
+func InvalidArgument(reason, message string, cfg ...Config) *Error {
+	return New(CodeInvalidArgument, reason, message, cfg...)
+}
+func DeadlineExceeded(reason, message string, cfg ...Config) *Error {
+	return New(CodeDeadlineExceeded, reason, message, cfg...)
+}
+func NotFound(reason, message string, cfg ...Config) *Error {
+	return New(CodeNotFound, reason, message, cfg...)
+}
+func AlreadyExists(reason, message string, cfg ...Config) *Error {
+	return New(CodeAlreadyExists, reason, message, cfg...)
+}
+func PermissionDenied(reason, message string, cfg ...Config) *Error {
+	return New(CodePermissionDenied, reason, message, cfg...)
+}
+func ResourceExhausted(reason, message string, cfg ...Config) *Error {
+	return New(CodeResourceExhausted, reason, message, cfg...)
+}
+func FailedPrecondition(reason, message string, cfg ...Config) *Error {
+	return New(CodeFailedPrecondition, reason, message, cfg...)
+}
+func Aborted(reason, message string, cfg ...Config) *Error {
+	return New(CodeAborted, reason, message, cfg...)
+}
+func OutOfRange(reason, message string, cfg ...Config) *Error {
+	return New(CodeOutOfRange, reason, message, cfg...)
+}
+func Unimplemented(reason, message string, cfg ...Config) *Error {
+	return New(CodeUnimplemented, reason, message, cfg...)
+}
+func Internal(reason, message string, cfg ...Config) *Error {
+	return New(CodeInternal, reason, message, cfg...)
+}
+func Unavailable(reason, message string, cfg ...Config) *Error {
+	return New(CodeUnavailable, reason, message, cfg...)
+}
+func DataLoss(reason, message string, cfg ...Config) *Error {
+	return New(CodeDataLoss, reason, message, cfg...)
+}
+func Unauthenticated(reason, message string, cfg ...Config) *Error {
+	return New(CodeUnauthenticated, reason, message, cfg...)
 }
 
-// IsNotFound is a convenience helper for IsCode(err, CodeNotFound).
-func IsNotFound(err error) bool { return IsCode(err, CodeNotFound) }
-
-// Detail appends or updates detail payload in e.Details matching type URL.
-func (e *Error) Detail(d any) *Error {
-	if e == nil || d == nil {
-		return e
-	}
-
-	incURL := detailURL(d)
-	if incURL == "" {
-		return e
-	}
-
-	for i, existing := range e.Details {
-		if detailURL(existing) == incURL {
-			e.Details[i] = d
-			return e
+// apply merges cfg into e in place. Callers must own e (fresh or copied).
+func (e *Error) apply(cfgs []Config) {
+	for _, c := range cfgs {
+		if c.Message != "" {
+			e.message = c.Message
+		}
+		if len(c.Details) > 0 {
+			e.details = cloneDetails(e.details, c.Details)
+		}
+		if len(c.Metadata) > 0 {
+			e.metadata = cloneMetadata(e.metadata, c.Metadata)
+		}
+		if c.RetryDelay != 0 {
+			e.retryDelay = max(c.RetryDelay, 0)
+		}
+		if c.Cause != nil {
+			e.cause = c.Cause
 		}
 	}
-
-	e.Details = append(e.Details, d)
-	return e
 }
 
-// Reason updates reason in existing ErrorInfo payload or appends new ErrorInfo with specified reason.
-func (e *Error) Reason(reason string) *Error {
-	if e == nil || !isValidErrorInfoReason(reason) {
-		return e
-	}
-
-	if info, ok := detail[*ErrorInfo](e); ok && info != nil {
-		info.Reason = reason
-		return e
-	}
-
-	return e.Detail(NewErrorInfo(reason, getDomain(), nil))
-}
-
-// Meta sets metadata key-value pair in ErrorInfo payload.
-func (e *Error) Meta(key, value string) *Error {
-	if e == nil || !isValidErrorInfoMetaKey(key) {
-		return e
-	}
-
-	info, ok := detail[*ErrorInfo](e)
-	if !ok || info == nil {
-		info = NewErrorInfo(e.Code.Name(), getDomain(), map[string]string{key: value})
-		return e.Detail(info)
-	}
-
-	if info.Metadata == nil {
-		info.Metadata = make(map[string]string)
-	}
-
-	info.Metadata[key] = value
-	return e
-}
-
-// Retry appends RetryInfo detail.
-func (e *Error) Retry(delay time.Duration) *Error {
-	if e == nil {
-		return e
-	}
-	return e.Detail(NewRetryInfo(delay))
-}
-
-// DebugInfo appends DebugInfo detail.
-func (e *Error) DebugInfo(detail string, stack ...string) *Error {
-	if e == nil {
-		return e
-	}
-	return e.Detail(NewDebugInfo(detail, stack...))
-}
-
-// FieldViolation appends FieldViolation to BadRequest detail, creating BadRequest payload if absent.
-func (e *Error) FieldViolation(field, description, reason string) *Error {
-	if e == nil {
-		return e
-	}
-
-	fv := NewFieldViolation(field, description, reason)
-	if fv == nil {
-		return e
-	}
-
-	if br, ok := detail[*BadRequest](e); ok && br != nil {
-		br.FieldViolations = append(br.FieldViolations, *fv)
-		return e
-	}
-
-	return e.Detail(NewBadRequest(*fv))
-}
-
-// Request appends RequestInfo detail.
-func (e *Error) Request(requestID, servingData string) *Error {
-	if e == nil {
-		return e
-	}
-	return e.Detail(NewRequestInfo(requestID, servingData))
-}
-
-// Resource appends ResourceInfo detail.
-func (e *Error) Resource(rType, name, owner, description string) *Error {
-	if e == nil {
-		return e
-	}
-	return e.Detail(NewResourceInfo(rType, name, owner, description))
-}
-
-func (e *Error) reason() string {
-	if info, ok := detail[*ErrorInfo](e); ok {
-		return info.Reason
-	}
-	return ""
-}
-
-func detailURL(d any) string {
-	if v, ok := d.(Detail); ok && v != nil {
-		return v.TypeURL()
-	}
-	return ""
-}
-
-func detail[T any](e *Error) (T, bool) {
-	var zero T
-	if e == nil {
-		return zero, false
-	}
-
-	for _, d := range e.Details {
-		if typed, ok := d.(T); ok {
-			return typed, true
+// cloneDetails returns a new slice of base (already immutable, shared as-is)
+// followed by deep copies of extra, skipping nils. It returns nil if empty.
+func cloneDetails(base, extra []Detail) []Detail {
+	out := make([]Detail, 0, len(base)+len(extra))
+	for _, d := range base {
+		if d != nil {
+			out = append(out, d)
 		}
 	}
-
-	return zero, false
+	for _, d := range extra {
+		if d != nil {
+			out = append(out, d.clone())
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
-func Cancelled(msg string) *Error          { return New(CodeCancelled, msg) }
-func Unknown() *Error                      { return New(CodeUnknown, codeMessages[CodeUnknown]) }
-func InvalidArgument(msg string) *Error    { return New(CodeInvalidArgument, msg) }
-func DeadlineExceeded(msg string) *Error   { return New(CodeDeadlineExceeded, msg) }
-func NotFound(msg string) *Error           { return New(CodeNotFound, msg) }
-func AlreadyExists(msg string) *Error      { return New(CodeAlreadyExists, msg) }
-func PermissionDenied(msg string) *Error   { return New(CodePermissionDenied, msg) }
-func ResourceExhausted(msg string) *Error  { return New(CodeResourceExhausted, msg) }
-func FailedPrecondition(msg string) *Error { return New(CodeFailedPrecondition, msg) }
-func Aborted(msg string) *Error            { return New(CodeAborted, msg) }
-func OutOfRange(msg string) *Error         { return New(CodeOutOfRange, msg) }
-func Unimplemented(msg string) *Error      { return New(CodeUnimplemented, msg) }
-func Internal(msg string) *Error           { return New(CodeInternal, msg) }
-func Unavailable(msg string) *Error        { return New(CodeUnavailable, msg) }
-func DataLoss(msg string) *Error           { return New(CodeDataLoss, msg) }
-func Unauthenticated(msg string) *Error    { return New(CodeUnauthenticated, msg) }
+// cloneMetadata copies base (already validated) and merges extra entries with
+// valid keys into a new map. It returns nil if the result is empty.
+func cloneMetadata(base, extra map[string]string) map[string]string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(extra))
+	maps.Copy(out, base)
+	for k, v := range extra {
+		if validMetadataKey(k) {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// validReason checks that s matches [A-Z][A-Z0-9_]+[A-Z0-9] within 2..63
+// characters without consecutive underscores.
+func validReason(s string) bool {
+	if len(s) < 2 || len(s) > 63 {
+		return false
+	}
+	if !isUpperASCII(s[0]) || !isUpperAlnumASCII(s[len(s)-1]) {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		c := s[i]
+		if c == '_' {
+			if s[i-1] == '_' {
+				return false
+			}
+			continue
+		}
+		if !isUpperAlnumASCII(c) {
+			return false
+		}
+	}
+	return true
+}
+
+// validMetadataKey checks that k is 2..64 characters and matches
+// [a-z][a-zA-Z0-9-_]+.
+func validMetadataKey(k string) bool {
+	if len(k) < 2 || len(k) > 64 {
+		return false
+	}
+	if !isLowerASCII(k[0]) {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if !isAlnumASCII(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerASCII(c byte) bool      { return c >= 'a' && c <= 'z' }
+func isUpperASCII(c byte) bool      { return c >= 'A' && c <= 'Z' }
+func isAlnumASCII(c byte) bool      { return isLowerASCII(c) || isUpperASCII(c) || (c >= '0' && c <= '9') }
+func isUpperAlnumASCII(c byte) bool { return isUpperASCII(c) || (c >= '0' && c <= '9') }

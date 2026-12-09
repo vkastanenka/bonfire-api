@@ -1,34 +1,22 @@
-// Package errs provides a structured application error modeled on gRPC's
-// status: a canonical Code, a message, and typed details such as ErrorInfo,
-// BadRequest, and RetryInfo.
+// Package errs provides structured errors that follow the Google AIP-193
+// error model (https://google.aip.dev/193).
 //
-// # Defining errors
+// Errors are immutable. Constructors and With* methods never modify their
+// receiver or retain caller-owned maps and slices, so package-level sentinels
+// are safe to share across goroutines and to derive from:
 //
-// Construct a fresh *Error each time, with a stable reason that clients can
-// switch on:
+//	var ErrUserNotFound = errs.MustNew(errs.CodeNotFound, "USER_NOT_FOUND", "")
 //
-//	func ErrUserDisabled() *errs.Error {
-//		return errs.PermissionDenied("User is disabled.").Reason("USER_DISABLED")
-//	}
+//	err := ErrUserNotFound.WithCause(dbErr).WithMetadata(map[string]string{"user_id": id})
+//	errors.Is(err, ErrUserNotFound) // true
 //
-// Do not share an *Error in a package-level variable. Wrap, Detail, Reason,
-// and Meta mutate the receiver.
+// Response aliases the Error's immutable internals so formatting allocates only the envelope and details slice.
+// Consumers that need to mutate a response should build a new one.
 //
-// # Matching
-//
-// errors.Is reports whether two errors have the same Code and reason, so a
-// freshly constructed ErrUserDisabled() matches any other instance. Use As to
-// extract an *Error from a wrapped chain, and IsCode or IsNotFound to branch
-// on the code alone.
-//
-// # Wrapping causes
-//
-// Wrap attaches an underlying error for logs and errors.Is/As. The cause is
-// not serialized to clients.
-//
-// # Clients
-//
-// Reasons must match ^[A-Z][A-Z0-9_]+[A-Z0-9]$ (at most 63 characters);
-// invalid reasons and metadata keys are ignored. Call SetDomain at startup so
-// ErrorInfo carries your service's domain instead of the placeholder default.
+// Never return a nil *Error through an error interface; return a literal nil.
+// Messages and details are client-visible for non-private codes. Developers must never put internals there. That is the contract that makes redaction-by-code sufficient.
+// Identity is code plus reason. Sentinels with the default reason (empty, so the code name) match every error that also uses the default reason for that code. Give sentinels explicit reasons.
+// With cannot clear fields. A zero value means "unchanged".
+// The first *Error in a chain wins. From and As ignore any *Error deeper in the chain.
+// Typed nil. Never return a nil *Error through an error interface.
 package errs

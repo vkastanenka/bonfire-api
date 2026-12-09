@@ -93,10 +93,11 @@ func TestDetailTypeURLConstants(t *testing.T) {
 
 func TestDetailContract(t *testing.T) {
 	tests := []struct {
-		name     string
-		built    Detail
-		wantURL  string
-		wantSafe bool
+		name      string
+		built     Detail
+		wantURL   string
+		wantSafe  bool
+		wantEmpty bool
 	}{
 		{
 			"ErrorInfo",
@@ -110,17 +111,20 @@ func TestDetailContract(t *testing.T) {
 			),
 			DetailErrorInfo,
 			true,
+			false,
 		},
 		{
 			"RetryInfo",
 			NewRetryInfo(1500 * time.Millisecond),
 			DetailRetryInfo,
 			true,
+			false,
 		},
 		{
 			"DebugInfo",
 			NewDebugInfo("boom", "a.go:1", "b.go:2"),
 			DetailDebugInfo,
+			false,
 			false,
 		},
 		{
@@ -137,11 +141,13 @@ func TestDetailContract(t *testing.T) {
 			}),
 			DetailQuotaFailure,
 			true,
+			true,
 		},
 		{
 			"PreconditionFailure",
 			NewPreconditionFailure(NewPreconditionViolation("TOS", "s", "d")),
 			DetailPreconditionFailure,
+			true,
 			true,
 		},
 		{
@@ -152,23 +158,27 @@ func TestDetailContract(t *testing.T) {
 			),
 			DetailBadRequest,
 			true,
+			true,
 		},
 		{
 			"RequestInfo",
 			NewRequestInfo("req-1", "serving"),
 			DetailRequestInfo,
 			true,
+			false,
 		},
 		{
 			"ResourceInfo",
 			NewResourceInfo("table", "users/1", "alice", "desc"),
 			DetailResourceInfo,
 			true,
+			false,
 		},
 		{
 			"Help",
 			NewHelp(NewHelpLink("docs", "https://example.com")),
 			DetailHelp,
+			true,
 			true,
 		},
 		{
@@ -176,6 +186,7 @@ func TestDetailContract(t *testing.T) {
 			NewLocalizedMessage("en", "hi"),
 			DetailLocalizedMessage,
 			true,
+			false,
 		},
 	}
 
@@ -195,6 +206,10 @@ func TestDetailContract(t *testing.T) {
 			if got := toMap(t, tt.built)["@type"]; got != tt.wantURL {
 				t.Errorf("constructed @type = %v, want %q", got, tt.wantURL)
 			}
+			// Ensure constructed detail is not empty.
+			if got := tt.built.empty(); got {
+				t.Errorf("built.empty() = true, want false")
+			}
 
 			// Zero value TypeURL must not depend on the Type field, and
 			// clone must stamp it.
@@ -212,6 +227,10 @@ func TestDetailContract(t *testing.T) {
 			// Ensure cloned zero value preserves @type on the wire.
 			if got := toMap(t, zc)["@type"]; got != tt.wantURL {
 				t.Errorf("zero clone @type = %v, want %q", got, tt.wantURL)
+			}
+			// Ensure zero detail empty() matches expected emptiness for type.
+			if got := zero.empty(); got != tt.wantEmpty {
+				t.Errorf("zero.empty() = %v, want %v", got, tt.wantEmpty)
 			}
 
 			// A hand built detail with a bogus Type cannot smuggle it through clone.

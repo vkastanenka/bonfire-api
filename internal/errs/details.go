@@ -31,6 +31,7 @@ type Detail interface {
 	TypeURL() string
 	clone() Detail
 	clientSafe() bool
+	empty() bool
 }
 
 // Compile-time proof that every detail satisfies the sealed interface.
@@ -75,6 +76,7 @@ func (d ErrorInfo) clone() Detail {
 }
 
 func (ErrorInfo) clientSafe() bool { return true }
+func (ErrorInfo) empty() bool      { return false }
 
 // RetryInfo describes how long a client should wait before retrying a request.
 type RetryInfo struct {
@@ -99,6 +101,7 @@ func (d RetryInfo) clone() Detail {
 }
 
 func (RetryInfo) clientSafe() bool { return true }
+func (RetryInfo) empty() bool      { return false }
 
 // DebugInfo holds debugging details and stack entries for an error. It is never
 // sent to clients by Formatter.
@@ -126,6 +129,7 @@ func (d DebugInfo) clone() Detail {
 }
 
 func (DebugInfo) clientSafe() bool { return false }
+func (DebugInfo) empty() bool      { return false }
 
 // QuotaViolation describes a single quota limit that was exceeded.
 type QuotaViolation struct {
@@ -176,6 +180,7 @@ func (d QuotaFailure) clone() Detail {
 }
 
 func (QuotaFailure) clientSafe() bool { return true }
+func (d QuotaFailure) empty() bool    { return len(d.Violations) == 0 }
 
 // PreconditionViolation describes a single failed precondition.
 type PreconditionViolation struct {
@@ -216,6 +221,7 @@ func (d PreconditionFailure) clone() Detail {
 }
 
 func (PreconditionFailure) clientSafe() bool { return true }
+func (d PreconditionFailure) empty() bool    { return len(d.Violations) == 0 }
 
 // FieldViolation describes a single invalid request field.
 //
@@ -275,6 +281,7 @@ func (d BadRequest) clone() Detail {
 }
 
 func (BadRequest) clientSafe() bool { return true }
+func (d BadRequest) empty() bool    { return len(d.FieldViolations) == 0 }
 
 // RequestInfo carries request id and serving data.
 type RequestInfo struct {
@@ -300,6 +307,7 @@ func (d RequestInfo) clone() Detail {
 }
 
 func (RequestInfo) clientSafe() bool { return true }
+func (RequestInfo) empty() bool      { return false }
 
 // ResourceInfo describes the resource involved in a failed operation.
 type ResourceInfo struct {
@@ -329,6 +337,7 @@ func (d ResourceInfo) clone() Detail {
 }
 
 func (ResourceInfo) clientSafe() bool { return true }
+func (ResourceInfo) empty() bool      { return false }
 
 // HelpLink describes a documentation or remediation URL.
 type HelpLink struct {
@@ -364,6 +373,7 @@ func (d Help) clone() Detail {
 }
 
 func (Help) clientSafe() bool { return true }
+func (d Help) empty() bool    { return len(d.Links) == 0 }
 
 // LocalizedMessage provides a message for a specific locale. When used
 // as a top-level detail its Type is stamped automatically; nested inside a
@@ -392,6 +402,7 @@ func (d LocalizedMessage) clone() Detail {
 }
 
 func (LocalizedMessage) clientSafe() bool { return true }
+func (LocalizedMessage) empty() bool      { return false }
 
 // cloneQuotaViolations returns a deep copy of vs. It never returns nil, so an
 // empty list marshals as [] rather than null.

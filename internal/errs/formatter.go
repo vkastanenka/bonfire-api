@@ -1,20 +1,14 @@
 package errs
 
-import "errors"
-
 // ErrEmptyDomain is returned by NewFormatter for an empty domain.
-var ErrEmptyDomain = errors.New("errs: formatter domain must not be empty")
+var ErrEmptyDomain = Internal("ERRS_FORMATTER_DOMAIN_EMPTY", "Formatter domain must not be empty.")
 
-// unsetDomain is used when a zero-value Formatter is used, so the
-// misconfiguration is visible to clients instead of emitting an empty domain.
+// unsetDomain is used when a zero-value Formatter is used.
 const unsetDomain = "unconfigured.invalid"
 
 // Status is the client-safe view of an Error, independent of any transport. It
 // mirrors google.rpc.Status: a canonical code, a message, and details. Each
-// transport maps it to its own wire format.
-//
-// A Status aliases the immutable internals of the Error it was built from
-// (details, metadata). Treat it as read-only.
+// transport maps it to its own wire format. Treat it as read-only.
 type Status struct {
 	Code    Code
 	Message string
@@ -22,14 +16,13 @@ type Status struct {
 }
 
 // Formatter converts errors into client-safe Statuses. It is the single place
-// that decides what a client may see, whatever the protocol. It is immutable
-// and safe for concurrent use.
+// that decides what a client may see.
 type Formatter struct {
 	domain string
 }
 
-// NewFormatter returns a Formatter whose ErrorInfo details carry domain, which
-// AIP-193 requires: typically the service's DNS name.
+// NewFormatter returns a Formatter whose ErrorInfo details carry domain,
+// or ErrEmptyDomain if the provided domain is a zero value.
 func NewFormatter(domain string) (Formatter, error) {
 	if domain == "" {
 		return Formatter{}, ErrEmptyDomain
@@ -37,7 +30,8 @@ func NewFormatter(domain string) (Formatter, error) {
 	return Formatter{domain: domain}, nil
 }
 
-// Domain returns the ErrorInfo domain.
+// Domain returns the ErrorInfo domain, or unsetDomain default if domain
+// is a zero value.
 func (f Formatter) Domain() string {
 	if f.domain == "" {
 		return unsetDomain
@@ -45,12 +39,10 @@ func (f Formatter) Domain() string {
 	return f.domain
 }
 
-// Format converts e into a client-safe Status. Callers normalize arbitrary
-// errors first with From. A nil e is formatted as UNKNOWN, never as success.
-//
-// For private codes (INTERNAL, UNKNOWN, DATA_LOSS) the message is replaced
-// with the code's default, and metadata and custom details are withheld.
-// DebugInfo, and any detail that is not client-safe, is never included.
+// Format converts e into a Status. A nil e is formatted as UNKNOWN, never as
+// success. For private codes (INTERNAL, UNKNOWN, DATA_LOSS) the message is
+// replaced with the code's default, and metadata and custom details are
+// withheld. Details that are not client safe are never included.
 func (f Formatter) Format(e *Error, requestID string) Status {
 	code := e.Code()
 	private := code.private()
@@ -67,21 +59,23 @@ func (f Formatter) Format(e *Error, requestID string) Status {
 	}
 }
 
-// buildDetails assembles the details with ErrorInfo first, followed by
-// optional RetryInfo and RequestInfo, then client-safe error details, keeping
-// only the first detail of each type. If private is true, the reason is
-// replaced with the code name, and metadata and custom details are withheld.
+// buildDetails assembles the client facing details in a fixed order: ErrorInfo,
+// then RetryInfo if e has a retry delay, then RequestInfo if requestID is set,
+// then e's own details. Of e's details, only non-empty, client safe ones are
+// kept, at most one per type, and types the formatter owns (ErrorInfo,
+// RetryInfo, RequestInfo) are skipped.
 //
-// ErrorInfo, RetryInfo, and RequestInfo are owned by the formatter: they are
-// derived from the error's reason, its retry delay, and the request ID, so
-// details of those types attached to the error are always skipped.
+// When private is true, ErrorInfo uses the code name as its reason and carries
+// no metadata, and e's own details are omitted. RetryInfo and RequestInfo are
+// still emitted. A nil e is treated as UNKNOWN, which is always private, so its
+// fields are never accessed.
 func (f Formatter) buildDetails(e *Error, requestID string, private bool) []Detail {
 	var (
 		reason   = e.Code().String()
 		metadata map[string]string
 		details  []Detail
 	)
-	// A nil e is UNKNOWN, which is private, so e is non-nil inside this block.
+
 	if !private {
 		reason = e.Reason()
 		metadata = e.metadata
@@ -104,10 +98,9 @@ func (f Formatter) buildDetails(e *Error, requestID string, private bool) []Deta
 
 	for _, d := range details {
 		url := d.TypeURL()
-		if reserved(url) || !d.clientSafe() || hasType(out, url) {
+		if reserved(url) || !d.clientSafe() || d.empty() || hasType(out, url) {
 			continue
 		}
-		// TODO: Ensure details with empty arrays like BadRequest and PreconditionFailure are omitted
 		out = append(out, d)
 	}
 	return out

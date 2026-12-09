@@ -79,8 +79,12 @@ func (e *Error) With(cfg ...Config) *Error {
 	return &c
 }
 
-// WithCause returns a copy of e wrapping cause.
-func (e *Error) WithCause(cause error) *Error { return e.With(Config{Cause: cause}) }
+// Thin conveniences over With for the common single-field case.
+func (e *Error) WithMessage(m string) *Error             { return e.With(Config{Message: m}) }
+func (e *Error) WithCause(err error) *Error              { return e.With(Config{Cause: err}) }
+func (e *Error) WithMetadata(m map[string]string) *Error { return e.With(Config{Metadata: m}) }
+func (e *Error) WithDetails(d ...Detail) *Error          { return e.With(Config{Details: d}) }
+func (e *Error) WithRetryDelay(d time.Duration) *Error   { return e.With(Config{RetryDelay: d}) }
 
 // As extracts the first *Error in err's error chain using errors.As. It returns nil
 // if err is nil or no non-nil *Error is present.

@@ -1,18 +1,18 @@
 package errs
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto
-
-const typePrefix = "type.googleapis.com/google.rpc."
-
 // Standard Google RPC error detail type URLs used for structured error payloads.
+// https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto
 const (
+	typePrefix                = "type.googleapis.com/google.rpc."
 	DetailErrorInfo           = typePrefix + "ErrorInfo"
 	DetailRetryInfo           = typePrefix + "RetryInfo"
 	DetailDebugInfo           = typePrefix + "DebugInfo"
@@ -25,24 +25,15 @@ const (
 	DetailLocalizedMessage    = typePrefix + "LocalizedMessage"
 )
 
-// Detail is a structured error payload attached to an Error. The interface is
-// sealed: only the detail types in this package implement it, which lets the
-// package deep-copy details on ingestion, stamp their "@type" field, and
-// decide which are safe to expose to clients.
-//
-// Detail values are copied when attached to an Error, so mutating a value after
-// passing it in (or one returned by Error.Details) never affects the Error.
+// Detail represents additional information to be included with the error.
+// Values are copied when attached to an Error to ensure immutability.
 type Detail interface {
-	// TypeURL returns the google.rpc type URL of the detail.
 	TypeURL() string
-
-	// clone returns a deep copy with its Type field stamped.
 	clone() Detail
-	// clientSafe reports whether the detail may be sent to clients.
 	clientSafe() bool
 }
 
-// ErrorInfo identifies the proximate cause and domain of an error.
+// ErrorInfo describes the cause of the error with structured details.
 type ErrorInfo struct {
 	Type     string            `json:"@type"`
 	Reason   string            `json:"reason"`
@@ -61,7 +52,6 @@ func NewErrorInfo(reason, domain string, metadata map[string]string) ErrorInfo {
 	}
 }
 
-// TypeURL returns DetailErrorInfo.
 func (ErrorInfo) TypeURL() string { return DetailErrorInfo }
 
 func (d ErrorInfo) clone() Detail {
@@ -87,7 +77,6 @@ func NewRetryInfo(delay time.Duration) RetryInfo {
 	}
 }
 
-// TypeURL returns DetailRetryInfo.
 func (RetryInfo) TypeURL() string { return DetailRetryInfo }
 
 func (d RetryInfo) clone() Detail {
@@ -98,7 +87,7 @@ func (d RetryInfo) clone() Detail {
 func (RetryInfo) clientSafe() bool { return true }
 
 // DebugInfo holds debugging details and stack entries for an error. It is never
-// sent to clients by ResponseFormatter.
+// sent to clients by Formatter.
 type DebugInfo struct {
 	Type         string   `json:"@type"`
 	Detail       string   `json:"detail"`
@@ -114,7 +103,6 @@ func NewDebugInfo(detail string, stack ...string) DebugInfo {
 	}
 }
 
-// TypeURL returns DetailDebugInfo.
 func (DebugInfo) TypeURL() string { return DetailDebugInfo }
 
 func (d DebugInfo) clone() Detail {
@@ -165,7 +153,6 @@ func NewQuotaFailure(violations ...QuotaViolation) QuotaFailure {
 	}
 }
 
-// TypeURL returns DetailQuotaFailure.
 func (QuotaFailure) TypeURL() string { return DetailQuotaFailure }
 
 func (d QuotaFailure) clone() Detail {
@@ -192,8 +179,7 @@ func NewPreconditionViolation(violationType, subject, description string) Precon
 	}
 }
 
-// PreconditionFailure lists preconditions that failed before or during an
-// operation.
+// PreconditionFailure lists preconditions that failed for an operation.
 type PreconditionFailure struct {
 	Type       string                  `json:"@type"`
 	Violations []PreconditionViolation `json:"violations"`
@@ -207,7 +193,6 @@ func NewPreconditionFailure(violations ...PreconditionViolation) PreconditionFai
 	}
 }
 
-// TypeURL returns DetailPreconditionFailure.
 func (PreconditionFailure) TypeURL() string { return DetailPreconditionFailure }
 
 func (d PreconditionFailure) clone() Detail {
@@ -253,7 +238,7 @@ func (v FieldViolation) clone() FieldViolation {
 	return v
 }
 
-// BadRequest lists field-level validation failures for an invalid request.
+// BadRequest lists field validation failures for an invalid request.
 type BadRequest struct {
 	Type            string           `json:"@type"`
 	FieldViolations []FieldViolation `json:"fieldViolations"`
@@ -267,7 +252,6 @@ func NewBadRequest(violations ...FieldViolation) BadRequest {
 	}
 }
 
-// TypeURL returns DetailBadRequest.
 func (BadRequest) TypeURL() string { return DetailBadRequest }
 
 func (d BadRequest) clone() Detail {
@@ -278,7 +262,7 @@ func (d BadRequest) clone() Detail {
 
 func (BadRequest) clientSafe() bool { return true }
 
-// RequestInfo carries request correlation and serving metadata.
+// RequestInfo carries request id and serving data.
 type RequestInfo struct {
 	Type        string `json:"@type"`
 	RequestID   string `json:"requestId"`
@@ -294,7 +278,6 @@ func NewRequestInfo(requestID, servingData string) RequestInfo {
 	}
 }
 
-// TypeURL returns DetailRequestInfo.
 func (RequestInfo) TypeURL() string { return DetailRequestInfo }
 
 func (d RequestInfo) clone() Detail {
@@ -324,7 +307,6 @@ func NewResourceInfo(resType, name, owner, desc string) ResourceInfo {
 	}
 }
 
-// TypeURL returns DetailResourceInfo.
 func (ResourceInfo) TypeURL() string { return DetailResourceInfo }
 
 func (d ResourceInfo) clone() Detail {
@@ -359,7 +341,6 @@ func NewHelp(links ...HelpLink) Help {
 	}
 }
 
-// TypeURL returns DetailHelp.
 func (Help) TypeURL() string { return DetailHelp }
 
 func (d Help) clone() Detail {
@@ -370,7 +351,7 @@ func (d Help) clone() Detail {
 
 func (Help) clientSafe() bool { return true }
 
-// LocalizedMessage provides a user-safe message for a BCP-47 locale. When used
+// LocalizedMessage provides a message for a specific locale. When used
 // as a top-level detail its Type is stamped automatically; nested inside a
 // FieldViolation it is emitted without "@type".
 type LocalizedMessage struct {
@@ -389,7 +370,6 @@ func NewLocalizedMessage(locale, message string) LocalizedMessage {
 	}
 }
 
-// TypeURL returns DetailLocalizedMessage.
 func (LocalizedMessage) TypeURL() string { return DetailLocalizedMessage }
 
 func (d LocalizedMessage) clone() Detail {
@@ -399,34 +379,8 @@ func (d LocalizedMessage) clone() Detail {
 
 func (LocalizedMessage) clientSafe() bool { return true }
 
-// formatDelay renders d as seconds with up to nine fractional digits using
-// integer math, avoiding float formatting edge cases.
-func formatDelay(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int64(d / time.Second)
-	nanos := int64(d % time.Second)
-
-	buf := make([]byte, 0, 24)
-	buf = strconv.AppendInt(buf, secs, 10)
-	if nanos != 0 {
-		var frac [9]byte
-		for i := len(frac) - 1; i >= 0; i-- {
-			frac[i] = byte('0' + nanos%10)
-			nanos /= 10
-		}
-		n := len(frac)
-		for frac[n-1] == '0' {
-			n--
-		}
-		buf = append(buf, '.')
-		buf = append(buf, frac[:n]...)
-	}
-	buf = append(buf, 's')
-	return string(buf)
-}
-
+// cloneQuotaViolations returns a deep copy of vs. It never returns nil, so an
+// empty list marshals as [] rather than null.
 func cloneQuotaViolations(vs []QuotaViolation) []QuotaViolation {
 	out := make([]QuotaViolation, len(vs))
 	for i := range vs {
@@ -435,6 +389,8 @@ func cloneQuotaViolations(vs []QuotaViolation) []QuotaViolation {
 	return out
 }
 
+// cloneFieldViolations returns a deep copy of vs. It never returns nil, so an
+// empty list marshals as [] rather than null.
 func cloneFieldViolations(vs []FieldViolation) []FieldViolation {
 	out := make([]FieldViolation, len(vs))
 	for i := range vs {
@@ -449,4 +405,15 @@ func cloneSlice[T any](s []T) []T {
 	out := make([]T, len(s))
 	copy(out, s)
 	return out
+}
+
+// formatDelay renders d as a proto3 JSON duration, such as "90s" or "1.5s".
+// Negative durations render as "0s".
+func formatDelay(d time.Duration) string {
+	d = max(d, 0)
+	s := strconv.FormatInt(int64(d/time.Second), 10)
+	if nanos := d % time.Second; nanos != 0 {
+		s += "." + strings.TrimRight(fmt.Sprintf("%09d", nanos), "0")
+	}
+	return s + "s"
 }

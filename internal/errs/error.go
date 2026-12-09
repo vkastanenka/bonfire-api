@@ -127,7 +127,7 @@ func (e *Error) Code() Code {
 	if e == nil || e.code.normalized() == CodeOK {
 		return CodeUnknown
 	}
-	return e.code
+	return e.code.normalized()
 }
 
 // Reason returns the error reason, defaulting to the code name when unset or empty.

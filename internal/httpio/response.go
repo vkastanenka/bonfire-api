@@ -55,7 +55,7 @@ type errorBody struct {
 
 func newErrorResponse(s errs.Status) errorResponse {
 	return errorResponse{Error: errorBody{
-		Code:    s.Code.HTTPStatus(),
+		Code:    httpStatus(s.Code),
 		Message: s.Message,
 		Status:  s.Code.String(),
 		Details: s.Details,

@@ -6,32 +6,30 @@ import (
 )
 
 func TestCode(t *testing.T) {
-	// Expected values are written out as literals, not read from the codes
-	// table, so that an accidental edit to the table fails the test.
 	tests := []struct {
 		code        Code
 		wantValue   int32
 		wantName    string
-		wantStatus  int
+		wantMessage string
 		wantPrivate bool
 	}{
-		{CodeOK, 0, "OK", 200, false},
-		{CodeCancelled, 1, "CANCELLED", 499, false},
-		{CodeUnknown, 2, "UNKNOWN", 500, true},
-		{CodeInvalidArgument, 3, "INVALID_ARGUMENT", 400, false},
-		{CodeDeadlineExceeded, 4, "DEADLINE_EXCEEDED", 504, false},
-		{CodeNotFound, 5, "NOT_FOUND", 404, false},
-		{CodeAlreadyExists, 6, "ALREADY_EXISTS", 409, false},
-		{CodePermissionDenied, 7, "PERMISSION_DENIED", 403, false},
-		{CodeResourceExhausted, 8, "RESOURCE_EXHAUSTED", 429, false},
-		{CodeFailedPrecondition, 9, "FAILED_PRECONDITION", 400, false},
-		{CodeAborted, 10, "ABORTED", 409, false},
-		{CodeOutOfRange, 11, "OUT_OF_RANGE", 400, false},
-		{CodeUnimplemented, 12, "UNIMPLEMENTED", 501, false},
-		{CodeInternal, 13, "INTERNAL", 500, true},
-		{CodeUnavailable, 14, "UNAVAILABLE", 503, false},
-		{CodeDataLoss, 15, "DATA_LOSS", 500, true},
-		{CodeUnauthenticated, 16, "UNAUTHENTICATED", 401, false},
+		{CodeOK, 0, "OK", "The operation completed successfully.", false},
+		{CodeCancelled, 1, "CANCELLED", "The operation was cancelled.", false},
+		{CodeUnknown, 2, "UNKNOWN", "An unknown error occurred.", true},
+		{CodeInvalidArgument, 3, "INVALID_ARGUMENT", "The client specified an invalid argument.", false},
+		{CodeDeadlineExceeded, 4, "DEADLINE_EXCEEDED", "The deadline expired before the operation could complete.", false},
+		{CodeNotFound, 5, "NOT_FOUND", "The requested resource was not found.", false},
+		{CodeAlreadyExists, 6, "ALREADY_EXISTS", "The resource already exists.", false},
+		{CodePermissionDenied, 7, "PERMISSION_DENIED", "The caller does not have permission to perform this operation.", false},
+		{CodeResourceExhausted, 8, "RESOURCE_EXHAUSTED", "A resource limit or quota has been exceeded.", false},
+		{CodeFailedPrecondition, 9, "FAILED_PRECONDITION", "The system is not in the state required for this operation.", false},
+		{CodeAborted, 10, "ABORTED", "The operation was aborted.", false},
+		{CodeOutOfRange, 11, "OUT_OF_RANGE", "The operation was attempted past the valid range.", false},
+		{CodeUnimplemented, 12, "UNIMPLEMENTED", "The operation is not implemented.", false},
+		{CodeInternal, 13, "INTERNAL", "An internal error occurred.", true},
+		{CodeUnavailable, 14, "UNAVAILABLE", "The service is currently unavailable. Please try again later.", false},
+		{CodeDataLoss, 15, "DATA_LOSS", "Unrecoverable data loss or corruption occurred.", true},
+		{CodeUnauthenticated, 16, "UNAUTHENTICATED", "The request does not have valid authentication credentials.", false},
 	}
 
 	if len(tests) != len(codes) {
@@ -41,22 +39,19 @@ func TestCode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.wantName, func(t *testing.T) {
 			if got := int32(tt.code); got != tt.wantValue {
-				t.Errorf("value = %d, want %d", got, tt.wantValue)
+				t.Errorf("int32(code) = %d, want %d", got, tt.wantValue)
 			}
 			if got := tt.code.String(); got != tt.wantName {
 				t.Errorf("String() = %q, want %q", got, tt.wantName)
 			}
-			if got := tt.code.HTTPStatus(); got != tt.wantStatus {
-				t.Errorf("HTTPStatus() = %d, want %d", got, tt.wantStatus)
+			if got := tt.code.DefaultMessage(); got != tt.wantMessage {
+				t.Errorf("DefaultMessage() = %q, want %q", got, tt.wantMessage)
 			}
 			if got := tt.code.private(); got != tt.wantPrivate {
 				t.Errorf("private() = %t, want %t", got, tt.wantPrivate)
 			}
 			if got := tt.code.normalized(); got != tt.code {
 				t.Errorf("normalized() = %d, want %d", got, tt.code)
-			}
-			if tt.code.DefaultMessage() == "" {
-				t.Error("DefaultMessage() is empty")
 			}
 		})
 	}
@@ -81,10 +76,7 @@ func TestCodeOutOfRange(t *testing.T) {
 			if got, want := tt.code.String(), "UNKNOWN"; got != want {
 				t.Errorf("String() = %q, want %q", got, want)
 			}
-			if got, want := tt.code.HTTPStatus(), 500; got != want {
-				t.Errorf("HTTPStatus() = %d, want %d", got, want)
-			}
-			if got, want := tt.code.DefaultMessage(), CodeUnknown.DefaultMessage(); got != want {
+			if got, want := tt.code.DefaultMessage(), "An unknown error occurred."; got != want {
 				t.Errorf("DefaultMessage() = %q, want %q", got, want)
 			}
 			if !tt.code.private() {

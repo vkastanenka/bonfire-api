@@ -33,6 +33,20 @@ type Detail interface {
 	clientSafe() bool
 }
 
+// Compile-time proof that every detail satisfies the sealed interface.
+var (
+	_ Detail = ErrorInfo{}
+	_ Detail = RetryInfo{}
+	_ Detail = DebugInfo{}
+	_ Detail = QuotaFailure{}
+	_ Detail = PreconditionFailure{}
+	_ Detail = BadRequest{}
+	_ Detail = RequestInfo{}
+	_ Detail = ResourceInfo{}
+	_ Detail = Help{}
+	_ Detail = LocalizedMessage{}
+)
+
 // ErrorInfo describes the cause of the error with structured details.
 type ErrorInfo struct {
 	Type     string            `json:"@type"`

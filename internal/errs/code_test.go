@@ -32,24 +32,30 @@ func TestCode(t *testing.T) {
 		{CodeUnauthenticated, 16, "UNAUTHENTICATED", "The request does not have valid authentication credentials.", false},
 	}
 
+	// Ensure every code value has a corresponding test case.
 	if len(tests) != len(codes) {
 		t.Fatalf("got %d test cases for %d codes", len(tests), len(codes))
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.wantName, func(t *testing.T) {
+			// Ensure numeric value matches code.
 			if got := int32(tt.code); got != tt.wantValue {
 				t.Errorf("int32(code) = %d, want %d", got, tt.wantValue)
 			}
+			// Ensure String() returns name.
 			if got := tt.code.String(); got != tt.wantName {
 				t.Errorf("String() = %q, want %q", got, tt.wantName)
 			}
+			// Ensure DefaultMessage() returns default message.
 			if got := tt.code.DefaultMessage(); got != tt.wantMessage {
 				t.Errorf("DefaultMessage() = %q, want %q", got, tt.wantMessage)
 			}
+			// Ensure private() returns expected boolean.
 			if got := tt.code.private(); got != tt.wantPrivate {
 				t.Errorf("private() = %t, want %t", got, tt.wantPrivate)
 			}
+			// Ensure valid code normalizes to itself.
 			if got := tt.code.normalized(); got != tt.code {
 				t.Errorf("normalized() = %d, want %d", got, tt.code)
 			}
@@ -70,15 +76,19 @@ func TestCodeOutOfRange(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Ensure out of range code normalizes to CodeUnknown.
 			if got := tt.code.normalized(); got != CodeUnknown {
 				t.Errorf("normalized() = %d, want %d", got, CodeUnknown)
 			}
+			// Ensure out of range code String() returns "UNKNOWN".
 			if got, want := tt.code.String(), "UNKNOWN"; got != want {
 				t.Errorf("String() = %q, want %q", got, want)
 			}
+			// Ensure out of range code DefaultMessage() returns UNKNOWN default message.
 			if got, want := tt.code.DefaultMessage(), "An unknown error occurred."; got != want {
 				t.Errorf("DefaultMessage() = %q, want %q", got, want)
 			}
+			// Ensure out of range code is marked private.
 			if !tt.code.private() {
 				t.Error("private() = false, want true")
 			}

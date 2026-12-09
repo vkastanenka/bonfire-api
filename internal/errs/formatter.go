@@ -107,6 +107,7 @@ func (f Formatter) buildDetails(e *Error, requestID string, private bool) []Deta
 		if reserved(url) || !d.clientSafe() || hasType(out, url) {
 			continue
 		}
+		// TODO: Ensure details with empty arrays like BadRequest and PreconditionFailure are omitted
 		out = append(out, d)
 	}
 	return out

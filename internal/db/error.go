@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Database errors translated by ErrorMapper.
 var (
 	ErrNotFound      = errs.NotFound("DB_NOT_FOUND", "The requested resource could not be found.")
 	ErrAlreadyExists = errs.AlreadyExists("DB_ALREADY_EXISTS", "A resource with these details already exists.")
@@ -23,14 +24,17 @@ var (
 	ErrInternal      = errs.Internal("DB_INTERNAL_ERROR", "An internal database error occurred.")
 )
 
-// ErrorMapper translates database errors for one repository.
+// ErrorMapper translates database and transport errors into *errs.Error values
+// for a single repository. NotFound overrides the default missing-row error,
+// and Constraints maps specific Postgres constraint names to custom errors.
 type ErrorMapper struct {
 	NotFound    *errs.Error
 	Constraints map[string]*errs.Error
 }
 
-// Map converts err to an *errs.Error, keeping err as the cause.
-// Nil and errors already holding an *errs.Error are returned unchanged.
+// Map normalizes err into an *errs.Error with err as the cause.
+// Nil errors and errors already carrying an *errs.Error in their chain are
+// returned unchanged.
 func (m ErrorMapper) Map(err error) error {
 	if err == nil || errs.As(err) != nil {
 		return err
@@ -39,6 +43,10 @@ func (m ErrorMapper) Map(err error) error {
 	return m.classify(err).WithCause(err)
 }
 
+// classify selects the matching sentinel *errs.Error for a non-nil error without
+// an existing *errs.Error in its chain. Context and timeout errors are checked
+// ahead of general connection failures so callers see cancellation or timeout
+// semantics before availability errors.
 func (m ErrorMapper) classify(err error) *errs.Error {
 	var pgErr *pgconn.PgError
 	var netErr net.Error
@@ -64,6 +72,9 @@ func (m ErrorMapper) classify(err error) *errs.Error {
 	}
 }
 
+// classifyPG maps a PostgreSQL server error to an *errs.Error. Repository specific
+// constraint overrides are checked first on integrity constraint violations,
+// followed by specific SQLSTATE codes before broad connection exception checks.
 func (m ErrorMapper) classifyPG(pgErr *pgconn.PgError) *errs.Error {
 	if pgerrcode.IsIntegrityConstraintViolation(pgErr.Code) {
 		if e := m.Constraints[pgErr.ConstraintName]; e != nil {
@@ -89,6 +100,8 @@ func (m ErrorMapper) classifyPG(pgErr *pgconn.PgError) *errs.Error {
 	return ErrInternal
 }
 
+// isConnectionError reports whether err indicates a connection or transport
+// failure that should map to ErrUnavailable.
 func isConnectionError(err error) bool {
 	var connErr *pgconn.ConnectError
 	var netErr net.Error

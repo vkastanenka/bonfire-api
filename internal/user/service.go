@@ -53,8 +53,8 @@ func NewService(
 	}
 }
 
-func (s *Service) Get(ctx context.Context, userID uuid.UUID) (*User, error) {
-	u, err := s.cachedRepo.Get(ctx, userID)
+func (s *Service) Get(ctx context.Context, userID uuid.UUID) (*Me, error) {
+	u, err := s.repo.GetMe(ctx, userID)
 	if err != nil {
 		return nil, err
 	}

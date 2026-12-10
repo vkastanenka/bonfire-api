@@ -3,222 +3,96 @@ package db
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
-	"regexp"
 
 	"bonfire-api/internal/errs"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Resource identifies the database resource associated with an operation or error.
-type Resource string
-
-const (
-	ResourceChannel         Resource = "channel"
-	ResourceChannelMember   Resource = "channel_member"
-	ResourceMessage         Resource = "message"
-	ResourceMessageReaction Resource = "message_reaction"
-	ResourceOutboxEvent     Resource = "outbox_event"
-	ResourceRelation        Resource = "relation"
-	ResourceSession         Resource = "session"
-	ResourceUser            Resource = "user"
-	ResourceUserBlock       Resource = "user_block"
+var (
+	ErrNotFound      = errs.NotFound("DB_NOT_FOUND", "The requested resource could not be found.")
+	ErrAlreadyExists = errs.AlreadyExists("DB_ALREADY_EXISTS", "A resource with these details already exists.")
+	ErrConcurrency   = errs.Aborted("DB_CONCURRENCY_CONFLICT", "Concurrent modification conflict. Please retry.")
+	ErrTimeout       = errs.DeadlineExceeded("DB_TIMEOUT", "Database operation timed out.")
+	ErrCanceled      = errs.Cancelled("DB_CANCELED", "Database operation was canceled.")
+	ErrUnavailable   = errs.Unavailable("DB_UNAVAILABLE", "Database service is temporarily unavailable.")
+	ErrInternal      = errs.Internal("DB_INTERNAL_ERROR", "An internal database error occurred.")
 )
 
-func (e Resource) String() string { return string(e) }
-
-const (
-	pgCodeUniqueViolation     = "23505"
-	pgCodeNotNullViolation    = "23502"
-	pgCodeForeignKeyViolation = "23503"
-	pgCodeCheckViolation      = "23514"
-	pgCodeStringDataTruncated = "22001"
-	pgCodeNumericOutOfRange   = "22003"
-	pgCodeInvalidTextRepr     = "22P02"
-	pgCodeSerializationFail   = "40001"
-	pgCodeDeadlockDetected    = "40P01"
-	pgCodeQueryCanceled       = "57014"
-)
-
-// Database error message and reason constants aligned with validator conventions
-const (
-	errDBAlreadyExists      = "This value is already taken."
-	errDBRequired           = "This field is required."
-	errDBForeignKeyNotFound = "The selected reference does not exist or was removed."
-	errDBStringTooLong      = "Cannot exceed the maximum allowed length."
-	errDBNumericOutOfRange  = "Must be within the allowed range."
-	errDBInvalidData        = "Contains an invalid format or value."
-
-	reasonDBAlreadyExists     = "ALREADY_EXISTS"
-	reasonDBRequired          = "REQUIRED"
-	reasonDBReferenceNotFound = "REFERENCE_NOT_FOUND"
-	reasonDBStringTooLong     = "STRING_TOO_LONG"
-	reasonDBOutofRange        = "OUT_OF_RANGE"
-	reasonDBInvalidFormat     = "INVALID_FORMAT"
-)
-
-// Pre-compile the regex to extract column names dynamically from Postgres unique violation details
-var uniqueKeyRegex = regexp.MustCompile(`Key \(([^)]+)\)=`)
-
-// IsNotFoundError checks if the error represents a database record miss.
-func IsNotFoundError(err error) bool {
-	return errors.Is(err, pgx.ErrNoRows)
+// ErrorMapper translates database errors for one repository.
+type ErrorMapper struct {
+	NotFound    *errs.Error
+	Constraints map[string]*errs.Error
 }
 
-// IsAlreadyExistsError checks if the error represents a unique constraint violation.
-func IsAlreadyExistsError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if appErr := errs.As(err); appErr != nil {
-		return appErr.Code == errs.CodeAlreadyExists
-	}
-
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == pgCodeUniqueViolation
-}
-
-// NewError transforms raw database errors into structured domain errors.
-func NewError(err error, resource Resource) error {
-	if err == nil {
-		return nil
-	}
-
-	if appErr := errs.As(err); appErr != nil {
+// Map converts err to an *errs.Error, keeping err as the cause.
+// Nil and errors already holding an *errs.Error are returned unchanged.
+func (m ErrorMapper) Map(err error) error {
+	if err == nil || errs.As(err) != nil {
 		return err
 	}
 
-	return handleDBError(err, resource)
+	return m.classify(err).WithCause(err)
 }
 
-// handleDBError classifies general database failures into domain errors, prioritizing record misses and Postgres-specific errors.
-func handleDBError(err error, resource Resource) error {
-	if IsNotFoundError(err) {
-		return ErrWithResource(ErrNotFound(), resource).Wrap(err)
-	}
-
+func (m ErrorMapper) classify(err error) *errs.Error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return handlePGError(err, pgErr, resource)
-	}
+	var netErr net.Error
 
 	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if m.NotFound != nil {
+			return m.NotFound
+		}
+		return ErrNotFound
 	case errors.Is(err, context.DeadlineExceeded):
-		return ErrWithResource(ErrTimeout(), resource).Wrap(err)
-
+		return ErrTimeout
 	case errors.Is(err, context.Canceled):
-		return ErrWithResource(ErrCanceled(), resource).Wrap(err)
-
-	case isNetworkError(err):
-		return ErrWithResource(ErrUnavailable(), resource).Wrap(err)
-
+		return ErrCanceled
+	case errors.As(err, &pgErr):
+		return m.classifyPG(pgErr)
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return ErrTimeout
+	case isConnectionError(err):
+		return ErrUnavailable
 	default:
-		return ErrWithResource(ErrInternal(), resource).Wrap(err)
+		return ErrInternal
 	}
 }
 
-// handlePGError maps specific PostgreSQL error codes to structured domain error types.
-func handlePGError(
-	origErr error,
-	pgErr *pgconn.PgError,
-	resource Resource,
-) error {
-	if pgErr == nil {
-		return ErrWithResource(ErrInternal(), resource).Wrap(origErr)
+func (m ErrorMapper) classifyPG(pgErr *pgconn.PgError) *errs.Error {
+	if pgerrcode.IsIntegrityConstraintViolation(pgErr.Code) {
+		if e := m.Constraints[pgErr.ConstraintName]; e != nil {
+			return e
+		}
 	}
-
-	var e *errs.Error
 
 	switch pgErr.Code {
-	case pgCodeUniqueViolation:
-		fieldName := resolveUniqueField(pgErr)
-		e = ErrAlreadyExists().
-			FieldViolation(
-				fieldName,
-				errDBAlreadyExists,
-				reasonDBAlreadyExists,
-			)
-
-	case pgCodeNotNullViolation:
-		e = ErrRequiredField().
-			FieldViolation(
-				pgErr.ColumnName,
-				errDBRequired,
-				reasonDBRequired,
-			)
-
-	case pgCodeForeignKeyViolation:
-		e = ErrForeignKey().
-			FieldViolation(
-				pgErr.ColumnName,
-				errDBForeignKeyNotFound,
-				reasonDBReferenceNotFound,
-			)
-
-	case pgCodeCheckViolation:
-		e = ErrConstraint()
-
-	case pgCodeStringDataTruncated:
-		e = ErrStringTooLong().
-			FieldViolation(
-				pgErr.ColumnName,
-				errDBStringTooLong,
-				reasonDBStringTooLong,
-			)
-
-	case pgCodeNumericOutOfRange:
-		e = ErrNumericOutOfRange().
-			FieldViolation(
-				pgErr.ColumnName,
-				errDBNumericOutOfRange,
-				reasonDBOutofRange,
-			)
-
-	case pgCodeInvalidTextRepr:
-		e = ErrInvalidData().
-			FieldViolation(
-				pgErr.ColumnName,
-				errDBInvalidData,
-				reasonDBInvalidFormat,
-			)
-
-	case pgCodeSerializationFail,
-		pgCodeDeadlockDetected:
-		e = ErrConcurrency()
-
-	case pgCodeQueryCanceled:
-		e = ErrTimeout()
-
-	default:
-		e = ErrInternal()
+	case pgerrcode.UniqueViolation:
+		return ErrAlreadyExists
+	case pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected:
+		return ErrConcurrency
+	case pgerrcode.QueryCanceled:
+		return ErrTimeout
+	case pgerrcode.TooManyConnections, pgerrcode.AdminShutdown,
+		pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow:
+		return ErrUnavailable
 	}
 
-	e = ErrWithResource(e, resource)
-
-	return e.Wrap(origErr)
-}
-
-// resolveUniqueField extracts the conflicting column name dynamically without hardcoded maps.
-func resolveUniqueField(pgErr *pgconn.PgError) string {
-	if pgErr.ColumnName != "" {
-		return pgErr.ColumnName
+	if pgerrcode.IsConnectionException(pgErr.Code) {
+		return ErrUnavailable
 	}
-
-	if matches := uniqueKeyRegex.FindStringSubmatch(pgErr.Detail); len(matches) > 1 {
-		return matches[1]
-	}
-
-	return pgErr.ConstraintName
+	return ErrInternal
 }
 
-func ErrWithResource(e *errs.Error, resource Resource) *errs.Error {
-	return e.Resource("db", resource.String(), "", "")
-}
-
-func isNetworkError(err error) bool {
+func isConnectionError(err error) bool {
+	var connErr *pgconn.ConnectError
 	var netErr net.Error
-	return errors.As(err, &netErr)
+	return errors.As(err, &connErr) ||
+		errors.As(err, &netErr) ||
+		errors.Is(err, io.ErrUnexpectedEOF)
 }

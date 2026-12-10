@@ -6,10 +6,61 @@ import (
 	"time"
 
 	"bonfire-api/internal/db"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/gateway"
 
 	"github.com/google/uuid"
 )
+
+var (
+	ErrNotFound    = errs.NotFound("USER_NOT_FOUND", "User not found.")
+	ErrAccountGone = errs.Unauthenticated("ACCOUNT_NOT_FOUND", "Please sign in again.")
+
+	ErrEmailTaken = errs.AlreadyExists(
+		"USER_EMAIL_TAKEN",
+		"This email is already taken.",
+		errs.Config{
+			Details: []errs.Detail{
+				errs.NewBadRequest(
+					errs.NewFieldViolation("email", "This email is already taken.", "ALREADY_EXISTS"),
+				),
+			},
+		},
+	)
+
+	ErrUsernameTaken = errs.AlreadyExists(
+		"USER_USERNAME_TAKEN",
+		"This username is already taken.",
+		errs.Config{
+			Details: []errs.Detail{
+				errs.NewBadRequest(
+					errs.NewFieldViolation("username", "This username is already taken.", "ALREADY_EXISTS"),
+				),
+			},
+		},
+	)
+
+	ErrUsernameReserved = errs.InvalidArgument(
+		"USER_USERNAME_RESERVED",
+		"This username is reserved.",
+		errs.Config{
+			Details: []errs.Detail{
+				errs.NewBadRequest(
+					errs.NewFieldViolation("username", "This username is reserved.", "RESERVED"),
+				),
+			},
+		},
+	)
+)
+
+var dbErrors = db.ErrorMapper{
+	NotFound: ErrNotFound,
+	Constraints: map[string]*errs.Error{
+		"users_email_key":               ErrEmailTaken,
+		"users_username_key":            ErrUsernameTaken,
+		"users_username_reserved_check": ErrUsernameReserved,
+	},
+}
 
 type Repository struct {
 	store *db.Store
@@ -55,9 +106,8 @@ func (r *Repository) GetAuthByEmail(ctx context.Context, email string) (*User, e
 func (r *Repository) GetMe(ctx context.Context, id uuid.UUID) (*Me, error) {
 	row, err := r.store.UserGetMe(ctx, db.ToUUID(id))
 	if err != nil {
-		return nil, db.NewError(err, db.ResourceUser)
+		return nil, dbErrors.Map(err)
 	}
-
 	return meFromRow(row), nil
 }
 

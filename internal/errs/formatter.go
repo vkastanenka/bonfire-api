@@ -1,7 +1,9 @@
 package errs
 
+import "errors"
+
 // ErrEmptyDomain is returned by NewFormatter for an empty domain.
-var ErrEmptyDomain = Internal("ERRS_FORMATTER_DOMAIN_EMPTY", "Formatter domain must not be empty.")
+var ErrEmptyDomain = errors.New("errs: domain is empty")
 
 // unsetDomain is used when a zero-value Formatter is used.
 const unsetDomain = "unconfigured.invalid"

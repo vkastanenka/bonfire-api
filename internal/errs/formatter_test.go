@@ -53,13 +53,6 @@ func TestNewFormatter(t *testing.T) {
 			t.Error("expected zero Formatter on error")
 		}
 	})
-
-	t.Run("ErrEmptyDomain identity", func(t *testing.T) {
-		// Ensure ErrEmptyDomain uses CodeInternal and expected reason.
-		if ErrEmptyDomain.Code() != CodeInternal || ErrEmptyDomain.Reason() != "ERRS_FORMATTER_DOMAIN_EMPTY" {
-			t.Errorf("got %v / %q", ErrEmptyDomain.Code(), ErrEmptyDomain.Reason())
-		}
-	})
 }
 
 func TestFormatterDomain(t *testing.T) {

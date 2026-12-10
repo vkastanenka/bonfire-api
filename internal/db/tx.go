@@ -28,7 +28,7 @@ type ctxDB struct {
 var _ DBTX = ctxDB{}
 
 // conn returns the active pgx.Tx from ctx if one exists, falling back to the
-// underlying pool for non-transactional queries.
+// underlying pool for non transactional queries.
 func (c ctxDB) conn(ctx context.Context) DBTX {
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
 		return tx

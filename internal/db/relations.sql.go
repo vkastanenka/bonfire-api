@@ -7,8 +7,9 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const relationAccept = `-- name: RelationAccept :one
@@ -27,10 +28,10 @@ RETURNING
 `
 
 type RelationAcceptParams struct {
-	Since      pgtype.Timestamptz `json:"since"`
-	User1ID    pgtype.UUID        `json:"user1_id"`
-	User2ID    pgtype.UUID        `json:"user2_id"`
-	AcceptorID pgtype.UUID        `json:"acceptor_id"`
+	Since      time.Time `json:"since"`
+	User1ID    uuid.UUID `json:"user1_id"`
+	User2ID    uuid.UUID `json:"user2_id"`
+	AcceptorID uuid.UUID `json:"acceptor_id"`
 }
 
 func (q *Queries) RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error) {
@@ -64,8 +65,8 @@ AND type = $2::smallint
 `
 
 type RelationCountsByUserIDParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Type   int16       `json:"type"`
+	UserID uuid.UUID `json:"user_id"`
+	Type   int16     `json:"type"`
 }
 
 type RelationCountsByUserIDRow struct {
@@ -91,10 +92,10 @@ RETURNING
 `
 
 type RelationCreatePendingParams struct {
-	User1ID pgtype.UUID        `json:"user1_id"`
-	User2ID pgtype.UUID        `json:"user2_id"`
-	ActorID pgtype.UUID        `json:"actor_id"`
-	Since   pgtype.Timestamptz `json:"since"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
+	ActorID uuid.UUID `json:"actor_id"`
+	Since   time.Time `json:"since"`
 }
 
 func (q *Queries) RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error) {
@@ -122,8 +123,8 @@ WHERE user1_id = LEAST($1::uuid, $2::uuid)
 `
 
 type RelationDeleteParams struct {
-	User1ID pgtype.UUID `json:"user1_id"`
-	User2ID pgtype.UUID `json:"user2_id"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
 }
 
 func (q *Queries) RelationDelete(ctx context.Context, arg RelationDeleteParams) (int64, error) {
@@ -140,7 +141,7 @@ WHERE user1_id = $1::uuid
     OR user2_id = $1::uuid
 `
 
-func (q *Queries) RelationDeleteAllByUserID(ctx context.Context, userID pgtype.UUID) (int64, error) {
+func (q *Queries) RelationDeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, relationDeleteAllByUserID, userID)
 	if err != nil {
 		return 0, err
@@ -159,8 +160,8 @@ WHERE
 `
 
 type RelationGetParams struct {
-	User1ID pgtype.UUID `json:"user1_id"`
-	User2ID pgtype.UUID `json:"user2_id"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
 }
 
 func (q *Queries) RelationGet(ctx context.Context, arg RelationGetParams) (Relation, error) {
@@ -188,8 +189,8 @@ FOR UPDATE
 `
 
 type RelationGetForUpdateParams struct {
-	User1ID pgtype.UUID `json:"user1_id"`
-	User2ID pgtype.UUID `json:"user2_id"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
 }
 
 func (q *Queries) RelationGetForUpdate(ctx context.Context, arg RelationGetForUpdateParams) (Relation, error) {
@@ -221,8 +222,8 @@ LIMIT $2::int
 `
 
 type RelationListByUserIDParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	LimitVal int32       `json:"limit_val"`
+	UserID   uuid.UUID `json:"user_id"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 func (q *Queries) RelationListByUserID(ctx context.Context, arg RelationListByUserIDParams) ([]Relation, error) {
@@ -272,18 +273,18 @@ LIMIT $3::int
 `
 
 type RelationListTypeByUserIDParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	Type     int16       `json:"type"`
-	LimitVal int32       `json:"limit_val"`
+	UserID   uuid.UUID `json:"user_id"`
+	Type     int16     `json:"type"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 type RelationListTypeByUserIDRow struct {
-	User1ID     pgtype.UUID        `json:"user1_id"`
-	User2ID     pgtype.UUID        `json:"user2_id"`
-	ActorID     pgtype.UUID        `json:"actor_id"`
-	Since       pgtype.Timestamptz `json:"since"`
-	Type        int16              `json:"type"`
-	OtherUserID interface{}        `json:"other_user_id"`
+	User1ID     uuid.UUID   `json:"user1_id"`
+	User2ID     uuid.UUID   `json:"user2_id"`
+	ActorID     uuid.UUID   `json:"actor_id"`
+	Since       time.Time   `json:"since"`
+	Type        int16       `json:"type"`
+	OtherUserID interface{} `json:"other_user_id"`
 }
 
 func (q *Queries) RelationListTypeByUserID(ctx context.Context, arg RelationListTypeByUserIDParams) ([]RelationListTypeByUserIDRow, error) {

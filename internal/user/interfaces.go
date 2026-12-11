@@ -36,7 +36,7 @@ type SessionRepository interface {
 	RevokeAllExcept(ctx context.Context, userID uuid.UUID, exceptID uuid.UUID, now time.Time) ([]uuid.UUID, error)
 }
 
-type TX interface {
+type Tx interface {
 	ExecTx(ctx context.Context, fn func(txCtx context.Context) error) error
 }
 

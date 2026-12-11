@@ -8,7 +8,7 @@ package db
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const directChannelCreate = `-- name: DirectChannelCreate :one
@@ -19,9 +19,9 @@ RETURNING
 `
 
 type DirectChannelCreateParams struct {
-	User1ID   pgtype.UUID `json:"user1_id"`
-	User2ID   pgtype.UUID `json:"user2_id"`
-	ChannelID pgtype.UUID `json:"channel_id"`
+	User1ID   uuid.UUID `json:"user1_id"`
+	User2ID   uuid.UUID `json:"user2_id"`
+	ChannelID uuid.UUID `json:"channel_id"`
 }
 
 func (q *Queries) DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error) {
@@ -42,8 +42,8 @@ WHERE
 `
 
 type DirectChannelGetByUserIDsParams struct {
-	User1ID pgtype.UUID `json:"user1_id"`
-	User2ID pgtype.UUID `json:"user2_id"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
 }
 
 func (q *Queries) DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error) {

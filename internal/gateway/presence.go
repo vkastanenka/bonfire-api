@@ -7,13 +7,12 @@ import (
 type Presence int
 
 const (
-	PresenceUnknown Presence = iota
-	PresenceOnline
-	PresenceOffline
-	PresenceIdle
-	PresenceDND
-	PresenceInvisible
-	presenceMax
+	PresenceUnknown   Presence = 0
+	PresenceOnline    Presence = 1
+	PresenceOffline   Presence = 2
+	PresenceIdle      Presence = 3
+	PresenceDND       Presence = 4
+	PresenceInvisible Presence = 5
 )
 
 var presenceNames = [...]string{

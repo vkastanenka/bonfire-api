@@ -7,8 +7,9 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const userBlockCountIncoming = `-- name: UserBlockCountIncoming :one
@@ -20,7 +21,7 @@ WHERE
     blocked_id = $1::uuid
 `
 
-func (q *Queries) UserBlockCountIncoming(ctx context.Context, userID pgtype.UUID) (int64, error) {
+func (q *Queries) UserBlockCountIncoming(ctx context.Context, userID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, userBlockCountIncoming, userID)
 	var count int64
 	err := row.Scan(&count)
@@ -36,7 +37,7 @@ WHERE
     blocker_id = $1::uuid
 `
 
-func (q *Queries) UserBlockCountOutgoing(ctx context.Context, userID pgtype.UUID) (int64, error) {
+func (q *Queries) UserBlockCountOutgoing(ctx context.Context, userID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, userBlockCountOutgoing, userID)
 	var count int64
 	err := row.Scan(&count)
@@ -53,9 +54,9 @@ RETURNING
 `
 
 type UserBlockCreateParams struct {
-	BlockerID pgtype.UUID        `json:"blocker_id"`
-	BlockedID pgtype.UUID        `json:"blocked_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	BlockerID uuid.UUID `json:"blocker_id"`
+	BlockedID uuid.UUID `json:"blocked_id"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func (q *Queries) UserBlockCreate(ctx context.Context, arg UserBlockCreateParams) (UserBlock, error) {
@@ -72,8 +73,8 @@ WHERE blocker_id = $1::uuid
 `
 
 type UserBlockDeleteParams struct {
-	BlockerID pgtype.UUID `json:"blocker_id"`
-	BlockedID pgtype.UUID `json:"blocked_id"`
+	BlockerID uuid.UUID `json:"blocker_id"`
+	BlockedID uuid.UUID `json:"blocked_id"`
 }
 
 func (q *Queries) UserBlockDelete(ctx context.Context, arg UserBlockDeleteParams) (int64, error) {
@@ -90,7 +91,7 @@ WHERE blocker_id = $1::uuid
     OR blocked_id = $1::uuid
 `
 
-func (q *Queries) UserBlockDeleteAllByUserID(ctx context.Context, userID pgtype.UUID) (int64, error) {
+func (q *Queries) UserBlockDeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, userBlockDeleteAllByUserID, userID)
 	if err != nil {
 		return 0, err
@@ -112,8 +113,8 @@ SELECT
 `
 
 type UserBlockExistsEitherDirectionParams struct {
-	User1ID pgtype.UUID `json:"user1_id"`
-	User2ID pgtype.UUID `json:"user2_id"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
 }
 
 func (q *Queries) UserBlockExistsEitherDirection(ctx context.Context, arg UserBlockExistsEitherDirectionParams) (bool, error) {
@@ -134,8 +135,8 @@ WHERE
 `
 
 type UserBlockGetParams struct {
-	BlockerID pgtype.UUID `json:"blocker_id"`
-	BlockedID pgtype.UUID `json:"blocked_id"`
+	BlockerID uuid.UUID `json:"blocker_id"`
+	BlockedID uuid.UUID `json:"blocked_id"`
 }
 
 func (q *Queries) UserBlockGet(ctx context.Context, arg UserBlockGetParams) (UserBlock, error) {
@@ -156,19 +157,19 @@ LIMIT $2::int
 `
 
 type UserBlockListIncomingIDsParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	LimitVal int32       `json:"limit_val"`
+	UserID   uuid.UUID `json:"user_id"`
+	LimitVal int32     `json:"limit_val"`
 }
 
-func (q *Queries) UserBlockListIncomingIDs(ctx context.Context, arg UserBlockListIncomingIDsParams) ([]pgtype.UUID, error) {
+func (q *Queries) UserBlockListIncomingIDs(ctx context.Context, arg UserBlockListIncomingIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, userBlockListIncomingIDs, arg.UserID, arg.LimitVal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []uuid.UUID
 	for rows.Next() {
-		var blocker_id pgtype.UUID
+		var blocker_id uuid.UUID
 		if err := rows.Scan(&blocker_id); err != nil {
 			return nil, err
 		}
@@ -191,19 +192,19 @@ LIMIT $2::int
 `
 
 type UserBlockListOutgoingIDsParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	LimitVal int32       `json:"limit_val"`
+	UserID   uuid.UUID `json:"user_id"`
+	LimitVal int32     `json:"limit_val"`
 }
 
-func (q *Queries) UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]pgtype.UUID, error) {
+func (q *Queries) UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, userBlockListOutgoingIDs, arg.UserID, arg.LimitVal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []uuid.UUID
 	for rows.Next() {
-		var blocked_id pgtype.UUID
+		var blocked_id uuid.UUID
 		if err := rows.Scan(&blocked_id); err != nil {
 			return nil, err
 		}
@@ -226,19 +227,19 @@ WHERE
 `
 
 type UserBlockListOutgoingIDsAmongParams struct {
-	UserID  pgtype.UUID   `json:"user_id"`
-	PeerIds []pgtype.UUID `json:"peer_ids"`
+	UserID  uuid.UUID   `json:"user_id"`
+	PeerIds []uuid.UUID `json:"peer_ids"`
 }
 
-func (q *Queries) UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]pgtype.UUID, error) {
+func (q *Queries) UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, userBlockListOutgoingIDsAmong, arg.UserID, arg.PeerIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []uuid.UUID
 	for rows.Next() {
-		var blocked_id pgtype.UUID
+		var blocked_id uuid.UUID
 		if err := rows.Scan(&blocked_id); err != nil {
 			return nil, err
 		}

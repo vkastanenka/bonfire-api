@@ -7,8 +7,9 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const outboxEventClaimPending = `-- name: OutboxEventClaimPending :many
@@ -47,10 +48,10 @@ RETURNING
 `
 
 type OutboxEventClaimPendingParams struct {
-	WorkerID       pgtype.UUID        `json:"worker_id"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	Now            pgtype.Timestamptz `json:"now"`
-	LimitVal       int32              `json:"limit_val"`
+	WorkerID       uuid.UUID `json:"worker_id"`
+	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	Now            time.Time `json:"now"`
+	LimitVal       int32     `json:"limit_val"`
 }
 
 func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error) {
@@ -97,13 +98,13 @@ INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, attemp
 `
 
 type OutboxEventCreateParams struct {
-	ID            pgtype.UUID        `json:"id"`
-	Type          string             `json:"type"`
-	Payload       []byte             `json:"payload"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	Attempts      int32              `json:"attempts"`
-	MaxAttempts   int32              `json:"max_attempts"`
+	ID            uuid.UUID `json:"id"`
+	Type          string    `json:"type"`
+	Payload       []byte    `json:"payload"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	Attempts      int32     `json:"attempts"`
+	MaxAttempts   int32     `json:"max_attempts"`
 }
 
 func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error {
@@ -120,13 +121,13 @@ func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreatePa
 }
 
 type OutboxEventCreateBatchParams struct {
-	ID            pgtype.UUID        `json:"id"`
-	Type          string             `json:"type"`
-	Payload       []byte             `json:"payload"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	Attempts      int32              `json:"attempts"`
-	MaxAttempts   int32              `json:"max_attempts"`
+	ID            uuid.UUID `json:"id"`
+	Type          string    `json:"type"`
+	Payload       []byte    `json:"payload"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	Attempts      int32     `json:"attempts"`
+	MaxAttempts   int32     `json:"max_attempts"`
 }
 
 const outboxEventDeleteProcessedBatch = `-- name: OutboxEventDeleteProcessedBatch :execrows
@@ -147,8 +148,8 @@ WHERE o.id = t.id
 `
 
 type OutboxEventDeleteProcessedBatchParams struct {
-	Before   pgtype.Timestamptz `json:"before"`
-	LimitVal int32              `json:"limit_val"`
+	Before   time.Time `json:"before"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 func (q *Queries) OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error) {
@@ -176,11 +177,11 @@ WHERE
 `
 
 type OutboxEventMarkDeadLetterParams struct {
-	DeadLetteredAt pgtype.Timestamptz `json:"dead_lettered_at"`
-	LastError      pgtype.Text        `json:"last_error"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	ID             pgtype.UUID        `json:"id"`
-	WorkerID       pgtype.UUID        `json:"worker_id"`
+	DeadLetteredAt time.Time `json:"dead_lettered_at"`
+	LastError      *string   `json:"last_error"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	ID             uuid.UUID `json:"id"`
+	WorkerID       uuid.UUID `json:"worker_id"`
 }
 
 func (q *Queries) OutboxEventMarkDeadLetter(ctx context.Context, arg OutboxEventMarkDeadLetterParams) (int64, error) {
@@ -214,12 +215,12 @@ WHERE
 `
 
 type OutboxEventMarkFailureParams struct {
-	Attempts      int32              `json:"attempts"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	LastError     pgtype.Text        `json:"last_error"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	ID            pgtype.UUID        `json:"id"`
-	WorkerID      pgtype.UUID        `json:"worker_id"`
+	Attempts      int32     `json:"attempts"`
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	LastError     *string   `json:"last_error"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ID            uuid.UUID `json:"id"`
+	WorkerID      uuid.UUID `json:"worker_id"`
 }
 
 func (q *Queries) OutboxEventMarkFailure(ctx context.Context, arg OutboxEventMarkFailureParams) (int64, error) {
@@ -252,10 +253,10 @@ WHERE
 `
 
 type OutboxEventMarkProcessedParams struct {
-	ProcessedAt pgtype.Timestamptz `json:"processed_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	ID          pgtype.UUID        `json:"id"`
-	WorkerID    pgtype.UUID        `json:"worker_id"`
+	ProcessedAt time.Time `json:"processed_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	ID          uuid.UUID `json:"id"`
+	WorkerID    uuid.UUID `json:"worker_id"`
 }
 
 func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error) {
@@ -285,9 +286,9 @@ WHERE
 `
 
 type OutboxEventReleaseLeaseParams struct {
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
-	WorkerID  pgtype.UUID        `json:"worker_id"`
+	UpdatedAt time.Time `json:"updated_at"`
+	ID        uuid.UUID `json:"id"`
+	WorkerID  uuid.UUID `json:"worker_id"`
 }
 
 func (q *Queries) OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error) {
@@ -311,10 +312,10 @@ WHERE
 `
 
 type OutboxEventRenewLeaseParams struct {
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	Now            pgtype.Timestamptz `json:"now"`
-	ID             pgtype.UUID        `json:"id"`
-	WorkerID       pgtype.UUID        `json:"worker_id"`
+	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	Now            time.Time `json:"now"`
+	ID             uuid.UUID `json:"id"`
+	WorkerID       uuid.UUID `json:"worker_id"`
 }
 
 func (q *Queries) OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error) {

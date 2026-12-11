@@ -7,20 +7,21 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 type ChannelMemberCreateBatchParams struct {
-	ChannelID         pgtype.UUID        `json:"channel_id"`
-	UserID            pgtype.UUID        `json:"user_id"`
-	LastReadMessageID pgtype.UUID        `json:"last_read_message_id"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
-	MutedUntil        pgtype.Timestamptz `json:"muted_until"`
-	PinnedAt          pgtype.Timestamptz `json:"pinned_at"`
-	UnreadCount       int32              `json:"unread_count"`
-	IsVisible         bool               `json:"is_visible"`
+	ChannelID         uuid.UUID  `json:"channel_id"`
+	UserID            uuid.UUID  `json:"user_id"`
+	LastReadMessageID *uuid.UUID `json:"last_read_message_id"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	MutedUntil        *time.Time `json:"muted_until"`
+	PinnedAt          *time.Time `json:"pinned_at"`
+	UnreadCount       int32      `json:"unread_count"`
+	IsVisible         bool       `json:"is_visible"`
 }
 
 const channelMemberGet = `-- name: ChannelMemberGet :one
@@ -34,8 +35,8 @@ WHERE
 `
 
 type ChannelMemberGetParams struct {
-	ChannelID pgtype.UUID `json:"channel_id"`
-	UserID    pgtype.UUID `json:"user_id"`
+	ChannelID uuid.UUID `json:"channel_id"`
+	UserID    uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) ChannelMemberGet(ctx context.Context, arg ChannelMemberGetParams) (ChannelMember, error) {
@@ -72,10 +73,10 @@ RETURNING
 `
 
 type ChannelMemberIncrementPeersUnreadCountParams struct {
-	IncrementAmount int32              `json:"increment_amount"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	ChannelID       pgtype.UUID        `json:"channel_id"`
-	UserID          pgtype.UUID        `json:"user_id"`
+	IncrementAmount int32     `json:"increment_amount"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	ChannelID       uuid.UUID `json:"channel_id"`
+	UserID          uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) ChannelMemberIncrementPeersUnreadCount(ctx context.Context, arg ChannelMemberIncrementPeersUnreadCountParams) ([]ChannelMember, error) {
@@ -138,14 +139,14 @@ LIMIT $2::int
 `
 
 type ChannelMemberListVisibleByUserIDParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	LimitVal int32       `json:"limit_val"`
+	UserID   uuid.UUID `json:"user_id"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 type ChannelMemberListVisibleByUserIDRow struct {
 	ChannelMember ChannelMember `json:"channel_member"`
 	Channel       Channel       `json:"channel"`
-	PeerIds       []pgtype.UUID `json:"peer_ids"`
+	PeerIds       []uuid.UUID   `json:"peer_ids"`
 }
 
 func (q *Queries) ChannelMemberListVisibleByUserID(ctx context.Context, arg ChannelMemberListVisibleByUserIDParams) ([]ChannelMemberListVisibleByUserIDRow, error) {
@@ -200,10 +201,10 @@ RETURNING
 `
 
 type ChannelMemberUpdateIsVisibleParams struct {
-	IsVisible bool               `json:"is_visible"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ChannelID pgtype.UUID        `json:"channel_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
+	IsVisible bool      `json:"is_visible"`
+	UpdatedAt time.Time `json:"updated_at"`
+	ChannelID uuid.UUID `json:"channel_id"`
+	UserID    uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) ChannelMemberUpdateIsVisible(ctx context.Context, arg ChannelMemberUpdateIsVisibleParams) (ChannelMember, error) {
@@ -265,10 +266,10 @@ RETURNING
 `
 
 type ChannelMemberUpdateLastReadMessageParams struct {
-	MessageID pgtype.UUID        `json:"message_id"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ChannelID pgtype.UUID        `json:"channel_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
+	MessageID uuid.UUID `json:"message_id"`
+	UpdatedAt time.Time `json:"updated_at"`
+	ChannelID uuid.UUID `json:"channel_id"`
+	UserID    uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) ChannelMemberUpdateLastReadMessage(ctx context.Context, arg ChannelMemberUpdateLastReadMessageParams) (ChannelMember, error) {
@@ -311,10 +312,10 @@ RETURNING
 `
 
 type ChannelMemberUpdateMutedUntilParams struct {
-	MutedUntil pgtype.Timestamptz `json:"muted_until"`
-	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
-	ChannelID  pgtype.UUID        `json:"channel_id"`
-	UserID     pgtype.UUID        `json:"user_id"`
+	MutedUntil *time.Time `json:"muted_until"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	ChannelID  uuid.UUID  `json:"channel_id"`
+	UserID     uuid.UUID  `json:"user_id"`
 }
 
 func (q *Queries) ChannelMemberUpdateMutedUntil(ctx context.Context, arg ChannelMemberUpdateMutedUntilParams) (ChannelMember, error) {
@@ -361,10 +362,10 @@ RETURNING
 `
 
 type ChannelMemberUpdatePinnedAtParams struct {
-	PinnedAt  pgtype.Timestamptz `json:"pinned_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ChannelID pgtype.UUID        `json:"channel_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
+	PinnedAt  *time.Time `json:"pinned_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	ChannelID uuid.UUID  `json:"channel_id"`
+	UserID    uuid.UUID  `json:"user_id"`
 }
 
 func (q *Queries) ChannelMemberUpdatePinnedAt(ctx context.Context, arg ChannelMemberUpdatePinnedAtParams) (ChannelMember, error) {

@@ -7,8 +7,9 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const channelCreate = `-- name: ChannelCreate :one
@@ -19,9 +20,9 @@ RETURNING
 `
 
 type ChannelCreateParams struct {
-	ID            pgtype.UUID        `json:"id"`
-	LastMessageID pgtype.UUID        `json:"last_message_id"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	ID            uuid.UUID  `json:"id"`
+	LastMessageID *uuid.UUID `json:"last_message_id"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 func (q *Queries) ChannelCreate(ctx context.Context, arg ChannelCreateParams) (Channel, error) {
@@ -40,7 +41,7 @@ WHERE
     id = $1::uuid
 `
 
-func (q *Queries) ChannelGet(ctx context.Context, id pgtype.UUID) (Channel, error) {
+func (q *Queries) ChannelGet(ctx context.Context, id uuid.UUID) (Channel, error) {
 	row := q.db.QueryRow(ctx, channelGet, id)
 	var i Channel
 	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
@@ -57,7 +58,7 @@ WHERE
 FOR NO KEY UPDATE
 `
 
-func (q *Queries) ChannelGetForNoKeyUpdate(ctx context.Context, id pgtype.UUID) (Channel, error) {
+func (q *Queries) ChannelGetForNoKeyUpdate(ctx context.Context, id uuid.UUID) (Channel, error) {
 	row := q.db.QueryRow(ctx, channelGetForNoKeyUpdate, id)
 	var i Channel
 	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
@@ -73,7 +74,7 @@ WHERE
     id = $1::uuid FOR SHARE
 `
 
-func (q *Queries) ChannelGetForShare(ctx context.Context, id pgtype.UUID) (Channel, error) {
+func (q *Queries) ChannelGetForShare(ctx context.Context, id uuid.UUID) (Channel, error) {
 	row := q.db.QueryRow(ctx, channelGetForShare, id)
 	var i Channel
 	err := row.Scan(&i.ID, &i.LastMessageID, &i.UpdatedAt)
@@ -89,7 +90,7 @@ WHERE
     id = ANY ($1::uuid[])
 `
 
-func (q *Queries) ChannelListByIDs(ctx context.Context, ids []pgtype.UUID) ([]Channel, error) {
+func (q *Queries) ChannelListByIDs(ctx context.Context, ids []uuid.UUID) ([]Channel, error) {
 	rows, err := q.db.Query(ctx, channelListByIDs, ids)
 	if err != nil {
 		return nil, err
@@ -133,9 +134,9 @@ RETURNING
 `
 
 type ChannelRewindLastMessageParams struct {
-	DeletedMessageID pgtype.UUID        `json:"deleted_message_id"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	ID               pgtype.UUID        `json:"id"`
+	DeletedMessageID uuid.UUID `json:"deleted_message_id"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	ID               uuid.UUID `json:"id"`
 }
 
 func (q *Queries) ChannelRewindLastMessage(ctx context.Context, arg ChannelRewindLastMessageParams) (Channel, error) {
@@ -163,9 +164,9 @@ RETURNING
 `
 
 type ChannelUpdateLastMessageParams struct {
-	LastMessageID pgtype.UUID        `json:"last_message_id"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	ID            pgtype.UUID        `json:"id"`
+	LastMessageID uuid.UUID `json:"last_message_id"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ID            uuid.UUID `json:"id"`
 }
 
 func (q *Queries) ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error) {

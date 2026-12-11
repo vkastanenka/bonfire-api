@@ -2,7 +2,6 @@ package user
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"bonfire-api/internal/gateway"
@@ -11,55 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
-const anonymizeBatchLimit = 100
-const scheduleDeleteGracePeriod = 30 * 24 * time.Hour
-
 type Service struct {
-	cache              *Cache
-	repo               *Repository
-	cachedRepo         *CachedRepository
-	cachedRelationRepo CachedRelationRepository
-	authCache          AuthCache
-	broadcaster        Broadcaster
-	outboxRepo         OutboxRepository
-	sessionCache       SessionCache
-	sessionRepo        SessionRepository
-	tx                 TX
+	repo *Repository
 }
 
 func NewService(
-	cache *Cache,
 	repo *Repository,
-	cachedRepo *CachedRepository,
-	cachedRelationRepo CachedRelationRepository,
-	authCache AuthCache,
-	broadcaster Broadcaster,
-	outboxRepo OutboxRepository,
-	sessionCache SessionCache,
-	sessionRepo SessionRepository,
-	tx TX,
+
 ) *Service {
 	return &Service{
-		cache:              cache,
-		repo:               repo,
-		cachedRepo:         cachedRepo,
-		cachedRelationRepo: cachedRelationRepo,
-		authCache:          authCache,
-		broadcaster:        broadcaster,
-		outboxRepo:         outboxRepo,
-		sessionCache:       sessionCache,
-		sessionRepo:        sessionRepo,
-		tx:                 tx,
+		repo: repo,
 	}
-}
-
-func (s *Service) Get(ctx context.Context, userID uuid.UUID) (*Me, error) {
-	u, err := s.repo.GetMe(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	return u, nil
 }
 
 type UpdateEmailParams struct {
@@ -78,23 +39,10 @@ func (s *Service) UpdateEmail(ctx context.Context, p UpdateEmailParams) (*User, 
 		return u, nil
 	}
 
-	now := time.Now()
-
-	u, err = s.repo.UpdateEmail(ctx, p.UserID, p.NewEmail, now)
+	u, err = s.repo.UpdateEmail(ctx, p.UserID, p.NewEmail, time.Now())
 	if err != nil {
 		return nil, err
 	}
-
-	s.cacheDelete(ctx, u.ID, "email update")
-
-	s.broadcastToUsers(
-		ctx,
-		u.ID,
-		[]uuid.UUID{u.ID},
-		MessageEmailUpdated,
-		newEmailUpdatedPayload(u.ID, u.Email, u.UpdatedAt),
-		"failed to broadcast email updated",
-	)
 
 	return u, nil
 }
@@ -122,17 +70,6 @@ func (s *Service) UpdateUsername(ctx context.Context, p UpdateUsernameParams) (*
 	if err != nil {
 		return nil, err
 	}
-
-	s.cacheDelete(ctx, u.ID, "username update")
-
-	s.broadcastToUsers(
-		ctx,
-		u.ID,
-		s.getBroadcastTargetIDs(ctx, p.UserID),
-		MessageUsernameUpdated,
-		newUsernameUpdatedPayload(u.ID, u.Username, u.UpdatedAt),
-		"failed to broadcast username updated",
-	)
 
 	return u, nil
 }
@@ -436,217 +373,21 @@ func (s *Service) AnonymizeBatch(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) fetchAndAuthenticate(ctx context.Context, actorID uuid.UUID, password string) (*User, error) {
-	u, err := s.fetchValid(ctx, actorID)
+func (s *Service) fetchAndAuthenticate(ctx context.Context, userID uuid.UUID, password string) (*User, error) {
+	c, err := s.repo.GetWithPasswordHash(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := crypto.CompareHashAndPassword(u.PasswordHash, password); err != nil {
+	if err := c.User.EnsureActive(); err != nil {
 		return nil, err
 	}
 
-	return u, nil
-}
-
-func (s *Service) fetchValid(ctx context.Context, actorID uuid.UUID) (*User, error) {
-	u, err := s.repo.Get(ctx, actorID)
-	if err != nil {
+	if err := crypto.CompareHashAndPassword(c.PasswordHash, password); err != nil {
 		return nil, err
 	}
 
-	if err := u.EnsureActive(); err != nil {
-		return nil, err
-	}
-
-	return u, nil
-}
-
-func (s *Service) getBroadcastTargetIDs(ctx context.Context, actorID uuid.UUID) []uuid.UUID {
-	friendIDs, _, err := s.cachedRelationRepo.GetFriendChannels(ctx, actorID)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to fetch friend IDs for event broadcast, falling back to actor only",
-			slog.String("user_id", actorID.String()),
-			slog.Any("error", err),
-		)
-		friendIDs = nil
-	}
-
-	targetIDs := make([]uuid.UUID, 0, len(friendIDs)+1)
-	targetIDs = append(targetIDs, actorID)
-	targetIDs = append(targetIDs, friendIDs...)
-
-	return targetIDs
-}
-
-func (s *Service) cacheDelete(ctx context.Context, userID uuid.UUID, action string) {
-	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.cache.Delete(cacheCtx, userID); err != nil {
-		slog.WarnContext(cacheCtx, "failed to invalidate user cache after "+action,
-			slog.String("user_id", userID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) cacheDeleteBatch(ctx context.Context, userIDs []uuid.UUID, action string) {
-	if len(userIDs) == 0 {
-		return
-	}
-
-	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.cache.DeleteBatch(cacheCtx, userIDs); err != nil {
-		slog.WarnContext(cacheCtx, "failed to invalidate user batch cache after "+action,
-			slog.Int("user_count", len(userIDs)),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) cacheDeleteAndRevokeSessions(ctx context.Context, userID uuid.UUID, sessionIDs []uuid.UUID, action string) {
-	count := len(sessionIDs)
-	if count == 0 {
-		return
-	}
-
-	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.authCache.DeleteUserAndRevokeSessions(cacheCtx, userID, sessionIDs); err != nil {
-		slog.WarnContext(cacheCtx, "failed to invalidate user and session cache after "+action,
-			slog.String("user_id", userID.String()),
-			slog.Int("revoked_session_count", count),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastEmailUpdated(ctx context.Context, p MessageEmailUpdatedPayload) {
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUser(bCtx, p.UserID, MessageEmailUpdated, p); err != nil {
-		slog.WarnContext(bCtx, "failed to broadcast email updated",
-			slog.String("user_id", p.UserID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastUsernameUpdated(ctx context.Context, recipientIDs []uuid.UUID, p MessageUsernameUpdatedPayload) {
-	if len(recipientIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUsers(bCtx, recipientIDs, MessageUsernameUpdated, p); err != nil {
-		slog.WarnContext(bCtx, "failed to broadcast username updated",
-			slog.String("user_id", p.UserID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastPasswordUpdated(ctx context.Context, uid uuid.UUID, revokedSessionIDs []uuid.UUID) {
-	if len(revokedSessionIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUserSessions(bCtx, uid, revokedSessionIDs, MessagePasswordUpdated, nil); err != nil {
-		slog.WarnContext(bCtx, "failed to broadcast password updated",
-			slog.String("user_id", uid.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastPreferredPresenceUpdated(ctx context.Context, recipientIDs []uuid.UUID, p MessagePreferredPresenceUpdatedPayload) {
-	if len(recipientIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUsers(bCtx, recipientIDs, MessagePreferredPresenceUpdated, p); err != nil {
-		slog.WarnContext(bCtx, "failed to broadcast preferred presence updated",
-			slog.String("user_id", p.UserID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastProfileUpdated(ctx context.Context, recipientIDs []uuid.UUID, p MessageProfileUpdatedPayload) {
-	if len(recipientIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUsers(bCtx, recipientIDs, MessageProfileUpdated, p); err != nil {
-		slog.WarnContext(bCtx, "failed to broadcast profile updated",
-			slog.String("user_id", p.UserID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastDisabled(ctx context.Context, recipientIDs []uuid.UUID, p MessageDisabledPayload) {
-	if len(recipientIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUsers(bCtx, recipientIDs, MessageDisabled, p); err != nil {
-		slog.WarnContext(bCtx, "failed to broadcast disabled",
-			slog.String("user_id", p.UserID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastToUsers(ctx context.Context, userID uuid.UUID, recipientIDs []uuid.UUID, messageType string, payload any, logMsg string) {
-	if len(recipientIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUsers(bCtx, recipientIDs, messageType, payload); err != nil {
-		slog.WarnContext(bCtx, logMsg,
-			slog.String("user_id", userID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func (s *Service) broadcastToUserSessions(ctx context.Context, userID uuid.UUID, sessionIDs []uuid.UUID, messageType string, payload any, logMsg string) {
-	if len(sessionIDs) == 0 {
-		return
-	}
-
-	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-
-	if err := s.broadcaster.ToUserSessions(bCtx, userID, sessionIDs, messageType, payload); err != nil {
-		slog.WarnContext(bCtx, logMsg,
-			slog.String("user_id", userID.String()),
-			slog.Any("error", err),
-		)
-	}
+	return c.User, nil
 }
 
 func equalStringPtr(a, b *string) bool {

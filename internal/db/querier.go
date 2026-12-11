@@ -6,16 +6,17 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 type Querier interface {
 	ChannelCreate(ctx context.Context, arg ChannelCreateParams) (Channel, error)
-	ChannelGet(ctx context.Context, id pgtype.UUID) (Channel, error)
-	ChannelGetForNoKeyUpdate(ctx context.Context, id pgtype.UUID) (Channel, error)
-	ChannelGetForShare(ctx context.Context, id pgtype.UUID) (Channel, error)
-	ChannelListByIDs(ctx context.Context, ids []pgtype.UUID) ([]Channel, error)
+	ChannelGet(ctx context.Context, id uuid.UUID) (Channel, error)
+	ChannelGetForNoKeyUpdate(ctx context.Context, id uuid.UUID) (Channel, error)
+	ChannelGetForShare(ctx context.Context, id uuid.UUID) (Channel, error)
+	ChannelListByIDs(ctx context.Context, ids []uuid.UUID) ([]Channel, error)
 	ChannelMemberCreateBatch(ctx context.Context, arg []ChannelMemberCreateBatchParams) (int64, error)
 	ChannelMemberGet(ctx context.Context, arg ChannelMemberGetParams) (ChannelMember, error)
 	ChannelMemberIncrementPeersUnreadCount(ctx context.Context, arg ChannelMemberIncrementPeersUnreadCountParams) ([]ChannelMember, error)
@@ -41,7 +42,7 @@ type Querier interface {
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)
 	RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error)
 	RelationDelete(ctx context.Context, arg RelationDeleteParams) (int64, error)
-	RelationDeleteAllByUserID(ctx context.Context, userID pgtype.UUID) (int64, error)
+	RelationDeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
 	RelationGet(ctx context.Context, arg RelationGetParams) (Relation, error)
 	RelationGetForUpdate(ctx context.Context, arg RelationGetForUpdateParams) (Relation, error)
 	RelationListByUserID(ctx context.Context, arg RelationListByUserIDParams) ([]Relation, error)
@@ -49,39 +50,45 @@ type Querier interface {
 	SessionCreate(ctx context.Context, arg SessionCreateParams) (Session, error)
 	SessionDeleteBatchExpired(ctx context.Context, arg SessionDeleteBatchExpiredParams) error
 	SessionDeleteBatchRevoked(ctx context.Context, arg SessionDeleteBatchRevokedParams) error
-	SessionGet(ctx context.Context, id pgtype.UUID) (Session, error)
+	SessionGet(ctx context.Context, id uuid.UUID) (Session, error)
 	SessionListValidByUserID(ctx context.Context, arg SessionListValidByUserIDParams) ([]Session, error)
 	SessionRevoke(ctx context.Context, arg SessionRevokeParams) error
-	SessionRevokeAll(ctx context.Context, arg SessionRevokeAllParams) ([]pgtype.UUID, error)
-	SessionRevokeAllExcept(ctx context.Context, arg SessionRevokeAllExceptParams) ([]pgtype.UUID, error)
+	SessionRevokeAll(ctx context.Context, arg SessionRevokeAllParams) ([]uuid.UUID, error)
+	SessionRevokeAllExcept(ctx context.Context, arg SessionRevokeAllExceptParams) ([]uuid.UUID, error)
 	SessionRotateRefreshTokenHash(ctx context.Context, arg SessionRotateRefreshTokenHashParams) (Session, error)
-	UserBlockCountIncoming(ctx context.Context, userID pgtype.UUID) (int64, error)
-	UserBlockCountOutgoing(ctx context.Context, userID pgtype.UUID) (int64, error)
+	UserBlockCountIncoming(ctx context.Context, userID uuid.UUID) (int64, error)
+	UserBlockCountOutgoing(ctx context.Context, userID uuid.UUID) (int64, error)
 	UserBlockCreate(ctx context.Context, arg UserBlockCreateParams) (UserBlock, error)
 	UserBlockDelete(ctx context.Context, arg UserBlockDeleteParams) (int64, error)
-	UserBlockDeleteAllByUserID(ctx context.Context, userID pgtype.UUID) (int64, error)
+	UserBlockDeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
 	UserBlockExistsEitherDirection(ctx context.Context, arg UserBlockExistsEitherDirectionParams) (bool, error)
 	UserBlockGet(ctx context.Context, arg UserBlockGetParams) (UserBlock, error)
-	UserBlockListIncomingIDs(ctx context.Context, arg UserBlockListIncomingIDsParams) ([]pgtype.UUID, error)
-	UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]pgtype.UUID, error)
-	UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]pgtype.UUID, error)
+	UserBlockListIncomingIDs(ctx context.Context, arg UserBlockListIncomingIDsParams) ([]uuid.UUID, error)
+	UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]uuid.UUID, error)
+	UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]uuid.UUID, error)
 	UserCreate(ctx context.Context, arg UserCreateParams) (User, error)
-	UserGetAuthByEmail(ctx context.Context, email string) (User, error)
-	UserGetMe(ctx context.Context, id pgtype.UUID) (UserGetMeRow, error)
-	UserGetPublic(ctx context.Context, id pgtype.UUID) (UsersPublic, error)
-	UserGetPublicByUsername(ctx context.Context, username string) (UsersPublic, error)
+	UserEmailUpdateRequestConfirm(ctx context.Context, arg UserEmailUpdateRequestConfirmParams) (User, error)
+	UserEmailUpdateRequestDelete(ctx context.Context, userID uuid.UUID) error
+	UserEmailUpdateRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error)
+	UserEmailUpdateRequestUpsert(ctx context.Context, arg UserEmailUpdateRequestUpsertParams) error
+	UserGet(ctx context.Context, id uuid.UUID) (User, error)
+	UserGetPublic(ctx context.Context, id uuid.UUID) (UserPublic, error)
+	UserGetPublicByUsername(ctx context.Context, username string) (UserPublic, error)
+	UserGetWithPasswordHash(ctx context.Context, id uuid.UUID) (UserGetWithPasswordHashRow, error)
+	UserGetWithPasswordHashByEmail(ctx context.Context, email string) (UserGetWithPasswordHashByEmailRow, error)
 	UserListDeleteScheduled(ctx context.Context, arg UserListDeleteScheduledParams) ([]User, error)
-	UserListPublicByIDs(ctx context.Context, userIds []pgtype.UUID) ([]UsersPublic, error)
+	UserListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]UserPublic, error)
+	UserPasswordCreate(ctx context.Context, arg UserPasswordCreateParams) error
+	UserPasswordDelete(ctx context.Context, userID uuid.UUID) (int64, error)
+	UserPasswordGet(ctx context.Context, userID uuid.UUID) (UserPassword, error)
+	UserPasswordUpdate(ctx context.Context, arg UserPasswordUpdateParams) (int64, error)
 	UserSetDeleteSchedule(ctx context.Context, arg UserSetDeleteScheduleParams) (User, error)
 	UserSetDisabled(ctx context.Context, arg UserSetDisabledParams) (User, error)
-	UserUpdate(ctx context.Context, arg UserUpdateParams) (User, error)
-	UserUpdateBatch(ctx context.Context, payload []byte) ([]User, error)
 	UserUpdateEmail(ctx context.Context, arg UserUpdateEmailParams) (User, error)
-	UserUpdatePasswordHash(ctx context.Context, arg UserUpdatePasswordHashParams) (User, error)
-	UserUpdatePresence(ctx context.Context, arg UserUpdatePresenceParams) (User, error)
+	UserUpdatePreferredPresence(ctx context.Context, arg UserUpdatePreferredPresenceParams) (User, error)
 	UserUpdateProfile(ctx context.Context, arg UserUpdateProfileParams) (User, error)
 	UserUpdateUsername(ctx context.Context, arg UserUpdateUsernameParams) (User, error)
-	UserVerify(ctx context.Context, arg UserVerifyParams) (User, error)
+	UserVerifyEmail(ctx context.Context, arg UserVerifyEmailParams) (User, error)
 }
 
 var _ Querier = (*Queries)(nil)

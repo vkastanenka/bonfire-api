@@ -2,7 +2,6 @@ package user
 
 import (
 	"bonfire-api/internal/gateway"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,12 +12,11 @@ type User struct {
 	Email                  string
 	Username               string
 	DisplayName            string
-	PasswordHash           string
 	Bio                    *string
 	BannerColor            *string
-	PreferredPresence      *gateway.Presence
+	PreferredPresence      *PreferredPresence
 	PreferredPresenceUntil *time.Time
-	VerifiedAt             *time.Time
+	EmailVerifiedAt        *time.Time
 	DisabledAt             *time.Time
 	DeleteScheduledAt      *time.Time
 	DeletedAt              *time.Time
@@ -29,60 +27,24 @@ func New(
 	id uuid.UUID,
 	email,
 	username,
-	displayName,
-	passwordHash string,
+	displayName string,
 	now time.Time,
 ) *User {
 	return &User{
-		ID:           id,
-		Email:        email,
-		Username:     username,
-		DisplayName:  displayName,
-		PasswordHash: passwordHash,
-		UpdatedAt:    now.UTC(),
+		ID:          id,
+		Email:       email,
+		Username:    username,
+		DisplayName: displayName,
+		UpdatedAt:   now.UTC(),
 	}
 }
 
-func Reconstitute(
-	id uuid.UUID,
-	email,
-	username,
-	displayName,
-	passwordHash string,
-	bio,
-	bannerColor *string,
-	preferredPresence *gateway.Presence,
-	preferredPresenceUntil,
-	verifiedAt,
-	disabledAt,
-	deleteScheduledAt,
-	deletedAt *time.Time,
-	updatedAt time.Time,
-) *User {
-	return &User{
-		ID:                     id,
-		Email:                  email,
-		Username:               username,
-		DisplayName:            displayName,
-		PasswordHash:           passwordHash,
-		Bio:                    bio,
-		BannerColor:            bannerColor,
-		PreferredPresence:      preferredPresence,
-		PreferredPresenceUntil: preferredPresenceUntil,
-		VerifiedAt:             verifiedAt,
-		DisabledAt:             disabledAt,
-		DeleteScheduledAt:      deleteScheduledAt,
-		DeletedAt:              deletedAt,
-		UpdatedAt:              updatedAt,
-	}
-}
-
-func (u *User) IsVerified() bool             { return u.VerifiedAt != nil }
+func (u *User) EmailIsVerified() bool        { return u.EmailVerifiedAt != nil }
 func (u *User) IsDisabled() bool             { return u.DisabledAt != nil }
 func (u *User) IsScheduledForDeletion() bool { return u.DeleteScheduledAt != nil }
 func (u *User) IsDeleted() bool              { return u.DeletedAt != nil }
 
-func (u *User) EffectivePresence(now time.Time) *gateway.Presence {
+func (u *User) EffectivePresence(now time.Time) *PreferredPresence {
 	if u.PreferredPresenceUntil != nil && now.After(*u.PreferredPresenceUntil) {
 		return nil
 	}
@@ -93,19 +55,19 @@ func (u *User) EnsureActive() error {
 	if u.IsDeleted() {
 		return ErrUserDeleted()
 	}
-	if u.IsDisabled() {
-		return ErrUserDisabled()
-	}
 	if u.IsScheduledForDeletion() {
 		return ErrUserScheduledDeletion()
+	}
+	if u.IsDisabled() {
+		return ErrUserDisabled()
 	}
 	return nil
 }
 
 func (u *User) Verify(now time.Time) {
-	if u.VerifiedAt == nil {
+	if u.EmailVerifiedAt == nil {
 		nowUTC := now.UTC()
-		u.VerifiedAt = &nowUTC
+		u.EmailVerifiedAt = &nowUTC
 		u.touch(nowUTC)
 	}
 }
@@ -155,11 +117,6 @@ func (u *User) UpdateUsername(newUsername string, now time.Time) {
 	}
 }
 
-func (u *User) UpdatePasswordHash(newHash string, now time.Time) {
-	u.PasswordHash = newHash
-	u.touch(now)
-}
-
 func (u *User) UpdateProfile(displayName string, bio, bannerColor *string, now time.Time) {
 	u.DisplayName = displayName
 	u.Bio = bio
@@ -178,128 +135,40 @@ func (u *User) UpdatePreferredPresence(p *gateway.Presence, until *time.Time, no
 	u.touch(now)
 }
 
-func (u *User) Anonymize(now time.Time) {
-	anonID := u.ID.String()
-	nowUTC := now.UTC()
+// func (u *User) Anonymize(now time.Time) {
+// 	anonID := u.ID.String()
+// 	nowUTC := now.UTC()
 
-	u.Email = fmt.Sprintf("deleted-%s@deleted.invalid", anonID)
-	u.Username = fmt.Sprintf("deleted_%s", anonID[:8])
-	u.DisplayName = "Deleted User"
-	u.PasswordHash = ""
-	u.Bio = nil
-	u.BannerColor = nil
-	u.PreferredPresence = nil
-	u.PreferredPresenceUntil = nil
-	u.VerifiedAt = nil
-	u.DeleteScheduledAt = nil
-	u.DeletedAt = &nowUTC
-	u.DisabledAt = &nowUTC
-	u.touch(nowUTC)
-}
+// 	u.Email = fmt.Sprintf("deleted-%s@deleted.invalid", anonID)
+// 	u.Username = fmt.Sprintf("deleted_%s", anonID[:8])
+// 	u.DisplayName = "Deleted User"
+// 	u.PasswordHash = ""
+// 	u.Bio = nil
+// 	u.BannerColor = nil
+// 	u.PreferredPresence = nil
+// 	u.PreferredPresenceUntil = nil
+// 	u.EmailVerifiedAt = nil
+// 	u.DeleteScheduledAt = nil
+// 	u.DeletedAt = &nowUTC
+// 	u.DisabledAt = &nowUTC
+// 	u.touch(nowUTC)
+// }
 
 func (u *User) touch(at time.Time) {
 	u.UpdatedAt = at.UTC()
 }
 
-type Me struct {
-	ID                     uuid.UUID
-	Email                  string
-	Username               string
-	DisplayName            string
-	Bio                    *string
-	BannerColor            *string
-	PreferredPresence      *gateway.Presence
-	PreferredPresenceUntil *time.Time
-	VerifiedAt             *time.Time
-	DisabledAt             *time.Time
-	DeleteScheduledAt      *time.Time
-	DeletedAt              *time.Time
-	UpdatedAt              time.Time
-}
-
-func ReconstituteMe(
-	id uuid.UUID,
-	email,
-	username,
-	displayName string,
-	bio,
-	bannerColor *string,
-	preferredPresence *gateway.Presence,
-	preferredPresenceUntil,
-	verifiedAt,
-	disabledAt,
-	deleteScheduledAt,
-	deletedAt *time.Time,
-	updatedAt time.Time,
-) *Me {
-	return &Me{
-		ID:                     id,
-		Email:                  email,
-		Username:               username,
-		DisplayName:            displayName,
-		Bio:                    bio,
-		BannerColor:            bannerColor,
-		PreferredPresence:      preferredPresence,
-		PreferredPresenceUntil: preferredPresenceUntil,
-		VerifiedAt:             verifiedAt,
-		DisabledAt:             disabledAt,
-		DeleteScheduledAt:      deleteScheduledAt,
-		DeletedAt:              deletedAt,
-		UpdatedAt:              updatedAt,
-	}
-}
-
-func (m *Me) IsVerified() bool             { return m.VerifiedAt != nil }
-func (m *Me) IsDisabled() bool             { return m.DisabledAt != nil }
-func (m *Me) IsScheduledForDeletion() bool { return m.DeleteScheduledAt != nil }
-func (m *Me) IsDeleted() bool              { return m.DeletedAt != nil }
-
-func (m *Me) EffectivePresence(now time.Time) *gateway.Presence {
-	if m.PreferredPresenceUntil != nil && now.After(*m.PreferredPresenceUntil) {
-		return nil
-	}
-	return m.PreferredPresence
-}
-
-func (m *Me) EnsureActive() error {
-	if m.IsDeleted() {
-		return ErrUserDeleted()
-	}
-	if m.IsDisabled() {
-		return ErrUserDisabled()
-	}
-	if m.IsScheduledForDeletion() {
-		return ErrUserScheduledDeletion()
-	}
-	return nil
-}
-
-type MeDTO struct {
+type DTO struct {
 	ID                     uuid.UUID         `json:"id"`
 	Email                  string            `json:"email"`
 	Username               string            `json:"username"`
 	DisplayName            string            `json:"displayName"`
 	Bio                    *string           `json:"bio,omitempty"`
 	BannerColor            *string           `json:"bannerColor,omitempty"`
-	IsVerified             bool              `json:"isVerified"`
+	EmailIsVerified        bool              `json:"isVerified"`
 	PreferredPresence      *gateway.Presence `json:"preferredPresence,omitempty"`
 	PreferredPresenceUntil *time.Time        `json:"preferredPresenceUntil,omitempty"`
 	UpdatedAt              time.Time         `json:"updatedAt"`
-}
-
-func NewMeDTO(m *Me) MeDTO {
-	return MeDTO{
-		ID:                     m.ID,
-		Email:                  m.Email,
-		Username:               m.Username,
-		DisplayName:            m.DisplayName,
-		Bio:                    m.Bio,
-		BannerColor:            m.BannerColor,
-		IsVerified:             m.IsVerified(),
-		PreferredPresence:      m.PreferredPresence,
-		PreferredPresenceUntil: m.PreferredPresenceUntil,
-		UpdatedAt:              m.UpdatedAt,
-	}
 }
 
 type Public struct {
@@ -308,29 +177,11 @@ type Public struct {
 	DisplayName string
 	Bio         *string
 	BannerColor *string
-	IsDisabled  bool
+	DisabledAt  *time.Time
 	UpdatedAt   time.Time
 }
 
-func ReconstitutePublic(
-	id uuid.UUID,
-	username,
-	displayName string,
-	bio,
-	bannerColor *string,
-	disabledAt *time.Time,
-	updatedAt time.Time,
-) *Public {
-	return &Public{
-		ID:          id,
-		Username:    username,
-		DisplayName: displayName,
-		Bio:         bio,
-		BannerColor: bannerColor,
-		IsDisabled:  disabledAt != nil,
-		UpdatedAt:   updatedAt,
-	}
-}
+func (p *Public) IsDisabled() bool { return p.DisabledAt != nil }
 
 type PublicDTO struct {
 	ID          uuid.UUID `json:"id"`
@@ -349,7 +200,7 @@ func NewPublicDTO(p *Public) PublicDTO {
 		DisplayName: p.DisplayName,
 		Bio:         p.Bio,
 		BannerColor: p.BannerColor,
-		IsDisabled:  p.IsDisabled,
+		IsDisabled:  p.IsDisabled(),
 		UpdatedAt:   p.UpdatedAt,
 	}
 }

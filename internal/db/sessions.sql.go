@@ -8,8 +8,9 @@ package db
 import (
 	"context"
 	"net/netip"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const sessionCreate = `-- name: SessionCreate :one
@@ -20,17 +21,17 @@ RETURNING
 `
 
 type SessionCreateParams struct {
-	ID               pgtype.UUID        `json:"id"`
-	UserID           pgtype.UUID        `json:"user_id"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	LastSeenAt       pgtype.Timestamptz `json:"last_seen_at"`
-	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
-	RevokedAt        pgtype.Timestamptz `json:"revoked_at"`
-	ClientIP         netip.Addr         `json:"client_ip"`
-	RefreshTokenHash []byte             `json:"refresh_token_hash"`
-	OS               string             `json:"os"`
-	Client           string             `json:"client"`
-	UserAgent        string             `json:"user_agent"`
+	ID               uuid.UUID  `json:"id"`
+	UserID           uuid.UUID  `json:"user_id"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	LastSeenAt       time.Time  `json:"last_seen_at"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	RevokedAt        *time.Time `json:"revoked_at"`
+	ClientIP         netip.Addr `json:"client_ip"`
+	RefreshTokenHash []byte     `json:"refresh_token_hash"`
+	OS               string     `json:"os"`
+	Client           string     `json:"client"`
+	UserAgent        string     `json:"user_agent"`
 }
 
 func (q *Queries) SessionCreate(ctx context.Context, arg SessionCreateParams) (Session, error) {
@@ -87,8 +88,8 @@ WHERE id IN (
 `
 
 type SessionDeleteBatchExpiredParams struct {
-	Now      pgtype.Timestamptz `json:"now"`
-	LimitVal int32              `json:"limit_val"`
+	Now      time.Time `json:"now"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 func (q *Queries) SessionDeleteBatchExpired(ctx context.Context, arg SessionDeleteBatchExpiredParams) error {
@@ -120,8 +121,8 @@ WHERE id IN (
 `
 
 type SessionDeleteBatchRevokedParams struct {
-	Now      pgtype.Timestamptz `json:"now"`
-	LimitVal int32              `json:"limit_val"`
+	Now      time.Time `json:"now"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 func (q *Queries) SessionDeleteBatchRevoked(ctx context.Context, arg SessionDeleteBatchRevokedParams) error {
@@ -138,7 +139,7 @@ WHERE
     id = $1::uuid
 `
 
-func (q *Queries) SessionGet(ctx context.Context, id pgtype.UUID) (Session, error) {
+func (q *Queries) SessionGet(ctx context.Context, id uuid.UUID) (Session, error) {
 	row := q.db.QueryRow(ctx, sessionGet, id)
 	var i Session
 	err := row.Scan(
@@ -172,9 +173,9 @@ LIMIT $3::int
 `
 
 type SessionListValidByUserIDParams struct {
-	UserID   pgtype.UUID        `json:"user_id"`
-	Now      pgtype.Timestamptz `json:"now"`
-	LimitVal int32              `json:"limit_val"`
+	UserID   uuid.UUID `json:"user_id"`
+	Now      time.Time `json:"now"`
+	LimitVal int32     `json:"limit_val"`
 }
 
 func (q *Queries) SessionListValidByUserID(ctx context.Context, arg SessionListValidByUserIDParams) ([]Session, error) {
@@ -222,9 +223,9 @@ WHERE
 `
 
 type SessionRevokeParams struct {
-	Now    pgtype.Timestamptz `json:"now"`
-	ID     pgtype.UUID        `json:"id"`
-	UserID pgtype.UUID        `json:"user_id"`
+	Now    time.Time `json:"now"`
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) SessionRevoke(ctx context.Context, arg SessionRevokeParams) error {
@@ -246,19 +247,19 @@ RETURNING
 `
 
 type SessionRevokeAllParams struct {
-	Now    pgtype.Timestamptz `json:"now"`
-	UserID pgtype.UUID        `json:"user_id"`
+	Now    time.Time `json:"now"`
+	UserID uuid.UUID `json:"user_id"`
 }
 
-func (q *Queries) SessionRevokeAll(ctx context.Context, arg SessionRevokeAllParams) ([]pgtype.UUID, error) {
+func (q *Queries) SessionRevokeAll(ctx context.Context, arg SessionRevokeAllParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, sessionRevokeAll, arg.Now, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []uuid.UUID
 	for rows.Next() {
-		var id pgtype.UUID
+		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
@@ -278,27 +279,27 @@ SET
     updated_at = $1::timestamptz
 WHERE
     user_id = $2::uuid
-    AND id != $3::uuid
+    AND id <> $3::uuid
     AND revoked_at IS NULL
 RETURNING
     id
 `
 
 type SessionRevokeAllExceptParams struct {
-	Now      pgtype.Timestamptz `json:"now"`
-	UserID   pgtype.UUID        `json:"user_id"`
-	ExceptID pgtype.UUID        `json:"except_id"`
+	Now      time.Time `json:"now"`
+	UserID   uuid.UUID `json:"user_id"`
+	ExceptID uuid.UUID `json:"except_id"`
 }
 
-func (q *Queries) SessionRevokeAllExcept(ctx context.Context, arg SessionRevokeAllExceptParams) ([]pgtype.UUID, error) {
+func (q *Queries) SessionRevokeAllExcept(ctx context.Context, arg SessionRevokeAllExceptParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, sessionRevokeAllExcept, arg.Now, arg.UserID, arg.ExceptID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []uuid.UUID
 	for rows.Next() {
-		var id pgtype.UUID
+		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
@@ -332,15 +333,15 @@ RETURNING
 `
 
 type SessionRotateRefreshTokenHashParams struct {
-	NewRefreshTokenHash []byte             `json:"new_refresh_token_hash"`
-	ExpiresAt           pgtype.Timestamptz `json:"expires_at"`
-	Now                 pgtype.Timestamptz `json:"now"`
-	ClientIP            netip.Addr         `json:"client_ip"`
-	UserAgent           string             `json:"user_agent"`
-	OS                  string             `json:"os"`
-	Client              string             `json:"client"`
-	ID                  pgtype.UUID        `json:"id"`
-	OldRefreshTokenHash []byte             `json:"old_refresh_token_hash"`
+	NewRefreshTokenHash []byte     `json:"new_refresh_token_hash"`
+	ExpiresAt           time.Time  `json:"expires_at"`
+	Now                 time.Time  `json:"now"`
+	ClientIP            netip.Addr `json:"client_ip"`
+	UserAgent           string     `json:"user_agent"`
+	OS                  string     `json:"os"`
+	Client              string     `json:"client"`
+	ID                  uuid.UUID  `json:"id"`
+	OldRefreshTokenHash []byte     `json:"old_refresh_token_hash"`
 }
 
 func (q *Queries) SessionRotateRefreshTokenHash(ctx context.Context, arg SessionRotateRefreshTokenHashParams) (Session, error) {

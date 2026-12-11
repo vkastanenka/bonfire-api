@@ -76,7 +76,7 @@ SET
     updated_at = @now::timestamptz
 WHERE
     user_id = @user_id::uuid
-    AND id != @except_id::uuid
+    AND id <> @except_id::uuid
     AND revoked_at IS NULL
 RETURNING
     id;

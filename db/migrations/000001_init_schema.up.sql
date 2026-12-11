@@ -3,16 +3,15 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE users(
     id uuid PRIMARY KEY,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    verified_at timestamptz,
+    email_verified_at timestamptz,
     disabled_at timestamptz,
     delete_scheduled_at timestamptz,
     deleted_at timestamptz,
     preferred_presence_until timestamptz,
     preferred_presence smallint CHECK (preferred_presence IN (3, 4, 5)),
     email citext NOT NULL UNIQUE CHECK (email ~ '^[^@\s]+@[^@\s]+$' AND char_length(email) <= 255),
-    username citext NOT NULL UNIQUE CHECK (username ~ '^[a-zA-Z0-9]+$' AND char_length(username) BETWEEN 3 AND 32) CHECK (username NOT IN ('admin', 'root', 'support', 'system', 'moderator', 'bonfire')),
+    username citext NOT NULL UNIQUE CHECK (username ~ '^[a-zA-Z0-9]+$' AND char_length(username) BETWEEN 3 AND 32) CONSTRAINT users_username_reserved_check CHECK (username NOT IN ('admin', 'root', 'support', 'system', 'moderator', 'bonfire')),
     display_name text NOT NULL CHECK (display_name ~ '\S' AND char_length(display_name) <= 32),
-    password_hash text NOT NULL CHECK (char_length(password_hash) BETWEEN 50 AND 255),
     bio text CHECK (bio ~ '\S' AND char_length(bio) <= 190),
     banner_color text CHECK (banner_color ~* '^#[0-9a-f]{6}$'),
     CHECK (preferred_presence_until IS NULL OR preferred_presence IS NOT NULL),
@@ -23,7 +22,7 @@ CREATE INDEX idx_users_delete_scheduled_at ON users(delete_scheduled_at)
 WHERE
     delete_scheduled_at IS NOT NULL;
 
-CREATE VIEW users_public AS
+CREATE VIEW user_public AS
 SELECT
     id,
     updated_at,
@@ -34,6 +33,19 @@ SELECT
     banner_color
 FROM
     users;
+
+CREATE TABLE user_passwords(
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    password_hash text NOT NULL CHECK (char_length(password_hash) BETWEEN 50 AND 255),
+    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE user_email_update_requests(
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    new_email citext NOT NULL CHECK (new_email ~ '^[^@\s]+@[^@\s]+$' AND char_length(new_email) <= 255),
+    token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    expires_at timestamptz NOT NULL
+);
 
 CREATE TABLE outbox_events(
     id uuid PRIMARY KEY,

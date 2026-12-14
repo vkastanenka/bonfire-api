@@ -10,16 +10,16 @@ INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attemp
 UPDATE
     outbox_events
 SET
-    dead_lettered_at = @now::timestamptz,
+    dead_lettered_at = now(),
     last_error = COALESCE(last_error, 'lease expired on final attempt'),
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @now::timestamptz
+    updated_at = now()
 WHERE
     processed_at IS NULL
     AND dead_lettered_at IS NULL
     AND attempts >= max_attempts
-    AND next_attempt_at <= @now::timestamptz;
+    AND next_attempt_at <= now();
 
 -- name: OutboxEventClaimPending :many
 WITH target_events AS (
@@ -31,7 +31,8 @@ WITH target_events AS (
         processed_at IS NULL
         AND dead_lettered_at IS NULL
         AND attempts < max_attempts
-        AND next_attempt_at <= @now::timestamptz
+        AND next_attempt_at <= now()
+        AND type = ANY (@types::text[])
     ORDER BY
         next_attempt_at,
         id
@@ -42,10 +43,10 @@ UPDATE
     outbox_events o
 SET
     locked_by = @worker_id::uuid,
-    lease_expires_at = @lease_expires_at::timestamptz,
-    next_attempt_at = @lease_expires_at::timestamptz,
+    lease_expires_at = now() + make_interval(secs => @lease_seconds::float8),
+    next_attempt_at = now() + make_interval(secs => @lease_seconds::float8),
     attempts = o.attempts + 1,
-    updated_at = @now::timestamptz
+    updated_at = now()
 FROM
     target_events t
 WHERE
@@ -90,14 +91,14 @@ WHERE
 UPDATE
     outbox_events
 SET
-    lease_expires_at = @lease_expires_at::timestamptz,
-    next_attempt_at = @lease_expires_at::timestamptz,
-    updated_at = @now::timestamptz
+    lease_expires_at = now() + make_interval(secs => @lease_seconds::float8),
+    next_attempt_at = now() + make_interval(secs => @lease_seconds::float8),
+    updated_at = now()
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
     AND processed_at IS NULL
-    AND lease_expires_at > @now::timestamptz;
+    AND lease_expires_at > now();
 
 -- name: OutboxEventReleaseLease :execrows
 UPDATE
@@ -113,6 +114,18 @@ WHERE
     AND locked_by = @worker_id::uuid
     AND processed_at IS NULL;
 
+-- name: OutboxEventRequeueDeadLetter :execrows
+UPDATE
+    outbox_events
+SET
+    dead_lettered_at = NULL,
+    attempts = 0,
+    next_attempt_at = now(),
+    updated_at = now()
+WHERE
+    id = @id::uuid
+    AND dead_lettered_at IS NOT NULL;
+
 -- name: OutboxEventDeleteProcessedBatch :execrows
 WITH targets AS (
     SELECT
@@ -121,11 +134,13 @@ WITH targets AS (
         outbox_events
     WHERE
         processed_at IS NOT NULL
-        AND processed_at < @before::timestamptz
+        AND processed_at < now() - make_interval(secs => @retention_seconds::float8)
     ORDER BY
         processed_at,
         id
-    LIMIT @limit_val::int)
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
 
@@ -137,11 +152,24 @@ WITH targets AS (
         outbox_events
     WHERE
         dead_lettered_at IS NOT NULL
-        AND dead_lettered_at < @before::timestamptz
+        AND dead_lettered_at < now() - make_interval(secs => @retention_seconds::float8)
     ORDER BY
         dead_lettered_at,
         id
-    LIMIT @limit_val::int)
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
+
+-- name: OutboxEventOldestDueLag :one
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM (now() - MIN(next_attempt_at))), 0)::float8 AS lag_seconds
+FROM
+    outbox_events
+WHERE
+    processed_at IS NULL
+    AND dead_lettered_at IS NULL
+    AND attempts < max_attempts
+    AND next_attempt_at <= now();
 

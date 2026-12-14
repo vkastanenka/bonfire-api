@@ -29,27 +29,18 @@ type Querier interface {
 	ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error)
 	DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error)
 	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
-	// Counts the attempt at claim time. Setting next_attempt_at to the lease deadline
-	// makes abandoned events due again when the lease expires, so no separate lease check.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
 	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
-	// Run before every claim. Parks events whose final attempt crashed or timed out:
-	// next_attempt_at is the lease deadline, so <= now means the lease has expired.
-	OutboxEventDeadLetterExhausted(ctx context.Context, now time.Time) (int64, error)
-	// Dead letters can hold raw tokens in their payload, so give them a retention limit too.
+	OutboxEventDeadLetterExhausted(ctx context.Context) (int64, error)
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
 	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
-	// Replaces MarkFailure and MarkDeadLetter. Dead-letters when the error is permanent
-	// or the attempts are used up; otherwise schedules the retry. Attempts are not touched.
 	OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) (int64, error)
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error)
-	// For events claimed but never started (shutdown, batch abandoned).
-	// Refunds the attempt, since the handler never ran.
+	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
 	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
-	// Manual or admin tool: give a dead letter a fresh set of attempts.
-	OutboxEventRequeueDeadLetter(ctx context.Context, arg OutboxEventRequeueDeadLetterParams) (int64, error)
+	OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error)
 	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)
 	RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error)

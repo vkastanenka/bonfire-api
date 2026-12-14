@@ -19,6 +19,15 @@ var (
 	ErrJSONMarshalFailed = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
 )
 
+const (
+	// defaultMaxAttempts is the attempt budget for new events. The database has
+	// no default for max_attempts, so this is the single source of truth.
+	defaultMaxAttempts = 3
+
+	// maxLastErrorLen mirrors the last_error CHECK constraint.
+	maxLastErrorLen = 4096
+)
+
 // Backoff bounds for retrying failed outbox events.
 const (
 	baseBackoff = time.Second
@@ -45,7 +54,8 @@ type Envelope[T any] struct {
 	Payload  T        `json:"payload"`
 }
 
-// Event represents a transactional outbox.
+// Event is a single outbox record: a unit of deferred work persisted in the same
+// transaction as the state change that caused it.
 type Event struct {
 	ID             uuid.UUID
 	Type           string
@@ -90,25 +100,11 @@ func New[T any](eventType string, metadata Metadata, payload T, now time.Time) (
 	}, nil
 }
 
-// IsProcessed reports whether the event has completed processing.
-func (e *Event) IsProcessed() bool { return e.ProcessedAt != nil }
-
 // IsDeadLetter reports whether the event has been moved to the dead letter state.
 func (e *Event) IsDeadLetter() bool { return e.DeadLetteredAt != nil }
 
-// IsLocked reports whether a worker currently holds an active lease on the event.
-func (e *Event) IsLocked() bool { return e.LockedBy != nil }
-
 // AttemptsExhausted reports whether the event has reached or exceeded MaxAttempts.
 func (e *Event) AttemptsExhausted() bool { return e.Attempts >= e.MaxAttempts }
-
-// CanProcess reports whether the event is eligible to be processed at time now.
-func (e *Event) CanProcess(now time.Time) bool {
-	if e.IsProcessed() || e.IsDeadLetter() || e.AttemptsExhausted() {
-		return false
-	}
-	return !e.NextAttemptAt.After(now)
-}
 
 // markProcessed completes the event and clears the lease.
 func (e *Event) markProcessed(at time.Time) {
@@ -129,13 +125,6 @@ func (e *Event) markFailure(execErr error, permanent bool, at time.Time) {
 	} else {
 		e.NextAttemptAt = at.Add(backoff(e.Attempts))
 	}
-	e.touch(at)
-}
-
-// renewLease extends the lease and tracks the lease deadline.
-func (e *Event) renewLease(newLeaseExpiresAt, at time.Time) {
-	e.LeaseExpiresAt = &newLeaseExpiresAt
-	e.NextAttemptAt = newLeaseExpiresAt
 	e.touch(at)
 }
 

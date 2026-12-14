@@ -57,7 +57,7 @@ CREATE TABLE outbox_events(
     processed_at timestamptz,
     dead_lettered_at timestamptz,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    max_attempts integer NOT NULL DEFAULT 10 CHECK (max_attempts > 0),
+    max_attempts integer NOT NULL CHECK (max_attempts > 0),
     type text NOT NULL CHECK (type ~ '\S' AND char_length(type) <= 100),
     last_error text CHECK (last_error ~ '\S' AND char_length(last_error) <= 4096),
     payload jsonb NOT NULL CHECK (payload NOT IN ('{}'::jsonb, '[]'::jsonb) AND octet_length(payload::text) < 102400),
@@ -70,7 +70,11 @@ CREATE INDEX idx_outbox_events_claim ON outbox_events(next_attempt_at, id)
 WHERE
     processed_at IS NULL AND dead_lettered_at IS NULL;
 
-CREATE INDEX idx_outbox_events_dead ON outbox_events(dead_lettered_at)
+CREATE INDEX idx_outbox_events_exhausted ON outbox_events(next_attempt_at)
+WHERE
+    processed_at IS NULL AND dead_lettered_at IS NULL AND attempts >= max_attempts;
+
+CREATE INDEX idx_outbox_events_dead ON outbox_events(dead_lettered_at, id)
 WHERE
     dead_lettered_at IS NOT NULL;
 

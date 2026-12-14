@@ -1,20 +1,25 @@
 package outbox
 
 import (
-	"bonfire-api/internal/appctx"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"bonfire-api/internal/appctx"
 )
 
 var (
 	// ErrInvalidPayload indicates an outbox payload could not be decoded into the
-	// expected envelope or payload type.
+	// expected envelope or payload type. The worker treats it as permanent.
 	ErrInvalidPayload = errors.New("outbox: invalid payload")
 )
 
 // Handler executes an outbox event from its raw JSON envelope bytes.
+//
+// Delivery is at-least-once, so handlers must be idempotent. Use the event's
+// identity or a natural key for deduplication, and honor ctx: it is canceled
+// when the handler timeout elapses or the lease is lost.
 type Handler func(ctx context.Context, rawPayload []byte) error
 
 // TypedHandler executes an outbox event with unmarshaled metadata and payload.
@@ -22,6 +27,10 @@ type TypedHandler[T any] func(ctx context.Context, meta Metadata, payload T) err
 
 // BindHandler adapts a TypedHandler into a Handler by decoding the raw JSON
 // envelope and attaching any trace ID to ctx before invoking fn.
+//
+// Decode failures wrap ErrInvalidPayload and are therefore permanent. Because a
+// field whose type changed fails to decode, payload types must evolve
+// compatibly; see the package documentation.
 func BindHandler[T any](fn TypedHandler[T]) Handler {
 	return func(ctx context.Context, rawPayload []byte) error {
 		var env Envelope[T]

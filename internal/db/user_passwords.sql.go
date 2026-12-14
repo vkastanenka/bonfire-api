@@ -43,9 +43,7 @@ func (q *Queries) UserPasswordDelete(ctx context.Context, userID uuid.UUID) (int
 
 const userPasswordGet = `-- name: UserPasswordGet :one
 SELECT
-    user_id,
-    password_hash,
-    updated_at
+    user_passwords.user_id, user_passwords.password_hash, user_passwords.updated_at
 FROM
     user_passwords
 WHERE

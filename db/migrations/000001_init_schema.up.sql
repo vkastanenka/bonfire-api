@@ -57,7 +57,7 @@ CREATE TABLE outbox_events(
     processed_at timestamptz,
     dead_lettered_at timestamptz,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    max_attempts integer NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
+    max_attempts integer NOT NULL DEFAULT 10 CHECK (max_attempts > 0),
     type text NOT NULL CHECK (type ~ '\S' AND char_length(type) <= 100),
     last_error text CHECK (last_error ~ '\S' AND char_length(last_error) <= 4096),
     payload jsonb NOT NULL CHECK (payload NOT IN ('{}'::jsonb, '[]'::jsonb) AND octet_length(payload::text) < 102400),

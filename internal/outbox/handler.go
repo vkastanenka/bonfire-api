@@ -4,45 +4,29 @@ import (
 	"bonfire-api/internal/appctx"
 	"context"
 	"encoding/json"
-
-	"github.com/google/uuid"
+	"errors"
+	"fmt"
 )
 
-// Metadata contains contextual information attached to outbox events.
-type Metadata struct {
-	TraceID      string      `json:"trace_id"`
-	ActorID      *uuid.UUID  `json:"actor_id,omitempty"`
-	SessionID    *uuid.UUID  `json:"session_id,omitempty"`
-	RecipientIDs []uuid.UUID `json:"recipient_ids,omitempty"`
-}
+var (
+	// ErrInvalidPayload indicates an outbox payload could not be decoded into the
+	// expected envelope or payload type.
+	ErrInvalidPayload = errors.New("outbox: invalid payload")
+)
 
-func NewMetadata(traceID string, actorID, sessionID *uuid.UUID, recipientIDs []uuid.UUID) Metadata {
-	return Metadata{
-		TraceID:      traceID,
-		ActorID:      actorID,
-		SessionID:    sessionID,
-		RecipientIDs: recipientIDs,
-	}
-}
+// Handler executes an outbox event from its raw JSON envelope bytes.
+type Handler func(ctx context.Context, rawPayload []byte) error
 
-// Envelope wraps event metadata and payload for database storage.
-type Envelope[T any] struct {
-	Metadata Metadata `json:"metadata"`
-	Payload  T        `json:"payload"`
-}
-
-// Handler processes raw outbox payloads.
-type Handler func(ctx context.Context, rawPayload json.RawMessage) error
-
-// TypedHandler processes strongly typed outbox payloads and metadata.
+// TypedHandler executes an outbox event with unmarshaled metadata and payload.
 type TypedHandler[T any] func(ctx context.Context, meta Metadata, payload T) error
 
-// BindHandler adapts a TypedHandler into a standard Handler by unmarshaling the raw envelope.
+// BindHandler adapts a TypedHandler into a Handler by decoding the raw JSON
+// envelope and attaching any trace ID to ctx before invoking fn.
 func BindHandler[T any](fn TypedHandler[T]) Handler {
-	return func(ctx context.Context, rawPayload json.RawMessage) error {
+	return func(ctx context.Context, rawPayload []byte) error {
 		var env Envelope[T]
 		if err := json.Unmarshal(rawPayload, &env); err != nil {
-			return ErrInvalidPayload
+			return fmt.Errorf("%w: %w", ErrInvalidPayload, err)
 		}
 
 		if env.Metadata.TraceID != "" {

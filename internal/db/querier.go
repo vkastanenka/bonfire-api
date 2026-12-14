@@ -35,7 +35,16 @@ type Querier interface {
 	OutboxEventDeadLetterExhausted(ctx context.Context) (int64, error)
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
 	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
-	OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) (int64, error)
+	// OutboxEventFail is the single place that decides between retry and
+	// dead-letter: permanent errors and exhausted attempts are dead-lettered,
+	// everything else is rescheduled after the given delay. It is :many so that a
+	// lost lease surfaces as zero rows (no driver-specific "no rows" error) while a
+	// successful write returns exactly one row reporting the outcome.
+	OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) ([]bool, error)
+	// Every statement below that finalizes or extends a lease is guarded by both
+	// locked_by and attempts. Claiming increments attempts, so the attempt number
+	// acts as a fencing token: a stale run in the same worker process cannot touch
+	// a lease that was reclaimed after the first one lapsed.
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error)
 	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
 	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)

@@ -54,38 +54,50 @@ WHERE
 RETURNING
     o.*;
 
+-- Every statement below that finalizes or extends a lease is guarded by both
+-- locked_by and attempts. Claiming increments attempts, so the attempt number
+-- acts as a fencing token: a stale run in the same worker process cannot touch
+-- a lease that was reclaimed after the first one lapsed.
 -- name: OutboxEventMarkProcessed :execrows
 UPDATE
     outbox_events
 SET
-    processed_at = @now::timestamptz,
+    processed_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @now::timestamptz
+    updated_at = now()
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
+    AND attempts = @attempt::int
     AND processed_at IS NULL;
 
--- name: OutboxEventFail :execrows
+-- OutboxEventFail is the single place that decides between retry and
+-- dead-letter: permanent errors and exhausted attempts are dead-lettered,
+-- everything else is rescheduled after the given delay. It is :many so that a
+-- lost lease surfaces as zero rows (no driver-specific "no rows" error) while a
+-- successful write returns exactly one row reporting the outcome.
+-- name: OutboxEventFail :many
 UPDATE
     outbox_events
 SET
-    next_attempt_at = @next_attempt_at::timestamptz,
+    next_attempt_at = now() + make_interval(secs => @retry_delay_seconds::float8),
     last_error = sqlc.narg('last_error')::text,
     dead_lettered_at = CASE WHEN @permanent::boolean
         OR attempts >= max_attempts THEN
-        @now::timestamptz
+        now()
     ELSE
         NULL
     END,
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @now::timestamptz
+    updated_at = now()
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
-    AND processed_at IS NULL;
+    AND attempts = @attempt::int
+    AND processed_at IS NULL
+RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered;
 
 -- name: OutboxEventRenewLease :execrows
 UPDATE
@@ -97,6 +109,7 @@ SET
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
+    AND attempts = @attempt::int
     AND processed_at IS NULL
     AND lease_expires_at > now();
 
@@ -105,13 +118,14 @@ UPDATE
     outbox_events
 SET
     attempts = GREATEST(attempts - 1, 0),
-    next_attempt_at = @now::timestamptz,
+    next_attempt_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @now::timestamptz
+    updated_at = now()
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
+    AND attempts = @attempt::int
     AND processed_at IS NULL;
 
 -- name: OutboxEventRequeueDeadLetter :execrows

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,14 +21,16 @@ var (
 
 // Default worker tuning and timeout constants.
 const (
-	defaultPollInterval   = 2 * time.Second
+	defaultPollInterval   = 5 * time.Second
 	defaultLeaseDuration  = 30 * time.Second
-	defaultHandlerTimeout = 30 * time.Second
-	defaultBatchSize      = 50
-	defaultMaxWorkers     = 10
+	defaultHandlerTimeout = 15 * time.Second
+	defaultMaxWorkers     = 4
 
+	// claimTimeout bounds the claim query. The claim runs detached from
+	// shutdown so a cancellation cannot strand a claim the database committed.
+	claimTimeout    = 5 * time.Second
 	renewTimeout    = 2 * time.Second
-	finalizeTimeout = 3 * time.Second
+	finalizeTimeout = 5 * time.Second
 )
 
 // Config controls Worker polling, leasing, and concurrency behavior.
@@ -46,12 +49,8 @@ type Config struct {
 	// LeaseDuration because the heartbeat renews the lease for the whole run.
 	HandlerTimeout time.Duration
 
-	// BatchSize is the maximum number of events claimed per poll. Each poll also
-	// claims no more than the free worker slots, so values above MaxWorkers are
-	// clamped to MaxWorkers.
-	BatchSize int
-
-	// MaxWorkers is the maximum number of handlers running concurrently.
+	// MaxWorkers is the maximum number of handlers running concurrently. Each
+	// poll claims at most the number of free slots.
 	MaxWorkers int
 }
 
@@ -69,10 +68,6 @@ func (c Config) withDefaults() Config {
 	if c.MaxWorkers <= 0 {
 		c.MaxWorkers = defaultMaxWorkers
 	}
-	if c.BatchSize <= 0 {
-		c.BatchSize = defaultBatchSize
-	}
-	c.BatchSize = min(c.BatchSize, c.MaxWorkers)
 	return c
 }
 
@@ -188,11 +183,11 @@ func (w *Worker) run(ctx context.Context) {
 }
 
 // Stop cancels the polling loop and waits for in-flight handlers to finish
-// until ctx expires. Handlers run for at most Config.HandlerTimeout, so ctx
-// should allow at least that long for a fully clean drain. Pass a fresh
-// context with a deadline, not one already canceled by a shutdown signal. If
-// ctx expires first, remaining events keep their leases and are reclaimed by
-// another worker once the leases lapse.
+// until ctx expires. A clean drain takes at most Config.HandlerTimeout plus
+// finalizeTimeout to record the result, so ctx should allow somewhat longer
+// than that. Pass a fresh context with a deadline, not one already canceled by
+// a shutdown signal. If ctx expires first, remaining events keep their leases
+// and are reclaimed by another worker once the leases lapse.
 func (w *Worker) Stop(ctx context.Context) {
 	if w.cancel == nil {
 		return
@@ -222,7 +217,7 @@ func (w *Worker) Stop(ctx context.Context) {
 func (w *Worker) deadLetterExhausted(ctx context.Context) {
 	n, err := w.repo.DeadLetterExhausted(ctx)
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
+		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "failed to dead-letter exhausted outbox events", "error", err)
 		}
 		return
@@ -240,15 +235,15 @@ func (w *Worker) drain(ctx context.Context) {
 	}
 }
 
-// poll claims up to the available concurrency slots (bounded by BatchSize) of
-// the registered event types and dispatches each event to its own goroutine. It
-// reports whether the claim was full, indicating more due events may be waiting.
+// poll claims up to the available concurrency slots of the registered event
+// types and dispatches each event to its own goroutine. It reports whether the
+// claim was full, indicating more due events may be waiting.
 func (w *Worker) poll(ctx context.Context) bool {
 	if len(w.types) == 0 {
 		return false
 	}
 
-	limit := min(w.cfg.BatchSize, cap(w.sem)-len(w.sem))
+	limit := cap(w.sem) - len(w.sem)
 	if limit <= 0 {
 		// All slots busy: leave backlog untouched so completions keep waking us.
 		return false
@@ -258,10 +253,15 @@ func (w *Worker) poll(ctx context.Context) bool {
 	// the database assigns the lease strictly after this instant.
 	claimStart := time.Now()
 
-	events, err := w.repo.ClaimPending(ctx, w.id, w.cfg.LeaseDuration, w.types, limit)
+	// Detached from shutdown: if the context were canceled mid-query the
+	// database could still commit the claim while we never see the rows,
+	// leaving events leased (and an attempt burned) for a full lease period.
+	claimCtx, cancelClaim := context.WithTimeout(context.WithoutCancel(ctx), claimTimeout)
+	events, err := w.repo.ClaimPending(claimCtx, w.id, w.cfg.LeaseDuration, w.types, limit)
+	cancelClaim()
 	if err != nil {
 		w.backlog.Store(false)
-		if !errors.Is(err, context.Canceled) {
+		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "failed to claim outbox events", "error", err)
 		}
 		return false
@@ -312,6 +312,11 @@ func (w *Worker) signalSlotFreed() {
 	}
 }
 
+// leaseOf returns the lease this worker holds on a freshly claimed event.
+func (w *Worker) leaseOf(e *Event) Lease {
+	return Lease{EventID: e.ID, WorkerID: w.id, Attempt: e.Attempts}
+}
+
 // releaseUnstarted releases leases for claimed events whose handlers never ran,
 // refunding the attempt counter.
 func (w *Worker) releaseUnstarted(ctx context.Context, events []*Event) {
@@ -319,9 +324,7 @@ func (w *Worker) releaseUnstarted(ctx context.Context, events []*Event) {
 	defer cancel()
 
 	for _, e := range events {
-		e.releaseLease(time.Now())
-
-		if err := w.repo.ReleaseLease(releaseCtx, e, w.id); err != nil {
+		if err := w.repo.ReleaseLease(releaseCtx, w.leaseOf(e)); err != nil {
 			w.logFinalizeError(releaseCtx, "failed to release unstarted outbox event", e, err)
 		}
 	}
@@ -337,6 +340,7 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 				"event_id", event.ID,
 				"event_type", event.Type,
 				"panic", r,
+				"stack", string(debug.Stack()),
 			)
 			w.handleFailure(ctx, event, fmt.Errorf("panic during execution: %v", r), true)
 		}
@@ -355,43 +359,54 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 
 	// Handlers run detached from shutdown so in-flight work drains. They are
 	// bounded by HandlerTimeout and canceled early if the lease is lost. The
-	// heartbeat keeps the lease alive for the whole run, so the timeout does
-	// not need to fit inside a single lease period.
+	// heartbeat keeps the lease alive while the task context is live, so the
+	// timeout does not need to fit inside a single lease period.
 	timeoutCtx, cancelTimeout := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.HandlerTimeout)
 	defer cancelTimeout()
 
 	taskCtx, cancelTask := context.WithCancelCause(timeoutCtx)
 	defer cancelTask(nil)
 
-	stopHeartbeat := w.startHeartbeat(ctx, event.ID, claimStart.Add(w.cfg.LeaseDuration), cancelTask)
+	stopHeartbeat := w.startHeartbeat(ctx, taskCtx, w.leaseOf(event), claimStart.Add(w.cfg.LeaseDuration), cancelTask)
 	defer stopHeartbeat() // covers a panicking handler
-	execErr := handler(taskCtx, event.Payload)
+	execErr := handler(taskCtx, event.Envelope)
 	stopHeartbeat() // no renew may race with finalization below
 
-	if errors.Is(context.Cause(taskCtx), ErrLeaseLost) {
+	leaseLost := errors.Is(context.Cause(taskCtx), ErrLeaseLost)
+
+	switch {
+	case execErr == nil:
+		// The work is done, so always try to record it. Finalizing is guarded by
+		// locked_by and the attempt number: if another claim owns the event the
+		// write matches nothing and is logged as a warning.
+		if leaseLost {
+			slog.WarnContext(ctx, "outbox lease lost but handler succeeded; attempting to record success",
+				"event_id", event.ID,
+				"event_type", event.Type,
+			)
+		}
+		w.handleSuccess(ctx, event)
+
+	case leaseLost:
+		// The failure was most likely caused by our own cancellation, and
+		// another worker may own the event now. Leave it to the lease.
 		slog.WarnContext(ctx, "outbox lease lost during execution; another worker may own the event",
 			"event_id", event.ID,
 			"event_type", event.Type,
+			"error", execErr,
 		)
-		return
-	}
 
-	if execErr != nil {
+	default:
 		w.handleFailure(ctx, event, execErr, isPermanent(execErr))
-		return
 	}
-
-	w.handleSuccess(ctx, event)
 }
 
-// handleSuccess marks event as processed and persists the state transition.
+// handleSuccess marks event as processed.
 func (w *Worker) handleSuccess(ctx context.Context, event *Event) {
-	event.markProcessed(time.Now())
-
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
 	defer cancel()
 
-	if err := w.repo.MarkProcessed(finalizeCtx, event, w.id); err != nil {
+	if err := w.repo.MarkProcessed(finalizeCtx, w.leaseOf(event)); err != nil {
 		w.logFinalizeError(finalizeCtx, "failed to mark outbox event as processed", event, err)
 		return
 	}
@@ -402,16 +417,22 @@ func (w *Worker) handleSuccess(ctx context.Context, event *Event) {
 	)
 }
 
-// handleFailure records event failure, scheduling a retry or dead-lettering
-// when permanent or attempts are exhausted. The outcome is logged only after it
-// has been persisted.
+// handleFailure records event failure. The database dead-letters the event when
+// the failure is permanent or attempts are exhausted, and otherwise schedules a
+// retry after a jittered backoff. The outcome is logged only after it has been
+// persisted.
 func (w *Worker) handleFailure(ctx context.Context, event *Event, execErr error, permanent bool) {
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
 	defer cancel()
 
-	event.markFailure(execErr, permanent, time.Now())
+	retryDelay := backoff(event.Attempts)
 
-	if err := w.repo.Fail(finalizeCtx, event, w.id); err != nil {
+	deadLettered, err := w.repo.Fail(finalizeCtx, w.leaseOf(event), Failure{
+		Err:        execErr,
+		Permanent:  permanent,
+		RetryDelay: retryDelay,
+	})
+	if err != nil {
 		w.logFinalizeError(finalizeCtx, "failed to record outbox failure state", event, err,
 			"handler_error", execErr,
 		)
@@ -427,24 +448,32 @@ func (w *Worker) handleFailure(ctx context.Context, event *Event, execErr error,
 		"error", execErr,
 	}
 
-	if event.IsDeadLetter() {
+	if deadLettered {
 		slog.ErrorContext(finalizeCtx, "outbox event dead-lettered", attrs...)
 		return
 	}
 
 	slog.WarnContext(finalizeCtx, "outbox event failed; retry scheduled",
-		append(attrs, "next_attempt_at", event.NextAttemptAt)...)
+		append(attrs, "retry_in", retryDelay.Round(time.Millisecond))...)
 }
 
-// startHeartbeat periodically renews the event's lease until stop is called.
-// leaseDeadline is the latest instant, on the local monotonic clock, that the
-// lease is known to remain valid; it is advanced after each successful renewal.
-// The heartbeat cancels the task via cancelTask if the lease is lost or renewals
-// fail past that deadline; a transient error just retries. stop is idempotent
-// and waits for the goroutine to exit (up to one in-flight renewal).
+// startHeartbeat periodically renews the lease until stop is called or taskCtx
+// ends. leaseDeadline is the latest instant, on the local monotonic clock, that
+// the lease is known to remain valid; it is advanced after each successful
+// renewal. The heartbeat cancels the task via cancelTask if the lease is lost or
+// renewals fail past that deadline; a transient error just retries.
+//
+// Renewal also stops once taskCtx ends (handler timeout or lease loss). A
+// handler that ignores its context therefore stops being renewed and its lease
+// lapses, instead of being held forever; the event is then retried, possibly
+// while the stuck run is still going, and the stuck run's late writes are
+// fenced out by the attempt number.
+//
+// stop is idempotent and waits for the goroutine to exit (up to one in-flight
+// renewal).
 func (w *Worker) startHeartbeat(
-	ctx context.Context,
-	eventID uuid.UUID,
+	ctx, taskCtx context.Context,
+	lease Lease,
 	leaseDeadline time.Time,
 	cancelTask context.CancelCauseFunc,
 ) (stop func()) {
@@ -461,6 +490,14 @@ func (w *Worker) startHeartbeat(
 			select {
 			case <-done:
 				return
+			case <-taskCtx.Done():
+				slog.ErrorContext(ctx, "outbox handler context ended; lease renewal stopped. "+
+					"A handler that ignores its context will lose the lease and the event may run again",
+					"event_id", lease.EventID,
+					"worker_id", w.id,
+					"cause", context.Cause(taskCtx),
+				)
+				return
 			case <-ticker.C:
 			}
 
@@ -469,7 +506,7 @@ func (w *Worker) startHeartbeat(
 			sentAt := time.Now()
 
 			renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewTimeout)
-			err := w.repo.RenewLease(renewCtx, eventID, w.id, w.cfg.LeaseDuration)
+			err := w.repo.RenewLease(renewCtx, lease, w.cfg.LeaseDuration)
 			cancel()
 
 			switch {
@@ -478,7 +515,7 @@ func (w *Worker) startHeartbeat(
 
 			case errors.Is(err, ErrLeaseLost) || time.Now().After(leaseDeadline):
 				slog.WarnContext(ctx, "outbox lease lost; cancelling task context",
-					"event_id", eventID,
+					"event_id", lease.EventID,
 					"worker_id", w.id,
 					"error", err,
 				)
@@ -491,7 +528,7 @@ func (w *Worker) startHeartbeat(
 
 			default:
 				slog.WarnContext(ctx, "failed to renew outbox lease; will retry",
-					"event_id", eventID,
+					"event_id", lease.EventID,
 					"worker_id", w.id,
 					"error", err,
 				)

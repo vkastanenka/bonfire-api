@@ -26,11 +26,32 @@ var dbErrors = db.ErrorMapper{
 	NotFound: ErrNotFound,
 }
 
+// Lease identifies one worker's claim on one event. Attempt is the event's
+// attempt count as returned by [Repository.ClaimPending]. Because every claim
+// increments it, it fences out stale holders: a run whose lease lapsed cannot
+// finalize or renew a newer claim, even one made by the same worker.
+type Lease struct {
+	EventID  uuid.UUID
+	WorkerID uuid.UUID
+	Attempt  int
+}
+
+// Failure describes how a failed execution is recorded by [Repository.Fail].
+type Failure struct {
+	// Err is stored (sanitized) as the event's last_error.
+	Err error
+	// Permanent dead-letters the event regardless of remaining attempts.
+	Permanent bool
+	// RetryDelay is how long to wait before the next attempt when the event is
+	// not dead-lettered. It is applied to the database clock.
+	RetryDelay time.Duration
+}
+
 // Repository persists and transitions outbox events in the database.
 //
-// Lease-sensitive operations (claim, renew, dead-letter sweep, cleanup) are
-// evaluated with the database clock so instances with skewed clocks cannot
-// reclaim each other's live leases.
+// All lease and state-transition timestamps (claim, renew, completion, failure,
+// retry scheduling, dead-letter sweep, cleanup) come from the database clock,
+// so instances with skewed clocks cannot reclaim each other's live leases.
 type Repository struct {
 	store *db.Store
 }
@@ -45,7 +66,7 @@ func (r *Repository) Create(ctx context.Context, e *Event) error {
 	err := r.store.OutboxEventCreate(ctx, db.OutboxEventCreateParams{
 		ID:            e.ID,
 		Type:          e.Type,
-		Payload:       e.Payload,
+		Payload:       e.Envelope,
 		CreatedAt:     e.CreatedAt,
 		UpdatedAt:     e.UpdatedAt,
 		NextAttemptAt: e.NextAttemptAt,
@@ -69,7 +90,7 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 		params[i] = db.OutboxEventCreateBatchParams{
 			ID:            e.ID,
 			Type:          e.Type,
-			Payload:       e.Payload,
+			Payload:       e.Envelope,
 			CreatedAt:     e.CreatedAt,
 			UpdatedAt:     e.UpdatedAt,
 			NextAttemptAt: e.NextAttemptAt,
@@ -97,8 +118,9 @@ func (r *Repository) DeadLetterExhausted(ctx context.Context) (int64, error) {
 }
 
 // ClaimPending leases up to limit due events of the given types to workerID for
-// leaseDuration. The attempt is counted here. Events of other types are left
-// untouched, so mixed-version fleets never dead-letter each other's events.
+// leaseDuration. The attempt is counted here, and the returned events carry the
+// incremented count (see [Lease]). Events of other types are left untouched, so
+// mixed-version fleets never dead-letter each other's events.
 func (r *Repository) ClaimPending(
 	ctx context.Context,
 	workerID uuid.UUID,
@@ -119,14 +141,13 @@ func (r *Repository) ClaimPending(
 	return eventsFromRows(rows), nil
 }
 
-// MarkProcessed persists completion for an event leased by workerID, or returns
-// ErrLeaseLost if the lease is no longer held. Expects e.markProcessed(at) to
-// have been called first.
-func (r *Repository) MarkProcessed(ctx context.Context, e *Event, workerID uuid.UUID) error {
+// MarkProcessed completes the leased event, or returns ErrLeaseLost if the
+// lease is no longer held.
+func (r *Repository) MarkProcessed(ctx context.Context, l Lease) error {
 	n, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
-		ID:       e.ID,
-		WorkerID: workerID,
-		Now:      e.UpdatedAt,
+		ID:       l.EventID,
+		WorkerID: l.WorkerID,
+		Attempt:  int32(l.Attempt),
 	})
 	if err != nil {
 		return dbErrors.Map(err)
@@ -135,37 +156,39 @@ func (r *Repository) MarkProcessed(ctx context.Context, e *Event, workerID uuid.
 	return leaseResult(n)
 }
 
-// Fail persists failure state for an event leased by workerID, or returns
-// ErrLeaseLost if the lease is no longer held. Expects e.markFailure(...) to
-// have been called first; the SQL also dead-letters on exhausted attempts as a
-// safety net.
-func (r *Repository) Fail(ctx context.Context, e *Event, workerID uuid.UUID) error {
-	n, err := r.store.OutboxEventFail(ctx, db.OutboxEventFailParams{
-		ID:            e.ID,
-		WorkerID:      workerID,
-		NextAttemptAt: e.NextAttemptAt,
-		LastError:     e.LastError,
-		Permanent:     e.IsDeadLetter(),
-		Now:           e.UpdatedAt,
+// Fail records a failed execution of the leased event, or returns ErrLeaseLost
+// if the lease is no longer held. The database decides the outcome: the event is
+// dead-lettered if f.Permanent is set or its attempts are exhausted, and
+// otherwise rescheduled after f.RetryDelay. deadLettered reports which happened.
+func (r *Repository) Fail(ctx context.Context, l Lease, f Failure) (deadLettered bool, err error) {
+	rows, err := r.store.OutboxEventFail(ctx, db.OutboxEventFailParams{
+		ID:                l.EventID,
+		WorkerID:          l.WorkerID,
+		Attempt:           int32(l.Attempt),
+		RetryDelaySeconds: f.RetryDelay.Seconds(),
+		LastError:         formatLastError(f.Err),
+		Permanent:         f.Permanent,
 	})
 	if err != nil {
-		return dbErrors.Map(err)
+		return false, dbErrors.Map(err)
 	}
 
-	return leaseResult(n)
+	// A guarded UPDATE that matched nothing returns no rows.
+	if len(rows) == 0 {
+		return false, ErrLeaseLost
+	}
+
+	return rows[0], nil
 }
 
-// RenewLease extends an active lease held by workerID for event id by
-// leaseDuration from the database's current time, or returns ErrLeaseLost if the
-// lease is expired or no longer held.
-func (r *Repository) RenewLease(
-	ctx context.Context,
-	id, workerID uuid.UUID,
-	leaseDuration time.Duration,
-) error {
+// RenewLease extends an active lease by leaseDuration from the database's
+// current time, or returns ErrLeaseLost if the lease is expired or no longer
+// held.
+func (r *Repository) RenewLease(ctx context.Context, l Lease, leaseDuration time.Duration) error {
 	n, err := r.store.OutboxEventRenewLease(ctx, db.OutboxEventRenewLeaseParams{
-		ID:           id,
-		WorkerID:     workerID,
+		ID:           l.EventID,
+		WorkerID:     l.WorkerID,
+		Attempt:      int32(l.Attempt),
 		LeaseSeconds: leaseDuration.Seconds(),
 	})
 	if err != nil {
@@ -175,14 +198,14 @@ func (r *Repository) RenewLease(
 	return leaseResult(n)
 }
 
-// ReleaseLease persists a released lease for workerID, or returns ErrLeaseLost
-// if the lease is no longer held. Expects e.releaseLease(at) to have been
-// called first.
-func (r *Repository) ReleaseLease(ctx context.Context, e *Event, workerID uuid.UUID) error {
+// ReleaseLease hands back an event that was claimed but never started, making
+// it due immediately and refunding the attempt. It returns ErrLeaseLost if the
+// lease is no longer held.
+func (r *Repository) ReleaseLease(ctx context.Context, l Lease) error {
 	n, err := r.store.OutboxEventReleaseLease(ctx, db.OutboxEventReleaseLeaseParams{
-		ID:       e.ID,
-		WorkerID: workerID,
-		Now:      e.UpdatedAt,
+		ID:       l.EventID,
+		WorkerID: l.WorkerID,
+		Attempt:  int32(l.Attempt),
 	})
 	if err != nil {
 		return dbErrors.Map(err)
@@ -249,8 +272,8 @@ func (r *Repository) OldestDueAge(ctx context.Context) (time.Duration, error) {
 }
 
 // leaseResult maps a guarded UPDATE's rows-affected count to ErrLeaseLost. Zero
-// rows means the locked_by guard no longer matched: the lease expired, was
-// reclaimed, or the event was already finalized.
+// rows means a guard no longer matched: the lease expired, was reclaimed, or the
+// event was already finalized.
 func leaseResult(rowsAffected int64) error {
 	if rowsAffected == 0 {
 		return ErrLeaseLost
@@ -264,7 +287,7 @@ func eventFromRow(row db.OutboxEvent) *Event {
 	return &Event{
 		ID:             row.ID,
 		Type:           row.Type,
-		Payload:        row.Payload,
+		Envelope:       row.Payload,
 		ProcessedAt:    row.ProcessedAt,
 		DeadLetteredAt: row.DeadLetteredAt,
 		Attempts:       int(row.Attempts),

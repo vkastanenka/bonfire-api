@@ -34,8 +34,9 @@
 //	janitor.Start(ctx)
 //
 //	// On shutdown, use a fresh context with a deadline (not the canceled signal
-//	// context), at least as long as Config.HandlerTimeout:
-//	shutdownCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+//	// context), longer than Config.HandlerTimeout plus a few seconds to record
+//	// results:
+//	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 //	defer cancel()
 //	worker.Stop(shutdownCtx)
 //	janitor.Stop(shutdownCtx)
@@ -44,8 +45,9 @@
 //
 // Delivery is at-least-once. Lease loss, lease expiry, crashes, handler
 // timeouts, and forced shutdowns all cause redelivery, so handlers must be
-// idempotent. Use a natural key or the event ID for deduplication of external
-// side effects.
+// idempotent. Use a natural key from the payload for deduplication of external
+// side effects. Handlers do not receive the event ID; if one needs it, add it
+// to [Metadata] in [New].
 //
 // There is no ordering guarantee across events, and none per aggregate. Events
 // are claimed roughly oldest-first, but concurrent workers, retries, and backoff
@@ -72,35 +74,43 @@
 // backed by PostgreSQL lease columns (locked_by, lease_expires_at,
 // next_attempt_at, attempts, processed_at, dead_lettered_at):
 //
-//   - Claiming: [Repository.ClaimPending] claims up to the available worker
-//     slots (bounded by [Config.BatchSize]) of the event types the worker has
-//     handlers for, sets locked_by and lease_expires_at, sets next_attempt_at to
-//     the lease deadline, and increments attempts.
+//   - Claiming: [Repository.ClaimPending] claims up to the free worker slots
+//     (Config.MaxWorkers minus running handlers) of the event types the worker
+//     has handlers for, sets locked_by and lease_expires_at, sets
+//     next_attempt_at to the lease deadline, and increments attempts. The claim
+//     runs on a context detached from shutdown, so a cancellation cannot strand
+//     a claim the database already committed.
 //   - Heartbeat: while a handler runs, [Worker] calls [Repository.RenewLease]
 //     periodically and cancels the handler's context with [ErrLeaseLost] if the
 //     lease is lost, or if renewals keep failing past the last known deadline.
+//     Renewal stops once the handler's context ends (timeout or lease loss), so
+//     a handler that ignores cancellation cannot hold an event forever.
+//   - Fencing: every write that finalizes or renews a lease matches both
+//     locked_by and the attempt number recorded at claim (a [Lease]). Since each
+//     claim increments attempts, a stale run cannot overwrite a newer claim,
+//     even one made by the same worker.
 //   - Completion: on success the event is marked processed and its lease is
-//     cleared. On failure it is dead-lettered if the error is permanent or
-//     attempts are exhausted; otherwise next_attempt_at is scheduled with
+//     cleared. On failure the database dead-letters it if the error is permanent
+//     or attempts are exhausted; otherwise next_attempt_at is scheduled with
 //     equal-jittered exponential backoff.
 //   - Exhausted leases: once per poll interval, [Repository.DeadLetterExhausted]
 //     dead-letters events that were claimed on their final attempt but never
 //     finalized (the worker crashed or the lease expired) once their lease
 //     deadline has passed.
 //
-// Lease timing (claim, renewal, expiry, and the dead-letter sweep) is evaluated
+// Lease timing and every state-transition timestamp (claim, renewal, completion,
+// failure, retry scheduling, the dead-letter sweep, and cleanup) are evaluated
 // with the database clock, so instances with skewed clocks cannot reclaim each
-// other's live leases. Within a worker, the heartbeat tracks the lease deadline
-// on its own monotonic clock, measured conservatively before each database call.
-// Retry scheduling and audit timestamps still use application time; skew there
-// only shifts when a retry becomes due.
+// other's live leases. Only the timestamps set when an event is created use
+// application time. Within a worker, the heartbeat tracks the lease deadline on
+// its own monotonic clock, measured conservatively before each database call.
 //
 // # Retries and fatal errors
 //
 // Handler errors are retried with equal-jittered exponential backoff in
 // [capped/2, capped), where the first retry waits between 1s and 2s, and the
-// cap is 15m, up to the event's MaxAttempts (3 by default; the database has no
-// default).
+// cap is 15m, up to the event's MaxAttempts (8 by default, which spans roughly
+// two to four minutes of retries; the database has no default).
 //
 // Wrap or return [ErrFatal] from a handler, or let [BindHandler] return
 // [ErrInvalidPayload], to mark an error as non-retryable. Panics in a handler
@@ -159,11 +169,16 @@
 // crashing worker from leaving an event with zero attempts and retrying it
 // forever; releasing an event before execution starts refunds the attempt.
 //
+// Fence with the attempt number. locked_by identifies a worker process, not a
+// single claim, so it alone cannot tell a stale run from a fresh claim by the
+// same process. Matching the attempt number as well can.
+//
 // Independent handler timeout. [Config.HandlerTimeout] bounds each handler run
 // and is deliberately decoupled from [Config.LeaseDuration]. The lease stays
 // short so events held by a crashed worker are reclaimed quickly, while the
 // heartbeat keeps it alive for as long as the handler is healthy. A hung handler
-// is canceled by the timeout while this worker still owns the event.
+// is canceled by the timeout while this worker still owns the event; renewal
+// then stops so the lease can lapse.
 //
 // Claim by type. Filtering claims by registered handler types makes mixed-version
 // fleets safe without relying on deploy ordering.
@@ -171,6 +186,10 @@
 // Equal jitter over full jitter. Backoff picks from [capped/2, capped) rather
 // than [0, capped) to avoid near-zero retry loops while still spreading retries
 // across workers.
+//
+// One decider for failure. The database decides between retry and dead-letter
+// (permanent or exhausted), and reports the outcome back, so the rule lives in
+// one place.
 //
 // Panic on misuse. [Worker.RegisterHandler] panics on duplicate registration or
 // registration after Start, and [Worker.Start] panics if called twice, because
@@ -185,17 +204,17 @@
 // Register all handlers before [Worker.Start]. The handler map and type list are
 // read concurrently afterwards.
 //
-// Pass a fresh shutdown context to [Worker.Stop] with a deadline of at least
-// [Config.HandlerTimeout]. A context already canceled by a signal returns
-// immediately and abandons in-flight work.
+// Pass a fresh shutdown context to [Worker.Stop] with a deadline longer than
+// [Config.HandlerTimeout] plus a few seconds. A context already canceled by a
+// signal returns immediately and abandons in-flight work.
 //
 // Handlers must honor their context. A handler that ignores cancellation holds
-// its worker slot until it returns, even after the timeout fires.
-//
-// [Config.BatchSize] is clamped to [Config.MaxWorkers], because each poll claims
-// no more than the free slots.
+// its worker slot until it returns. Once the timeout fires its lease is no
+// longer renewed, so the event can be retried (and run concurrently with the
+// stuck call) after the lease lapses.
 //
 // Lease loss during execution. When a handler's context is canceled with
-// [ErrLeaseLost], the worker logs a warning and returns without overwriting
-// another worker's state.
+// [ErrLeaseLost], the worker logs a warning. If the handler still succeeded it
+// tries to record the result (a no-op if another worker owns the event);
+// otherwise it returns without overwriting another worker's state.
 package outbox

@@ -20,9 +20,11 @@ var (
 )
 
 const (
-	// defaultMaxAttempts is the attempt budget for new events. The database has
-	// no default for max_attempts, so this is the single source of truth.
-	defaultMaxAttempts = 3
+	// defaultMaxAttempts is the attempt budget for new events. With the backoff
+	// below, 8 attempts give roughly two to four minutes of retries, enough to
+	// ride out a brief downstream outage or a restart. The database has no
+	// default for max_attempts, so this is the single source of truth.
+	defaultMaxAttempts = 8
 
 	// maxLastErrorLen mirrors the last_error CHECK constraint.
 	maxLastErrorLen = 4096
@@ -56,10 +58,15 @@ type Envelope[T any] struct {
 
 // Event is a single outbox record: a unit of deferred work persisted in the same
 // transaction as the state change that caused it.
+//
+// Event is plain data. State transitions (processed, failed, released) are
+// applied by the [Repository] in SQL, never by mutating an Event in memory.
 type Event struct {
-	ID             uuid.UUID
-	Type           string
-	Payload        []byte
+	ID   uuid.UUID
+	Type string
+	// Envelope is the JSON-encoded [Envelope] holding metadata and the typed
+	// payload. It is stored in the payload column.
+	Envelope       []byte
 	ProcessedAt    *time.Time
 	DeadLetteredAt *time.Time
 	Attempts       int
@@ -92,7 +99,7 @@ func New[T any](eventType string, metadata Metadata, payload T, now time.Time) (
 	return &Event{
 		ID:            id,
 		Type:          eventType,
-		Payload:       envBytes,
+		Envelope:      envBytes,
 		MaxAttempts:   defaultMaxAttempts,
 		NextAttemptAt: now,
 		CreatedAt:     now,
@@ -100,64 +107,14 @@ func New[T any](eventType string, metadata Metadata, payload T, now time.Time) (
 	}, nil
 }
 
-// IsDeadLetter reports whether the event has been moved to the dead letter state.
-func (e *Event) IsDeadLetter() bool { return e.DeadLetteredAt != nil }
-
-// AttemptsExhausted reports whether the event has reached or exceeded MaxAttempts.
-func (e *Event) AttemptsExhausted() bool { return e.Attempts >= e.MaxAttempts }
-
-// markProcessed completes the event and clears the lease.
-func (e *Event) markProcessed(at time.Time) {
-	e.ProcessedAt = &at
-	e.clearLease()
-	e.touch(at)
-}
-
-// markFailure records the error and releases the lease. The event is dead lettered
-// if the error is permanent or attempts are used up. If not, the retry is scheduled
-// with exponential backoff.
-func (e *Event) markFailure(execErr error, permanent bool, at time.Time) {
-	e.LastError = formatLastError(execErr)
-	e.clearLease()
-
-	if permanent || e.AttemptsExhausted() {
-		e.DeadLetteredAt = &at
-	} else {
-		e.NextAttemptAt = at.Add(backoff(e.Attempts))
-	}
-	e.touch(at)
-}
-
-// releaseLease is for events that were claimed but never started. The attempt is
-// refunded because the handler never ran.
-func (e *Event) releaseLease(at time.Time) {
-	e.Attempts = max(e.Attempts-1, 0)
-	e.NextAttemptAt = at
-	e.clearLease()
-	e.touch(at)
-}
-
-// clearLease removes worker ownership and lease expiration from the event.
-func (e *Event) clearLease() {
-	e.LockedBy = nil
-	e.LeaseExpiresAt = nil
-}
-
-// touch updates UpdatedAt to at.
-func (e *Event) touch(at time.Time) { e.UpdatedAt = at }
-
-// backoff returns an equal-jittered exponential backoff in [capped/2, capped),
-// scaled by attempts and capped at maxBackoff.
+// backoff returns an equal-jittered exponential delay in [capped/2, capped),
+// where capped is baseBackoff doubled per attempt, limited to maxBackoff. The
+// shift is bounded so the duration cannot overflow, and capped is always at
+// least 2*baseBackoff, so half is always positive.
 func backoff(attempts int) time.Duration {
-	d := baseBackoff << min(max(attempts, 1), 30)
-	capped := min(d, maxBackoff)
-	if capped <= 0 {
-		return 0
-	}
+	capped := min(baseBackoff<<min(max(attempts, 1), 30), maxBackoff)
 	half := capped / 2
-	if half <= 0 {
-		return 0
-	}
+
 	return half + time.Duration(rand.Int64N(int64(half)))
 }
 

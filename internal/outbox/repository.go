@@ -3,7 +3,9 @@ package outbox
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"bonfire-api/internal/db"
 	"bonfire-api/internal/errs"
@@ -19,6 +21,11 @@ var (
 	// expired, was reclaimed by another worker, or the event was already finalized.
 	// It never crosses an API boundary, so it is a plain sentinel.
 	ErrLeaseLost = errors.New("outbox: lease lost")
+)
+
+var (
+	// Maximum last error length for db constraint
+	maxLastErrorLen = 4096
 )
 
 // dbErrors maps database driver errors into domain and errs errors.
@@ -66,7 +73,7 @@ func (r *Repository) Create(ctx context.Context, e *Event) error {
 	err := r.store.OutboxEventCreate(ctx, db.OutboxEventCreateParams{
 		ID:            e.ID,
 		Type:          e.Type,
-		Payload:       e.Envelope,
+		Payload:       e.Payload,
 		UpdatedAt:     e.UpdatedAt,
 		NextAttemptAt: e.NextAttemptAt,
 		MaxAttempts:   int32(e.MaxAttempts),
@@ -89,7 +96,7 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 		params[i] = db.OutboxEventCreateBatchParams{
 			ID:            e.ID,
 			Type:          e.Type,
-			Payload:       e.Envelope,
+			Payload:       e.Payload,
 			UpdatedAt:     e.UpdatedAt,
 			NextAttemptAt: e.NextAttemptAt,
 			MaxAttempts:   int32(e.MaxAttempts),
@@ -283,7 +290,7 @@ func eventFromRow(row db.OutboxEvent) *Event {
 	return &Event{
 		ID:             row.ID,
 		Type:           row.Type,
-		Envelope:       row.Payload,
+		Payload:        row.Payload,
 		ProcessedAt:    row.ProcessedAt,
 		DeadLetteredAt: row.DeadLetteredAt,
 		Attempts:       int(row.Attempts),
@@ -387,6 +394,25 @@ func (r *Repository) RequeueDeadLetteredByType(ctx context.Context, eventType st
 	}
 
 	return n, nil
+}
+
+// formatLastError produces a value that satisfies the last_error CHECK constraint:
+// non-blank, valid UTF-8, no NUL bytes, at most maxLastErrorLen characters.
+func formatLastError(err error) *string {
+	if err == nil {
+		return nil
+	}
+
+	s := strings.ToValidUTF8(err.Error(), "\uFFFD")
+	s = strings.ReplaceAll(s, "\x00", "")
+	if strings.TrimSpace(s) == "" {
+		s = "unknown error"
+	}
+
+	if utf8.RuneCountInString(s) > maxLastErrorLen {
+		s = string([]rune(s)[:maxLastErrorLen-3]) + "..."
+	}
+	return &s
 }
 
 // optionalString maps "" to nil so a SQL filter treats it as "no filter".

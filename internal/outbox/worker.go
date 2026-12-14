@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,12 @@ const (
 	// cancelGrace is how long a timed-out handler has to return before it is
 	// reported as ignoring its context.
 	cancelGrace = time.Second
+)
+
+// Backoff bounds for retrying failed outbox events.
+const (
+	baseBackoff = time.Second
+	maxBackoff  = 15 * time.Minute
 )
 
 // Config controls Worker polling, leasing, and concurrency behavior.
@@ -385,7 +392,7 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 
 	stopHeartbeat := w.startHeartbeat(ctx, taskCtx, w.leaseOf(event), claimStart.Add(w.cfg.LeaseDuration), cancelTask)
 	defer stopHeartbeat() // covers a panicking handler
-	execErr := handler(taskCtx, event.Envelope)
+	execErr := handler(taskCtx, event.Payload)
 	stopHeartbeat() // no renew may race with finalization below
 
 	leaseLost := errors.Is(context.Cause(taskCtx), ErrLeaseLost)
@@ -565,6 +572,17 @@ func (w *Worker) startHeartbeat(
 			<-exited
 		})
 	}
+}
+
+// backoff returns an equal-jittered exponential delay in [capped/2, capped),
+// where capped is baseBackoff doubled per attempt, limited to maxBackoff. The
+// shift is bounded so the duration cannot overflow, and capped is always at
+// least 2*baseBackoff, so half is always positive.
+func backoff(attempts int) time.Duration {
+	capped := min(baseBackoff<<min(max(attempts, 1), 30), maxBackoff)
+	half := capped / 2
+
+	return half + time.Duration(rand.Int64N(int64(half)))
 }
 
 // logFinalizeError logs a state-transition write error, downgrading ErrLeaseLost

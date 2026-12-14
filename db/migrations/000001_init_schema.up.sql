@@ -50,6 +50,7 @@ CREATE TABLE user_email_update_requests(
 CREATE TABLE outbox_events(
     id uuid PRIMARY KEY,
     locked_by uuid,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     lease_expires_at timestamptz,
@@ -68,6 +69,10 @@ CREATE TABLE outbox_events(
 CREATE INDEX idx_outbox_events_claim ON outbox_events(next_attempt_at, id)
 WHERE
     processed_at IS NULL AND dead_lettered_at IS NULL;
+
+CREATE INDEX idx_outbox_events_dead ON outbox_events(dead_lettered_at)
+WHERE
+    dead_lettered_at IS NOT NULL;
 
 CREATE INDEX idx_outbox_events_cleanup ON outbox_events(processed_at, id)
 WHERE

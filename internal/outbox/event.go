@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"bonfire-api/internal/errs"
 	"encoding/json"
 	"time"
 	"unicode/utf8"
@@ -8,11 +9,17 @@ import (
 	"github.com/google/uuid"
 )
 
+var (
+	ErrIDGenerateFailed  = errs.Internal("OUTBOX_EVENT_ID_GENERATE_FAILED", "Failed to generate outbox event ID.")
+	ErrJSONMarshalFailed = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
+)
+
 type Event struct {
 	ID             uuid.UUID
 	Type           string
 	Payload        json.RawMessage
 	ProcessedAt    *time.Time
+	DeadLetteredAt *time.Time
 	Attempts       int
 	MaxAttempts    int
 	NextAttemptAt  time.Time
@@ -29,11 +36,12 @@ func New[T any](
 	payload T,
 	now time.Time,
 ) (*Event, error) {
+	errMetadata := map[string]string{"event_type": eventType}
+
 	id, err := uuid.NewV7()
 	if err != nil {
-		return nil, ErrIDGenerateFailed().
-			Meta("event_type", eventType).
-			Wrap(err)
+		return nil, ErrIDGenerateFailed.
+			With(errs.Config{Metadata: errMetadata, Cause: err})
 	}
 
 	env := Envelope[T]{
@@ -43,9 +51,8 @@ func New[T any](
 
 	envBytes, err := json.Marshal(env)
 	if err != nil {
-		return nil, ErrJSONMarshalFailed().
-			Meta("event_type", eventType).
-			Wrap(err)
+		return nil, ErrJSONMarshalFailed.
+			With(errs.Config{Metadata: errMetadata, Cause: err})
 	}
 
 	return &Event{
@@ -58,36 +65,6 @@ func New[T any](
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}, nil
-}
-
-func ReconstituteEvent(
-	id uuid.UUID,
-	eventType string,
-	payload json.RawMessage,
-	processedAt *time.Time,
-	attempts int,
-	maxAttempts int,
-	nextAttemptAt time.Time,
-	lastError *string,
-	lockedBy *uuid.UUID,
-	leaseExpiresAt *time.Time,
-	createdAt time.Time,
-	updatedAt time.Time,
-) *Event {
-	return &Event{
-		ID:             id,
-		Type:           eventType,
-		Payload:        payload,
-		ProcessedAt:    processedAt,
-		Attempts:       attempts,
-		MaxAttempts:    maxAttempts,
-		NextAttemptAt:  nextAttemptAt,
-		LastError:      lastError,
-		LockedBy:       lockedBy,
-		LeaseExpiresAt: leaseExpiresAt,
-		CreatedAt:      createdAt,
-		UpdatedAt:      updatedAt,
-	}
 }
 
 func (e *Event) IsProcessed() bool  { return e.ProcessedAt != nil }

@@ -4,9 +4,7 @@ INSERT INTO user_passwords(user_id, password_hash, updated_at)
 
 -- name: UserPasswordGet :one
 SELECT
-    user_id,
-    password_hash,
-    updated_at
+    user_passwords.*
 FROM
     user_passwords
 WHERE

@@ -2,49 +2,88 @@ package user
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/pkg/crypto"
 
 	"github.com/google/uuid"
 )
 
+var (
+	fieldViolationReasonUnchanged = "UNCHANGED"
+)
+
+var ErrEmailUnchanged = errs.InvalidArgument("USER_EMAIL_UNCHANGED", "This is already your email.").WithDetails(
+	errs.NewBadRequest(errs.NewFieldViolation("email", "This is already your email.", fieldViolationReasonUnchanged)),
+)
+
 type Service struct {
 	repo *Repository
+	tx   Tx
 }
 
 func NewService(
 	repo *Repository,
+	tx Tx,
 
 ) *Service {
 	return &Service{
 		repo: repo,
+		tx:   tx,
 	}
 }
 
-type UpdateEmailParams struct {
+type RequestEmailUpdate struct {
 	UserID   uuid.UUID
 	Password string
 	NewEmail string
 }
 
-func (s *Service) UpdateEmail(ctx context.Context, p UpdateEmailParams) (*User, error) {
+func (s *Service) RequestEmailUpdate(ctx context.Context, p RequestEmailUpdate) error {
 	u, err := s.fetchAndAuthenticate(ctx, p.UserID, p.Password)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	if u.Email == p.NewEmail {
-		return u, nil
+	if strings.EqualFold(u.Email, p.NewEmail) {
+		return ErrEmailUnchanged
 	}
 
-	u, err = s.repo.UpdateEmail(ctx, p.UserID, p.NewEmail, time.Now())
+	now := time.Now()
+	// token, hash := crypto.NewToken()
+	_, hash := crypto.NewToken()
+	req := NewEmailUpdateRequest(p.UserID, p.NewEmail, hash, now)
+
+	err = s.tx.ExecTx(ctx, func(txCtx context.Context) error {
+		err = s.repo.EmailUpdateRequestUpsert(txCtx, req)
+		if err != nil {
+			return err
+		}
+
+		// TODO: Create outbox event for old email
+		// TODO: Create outbox event for new email
+
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	return u, nil
+	return nil
+}
+
+func (s *Service) ConfirmEmailUpdate(ctx context.Context, token string) error {
+	hash := crypto.HashToken(token)
+
+	_, err := s.repo.EmailUpdateRequestConfirm(ctx, hash, time.Now())
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 type UpdateUsernameParams struct {

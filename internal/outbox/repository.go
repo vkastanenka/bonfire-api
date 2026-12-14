@@ -67,7 +67,6 @@ func (r *Repository) Create(ctx context.Context, e *Event) error {
 		ID:            e.ID,
 		Type:          e.Type,
 		Payload:       e.Envelope,
-		CreatedAt:     e.CreatedAt,
 		UpdatedAt:     e.UpdatedAt,
 		NextAttemptAt: e.NextAttemptAt,
 		MaxAttempts:   int32(e.MaxAttempts),
@@ -91,7 +90,6 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 			ID:            e.ID,
 			Type:          e.Type,
 			Payload:       e.Envelope,
-			CreatedAt:     e.CreatedAt,
 			UpdatedAt:     e.UpdatedAt,
 			NextAttemptAt: e.NextAttemptAt,
 			MaxAttempts:   int32(e.MaxAttempts),
@@ -105,16 +103,30 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 	return nil
 }
 
+// ExhaustedEvent identifies an event dead-lettered by
+// [Repository.DeadLetterExhausted].
+type ExhaustedEvent struct {
+	ID       uuid.UUID
+	Type     string
+	Attempts int
+}
+
 // DeadLetterExhausted dead-letters events that were claimed on their final
-// attempt but never finalized (worker crash or lease expiry). It is not filtered
-// by event type, since it acts on attempt exhaustion regardless of handler.
-func (r *Repository) DeadLetterExhausted(ctx context.Context) (int64, error) {
-	n, err := r.store.OutboxEventDeadLetterExhausted(ctx)
+// attempt but never finalized (worker crash, lease expiry, or a lost result
+// write) and returns them. It is not filtered by event type, since it acts on
+// attempt exhaustion regardless of handler.
+func (r *Repository) DeadLetterExhausted(ctx context.Context) ([]ExhaustedEvent, error) {
+	rows, err := r.store.OutboxEventDeadLetterExhausted(ctx)
 	if err != nil {
-		return 0, dbErrors.Map(err)
+		return nil, dbErrors.Map(err)
 	}
 
-	return n, nil
+	out := make([]ExhaustedEvent, len(rows))
+	for i, row := range rows {
+		out[i] = ExhaustedEvent{ID: row.ID, Type: row.Type, Attempts: int(row.Attempts)}
+	}
+
+	return out, nil
 }
 
 // ClaimPending leases up to limit due events of the given types to workerID for
@@ -214,22 +226,6 @@ func (r *Repository) ReleaseLease(ctx context.Context, l Lease) error {
 	return leaseResult(n)
 }
 
-// RequeueDeadLetter gives a dead-lettered event a fresh set of attempts, due
-// immediately (admin/manual use). It returns ErrNotFound if the event does not
-// exist or is not dead-lettered.
-func (r *Repository) RequeueDeadLetter(ctx context.Context, id uuid.UUID) error {
-	n, err := r.store.OutboxEventRequeueDeadLetter(ctx, id)
-	if err != nil {
-		return dbErrors.Map(err)
-	}
-
-	if n == 0 {
-		return ErrNotFound
-	}
-
-	return nil
-}
-
 // DeleteProcessedBatch deletes up to limit events processed more than retention
 // ago (by database time), returning the number of deleted rows. Rows locked by
 // another instance's concurrent cleanup are skipped.
@@ -296,7 +292,6 @@ func eventFromRow(row db.OutboxEvent) *Event {
 		LastError:      row.LastError,
 		LockedBy:       row.LockedBy,
 		LeaseExpiresAt: row.LeaseExpiresAt,
-		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
 }
@@ -308,4 +303,97 @@ func eventsFromRows(rows []db.OutboxEvent) []*Event {
 		events[i] = eventFromRow(row)
 	}
 	return events
+}
+
+// ErrEventTypeRequired is returned by bulk operations that must be scoped to a
+// single event type.
+var ErrEventTypeRequired = errors.New("outbox: event type is required")
+
+// DeadLetter summarizes a dead-lettered event for operators. The payload is
+// intentionally omitted because it may contain personal data; inspect it
+// directly in the database if triage truly needs it.
+type DeadLetter struct {
+	ID             uuid.UUID
+	Type           string
+	Attempts       int
+	MaxAttempts    int
+	LastError      *string
+	DeadLetteredAt *time.Time
+}
+
+// ListDeadLettered returns up to limit dead-lettered events, newest first. An
+// empty eventType matches every type.
+func (r *Repository) ListDeadLettered(ctx context.Context, eventType string, limit int) ([]DeadLetter, error) {
+	rows, err := r.store.OutboxEventListDeadLettered(ctx, db.OutboxEventListDeadLetteredParams{
+		EventType: optionalString(eventType),
+		LimitVal:  int32(limit),
+	})
+	if err != nil {
+		return nil, dbErrors.Map(err)
+	}
+
+	out := make([]DeadLetter, len(rows))
+	for i, row := range rows {
+		out[i] = DeadLetter{
+			ID:             row.ID,
+			Type:           row.Type,
+			Attempts:       int(row.Attempts),
+			MaxAttempts:    int(row.MaxAttempts),
+			LastError:      row.LastError,
+			DeadLetteredAt: row.DeadLetteredAt,
+		}
+	}
+
+	return out, nil
+}
+
+// CountDeadLettered returns how many events are dead-lettered. An empty
+// eventType counts every type.
+func (r *Repository) CountDeadLettered(ctx context.Context, eventType string) (int64, error) {
+	n, err := r.store.OutboxEventCountDeadLettered(ctx, optionalString(eventType))
+	if err != nil {
+		return 0, dbErrors.Map(err)
+	}
+
+	return n, nil
+}
+
+// RequeueDeadLetter gives one dead-lettered event a fresh set of attempts, due
+// immediately. It returns ErrNotFound if no dead-lettered event has that ID.
+func (r *Repository) RequeueDeadLetter(ctx context.Context, id uuid.UUID) error {
+	n, err := r.store.OutboxEventRequeueDeadLetter(ctx, id)
+	if err != nil {
+		return dbErrors.Map(err)
+	}
+
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+// RequeueDeadLetteredByType gives every dead-lettered event of eventType a fresh
+// set of attempts, due immediately, and returns how many were requeued. The type
+// is required so a bulk requeue is always an explicit, scoped decision.
+func (r *Repository) RequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error) {
+	if eventType == "" {
+		return 0, ErrEventTypeRequired
+	}
+
+	n, err := r.store.OutboxEventRequeueDeadLetteredByType(ctx, eventType)
+	if err != nil {
+		return 0, dbErrors.Map(err)
+	}
+
+	return n, nil
+}
+
+// optionalString maps "" to nil so a SQL filter treats it as "no filter".
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+
+	return &s
 }

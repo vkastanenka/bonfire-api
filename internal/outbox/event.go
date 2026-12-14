@@ -21,10 +21,10 @@ var (
 
 const (
 	// defaultMaxAttempts is the attempt budget for new events. With the backoff
-	// below, 8 attempts give roughly two to four minutes of retries, enough to
-	// ride out a brief downstream outage or a restart. The database has no
+	// below, 12 attempts span roughly 25 to 50 minutes of retries, enough to
+	// ride out a typical outage at an external provider. The database has no
 	// default for max_attempts, so this is the single source of truth.
-	defaultMaxAttempts = 8
+	defaultMaxAttempts = 12
 
 	// maxLastErrorLen mirrors the last_error CHECK constraint.
 	maxLastErrorLen = 4096
@@ -38,6 +38,9 @@ const (
 
 // Metadata contains contextual information attached to outbox events.
 type Metadata struct {
+	// EventID is the outbox event's ID, set by [New]. It is stable across
+	// retries and requeues, so it works as an idempotency key for external APIs.
+	EventID uuid.UUID  `json:"eventId"`
 	TraceID string     `json:"traceId"`
 	UserID  *uuid.UUID `json:"userId,omitempty"`
 }
@@ -75,7 +78,6 @@ type Event struct {
 	LastError      *string
 	LockedBy       *uuid.UUID
 	LeaseExpiresAt *time.Time
-	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
 
@@ -90,6 +92,8 @@ func New[T any](eventType string, metadata Metadata, payload T, now time.Time) (
 			With(errs.Config{Metadata: errMetadata, Cause: err})
 	}
 
+	metadata.EventID = id
+
 	envBytes, err := json.Marshal(Envelope[T]{Metadata: metadata, Payload: payload})
 	if err != nil {
 		return nil, ErrJSONMarshalFailed.
@@ -102,7 +106,6 @@ func New[T any](eventType string, metadata Metadata, payload T, now time.Time) (
 		Envelope:      envBytes,
 		MaxAttempts:   defaultMaxAttempts,
 		NextAttemptAt: now,
-		CreatedAt:     now,
 		UpdatedAt:     now,
 	}, nil
 }

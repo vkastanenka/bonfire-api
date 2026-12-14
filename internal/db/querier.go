@@ -30,9 +30,10 @@ type Querier interface {
 	DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error)
 	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
+	OutboxEventCountDeadLettered(ctx context.Context, eventType *string) (int64, error)
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
 	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
-	OutboxEventDeadLetterExhausted(ctx context.Context) (int64, error)
+	OutboxEventDeadLetterExhausted(ctx context.Context) ([]OutboxEventDeadLetterExhaustedRow, error)
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
 	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
 	// OutboxEventFail is the single place that decides between retry and
@@ -41,6 +42,7 @@ type Querier interface {
 	// lost lease surfaces as zero rows (no driver-specific "no rows" error) while a
 	// successful write returns exactly one row reporting the outcome.
 	OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) ([]bool, error)
+	OutboxEventListDeadLettered(ctx context.Context, arg OutboxEventListDeadLetteredParams) ([]OutboxEventListDeadLetteredRow, error)
 	// Every statement below that finalizes or extends a lease is guarded by both
 	// locked_by and attempts. Claiming increments attempts, so the attempt number
 	// acts as a fencing token: a stale run in the same worker process cannot touch
@@ -49,7 +51,12 @@ type Querier interface {
 	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
 	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
+	// Dead-lettered rows hold no lease, so requeueing cannot race with a worker's
+	// claim. last_error is kept as history until the next failure overwrites it.
 	OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error)
+	// Bulk version of OutboxEventRequeueDeadLetter, for "I shipped the fix, retry
+	// everything of this type". Throughput stays bounded by the worker's MaxWorkers.
+	OutboxEventRequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error)
 	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)
 	RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error)

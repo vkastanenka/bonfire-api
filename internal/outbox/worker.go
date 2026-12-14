@@ -31,6 +31,14 @@ const (
 	claimTimeout    = 5 * time.Second
 	renewTimeout    = 2 * time.Second
 	finalizeTimeout = 5 * time.Second
+
+	// minLeaseDuration keeps the lease comfortably longer than the one-second
+	// floor on the heartbeat interval.
+	minLeaseDuration = 3 * time.Second
+
+	// cancelGrace is how long a timed-out handler has to return before it is
+	// reported as ignoring its context.
+	cancelGrace = time.Second
 )
 
 // Config controls Worker polling, leasing, and concurrency behavior.
@@ -42,7 +50,8 @@ type Config struct {
 
 	// LeaseDuration is how long a claim lasts without renewal. Keep it short so
 	// events held by a crashed worker are reclaimed quickly; the heartbeat keeps
-	// it alive while a handler is healthy.
+	// it alive while a handler is healthy. Values below three seconds are raised
+	// to three seconds.
 	LeaseDuration time.Duration
 
 	// HandlerTimeout bounds a single handler execution. It is independent of
@@ -54,7 +63,8 @@ type Config struct {
 	MaxWorkers int
 }
 
-// withDefaults returns a copy of c with non-positive fields replaced by defaults.
+// withDefaults returns a copy of c with non-positive fields replaced by defaults
+// and LeaseDuration raised to its minimum.
 func (c Config) withDefaults() Config {
 	if c.PollInterval <= 0 {
 		c.PollInterval = defaultPollInterval
@@ -62,6 +72,7 @@ func (c Config) withDefaults() Config {
 	if c.LeaseDuration <= 0 {
 		c.LeaseDuration = defaultLeaseDuration
 	}
+	c.LeaseDuration = max(c.LeaseDuration, minLeaseDuration)
 	if c.HandlerTimeout <= 0 {
 		c.HandlerTimeout = defaultHandlerTimeout
 	}
@@ -213,9 +224,9 @@ func (w *Worker) Stop(ctx context.Context) {
 }
 
 // deadLetterExhausted dead-letters events that used their final attempt and
-// never finalized.
+// never finalized, logging each one like any other dead-letter.
 func (w *Worker) deadLetterExhausted(ctx context.Context) {
-	n, err := w.repo.DeadLetterExhausted(ctx)
+	events, err := w.repo.DeadLetterExhausted(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "failed to dead-letter exhausted outbox events", "error", err)
@@ -223,8 +234,13 @@ func (w *Worker) deadLetterExhausted(ctx context.Context) {
 		return
 	}
 
-	if n > 0 {
-		slog.WarnContext(ctx, "dead-lettered outbox events that exhausted their attempts", "count", n)
+	for _, e := range events {
+		slog.ErrorContext(ctx, "outbox event dead-lettered",
+			"event_id", e.ID,
+			"event_type", e.Type,
+			"attempt", e.Attempts,
+			"error", "lease expired on final attempt",
+		)
 	}
 }
 
@@ -491,12 +507,18 @@ func (w *Worker) startHeartbeat(
 			case <-done:
 				return
 			case <-taskCtx.Done():
-				slog.ErrorContext(ctx, "outbox handler context ended; lease renewal stopped. "+
-					"A handler that ignores its context will lose the lease and the event may run again",
-					"event_id", lease.EventID,
-					"worker_id", w.id,
-					"cause", context.Cause(taskCtx),
-				)
+				// Only the timeout reaches here: lease loss cancels and returns
+				// below. A handler that honors its context returns promptly.
+				select {
+				case <-done:
+				case <-time.After(cancelGrace):
+					slog.ErrorContext(ctx, "outbox handler ignored cancellation; lease renewal stopped "+
+						"and the event may run again",
+						"event_id", lease.EventID,
+						"worker_id", w.id,
+						"cause", context.Cause(taskCtx),
+					)
+				}
 				return
 			case <-ticker.C:
 			}

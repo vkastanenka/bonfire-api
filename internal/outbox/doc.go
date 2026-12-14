@@ -46,8 +46,9 @@
 // Delivery is at-least-once. Lease loss, lease expiry, crashes, handler
 // timeouts, and forced shutdowns all cause redelivery, so handlers must be
 // idempotent. Use a natural key from the payload for deduplication of external
-// side effects. Handlers do not receive the event ID; if one needs it, add it
-// to [Metadata] in [New].
+// side effects. [Metadata.EventID] is stable across retries and requeues, so
+// pass it as the idempotency key to providers that accept one. Events written
+// before it was added decode it as the zero UUID; do not use that as a key.
 //
 // There is no ordering guarantee across events, and none per aggregate. Events
 // are claimed roughly oldest-first, but concurrent workers, retries, and backoff
@@ -89,14 +90,17 @@
 //     locked_by and the attempt number recorded at claim (a [Lease]). Since each
 //     claim increments attempts, a stale run cannot overwrite a newer claim,
 //     even one made by the same worker.
+//     (Requeueing resets attempts, so this does not cover a run that is still
+//     stuck after its event was dead-lettered and requeued.)
 //   - Completion: on success the event is marked processed and its lease is
 //     cleared. On failure the database dead-letters it if the error is permanent
 //     or attempts are exhausted; otherwise next_attempt_at is scheduled with
 //     equal-jittered exponential backoff.
 //   - Exhausted leases: once per poll interval, [Repository.DeadLetterExhausted]
 //     dead-letters events that were claimed on their final attempt but never
-//     finalized (the worker crashed or the lease expired) once their lease
-//     deadline has passed.
+//     finalized (the worker crashed, the lease expired, or recording the result
+//     failed) once their lease deadline has passed. Such an event may have
+//     succeeded.
 //
 // Lease timing and every state-transition timestamp (claim, renewal, completion,
 // failure, retry scheduling, the dead-letter sweep, and cleanup) are evaluated
@@ -109,8 +113,8 @@
 //
 // Handler errors are retried with equal-jittered exponential backoff in
 // [capped/2, capped), where the first retry waits between 1s and 2s, and the
-// cap is 15m, up to the event's MaxAttempts (8 by default, which spans roughly
-// two to four minutes of retries; the database has no default).
+// cap is 15m, up to the event's MaxAttempts (12 by default, which spans roughly
+// 25 to 50 minutes of retries; the database has no default).
 //
 // Wrap or return [ErrFatal] from a handler, or let [BindHandler] return
 // [ErrInvalidPayload], to mark an error as non-retryable. Panics in a handler

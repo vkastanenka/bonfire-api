@@ -1,17 +1,22 @@
 -- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, max_attempts)
-    VALUES (@id::uuid, @type::text, @payload::jsonb, @created_at::timestamptz, @updated_at::timestamptz, @next_attempt_at::timestamptz, @max_attempts::int);
+INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, max_attempts)
+    VALUES (@id::uuid, @type::text, @payload::jsonb, @updated_at::timestamptz, @next_attempt_at::timestamptz, @max_attempts::int);
 
 -- name: OutboxEventCreateBatch :copyfrom
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, max_attempts)
-    VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, max_attempts)
+    VALUES ($1, $2, $3, $4, $5, $6);
 
--- name: OutboxEventDeadLetterExhausted :execrows
+-- name: OutboxEventDeadLetterExhausted :many
 UPDATE
     outbox_events
 SET
     dead_lettered_at = now(),
-    last_error = COALESCE(last_error, 'lease expired on final attempt'),
+    last_error = CASE WHEN last_error IS NULL THEN
+        'lease expired on final attempt'
+    ELSE
+        LEFT ('lease expired on final attempt; previous error: ' || last_error,
+            4096)
+    END,
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
@@ -19,10 +24,14 @@ WHERE
     processed_at IS NULL
     AND dead_lettered_at IS NULL
     AND attempts >= max_attempts
-    AND next_attempt_at <= now();
+    AND next_attempt_at <= now()
+RETURNING
+    id,
+    type,
+    attempts;
 
 -- name: OutboxEventClaimPending :many
-WITH target_events AS (
+WITH target_events AS MATERIALIZED (
     SELECT
         id
     FROM
@@ -31,8 +40,11 @@ WITH target_events AS (
         processed_at IS NULL
         AND dead_lettered_at IS NULL
         AND attempts < max_attempts
-        AND next_attempt_at <= now()
-        AND type = ANY (@types::text[])
+        AND next_attempt_at <= now(
+)
+        AND type = ANY (
+            @types::text[]
+)
     ORDER BY
         next_attempt_at,
         id
@@ -128,18 +140,6 @@ WHERE
     AND attempts = @attempt::int
     AND processed_at IS NULL;
 
--- name: OutboxEventRequeueDeadLetter :execrows
-UPDATE
-    outbox_events
-SET
-    dead_lettered_at = NULL,
-    attempts = 0,
-    next_attempt_at = now(),
-    updated_at = now()
-WHERE
-    id = @id::uuid
-    AND dead_lettered_at IS NOT NULL;
-
 -- name: OutboxEventDeleteProcessedBatch :execrows
 WITH targets AS (
     SELECT
@@ -186,4 +186,61 @@ WHERE
     AND dead_lettered_at IS NULL
     AND attempts < max_attempts
     AND next_attempt_at <= now();
+
+-- name: OutboxEventListDeadLettered :many
+SELECT
+    id,
+    type,
+    attempts,
+    max_attempts,
+    last_error,
+    dead_lettered_at
+FROM
+    outbox_events
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND (sqlc.narg('event_type')::text IS NULL
+        OR type = sqlc.narg('event_type')::text)
+ORDER BY
+    dead_lettered_at DESC,
+    id DESC
+LIMIT @limit_val::int;
+
+-- name: OutboxEventCountDeadLettered :one
+SELECT
+    count(*)
+FROM
+    outbox_events
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND (sqlc.narg('event_type')::text IS NULL
+        OR type = sqlc.narg('event_type')::text);
+
+-- Dead-lettered rows hold no lease, so requeueing cannot race with a worker's
+-- claim. last_error is kept as history until the next failure overwrites it.
+-- name: OutboxEventRequeueDeadLetter :execrows
+UPDATE
+    outbox_events
+SET
+    dead_lettered_at = NULL,
+    attempts = 0,
+    next_attempt_at = now(),
+    updated_at = now()
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND id = @id::uuid;
+
+-- Bulk version of OutboxEventRequeueDeadLetter, for "I shipped the fix, retry
+-- everything of this type". Throughput stays bounded by the worker's MaxWorkers.
+-- name: OutboxEventRequeueDeadLetteredByType :execrows
+UPDATE
+    outbox_events
+SET
+    dead_lettered_at = NULL,
+    attempts = 0,
+    next_attempt_at = now(),
+    updated_at = now()
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND type = @event_type::text;
 

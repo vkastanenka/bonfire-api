@@ -50,7 +50,6 @@ CREATE TABLE user_email_update_requests(
 CREATE TABLE outbox_events(
     id uuid PRIMARY KEY,
     locked_by uuid,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     lease_expires_at timestamptz,

@@ -13,7 +13,7 @@ import (
 )
 
 const outboxEventClaimPending = `-- name: OutboxEventClaimPending :many
-WITH target_events AS (
+WITH target_events AS MATERIALIZED (
     SELECT
         id
     FROM
@@ -22,8 +22,11 @@ WITH target_events AS (
         processed_at IS NULL
         AND dead_lettered_at IS NULL
         AND attempts < max_attempts
-        AND next_attempt_at <= now()
-        AND type = ANY ($3::text[])
+        AND next_attempt_at <= now(
+)
+        AND type = ANY (
+            $3::text[]
+)
     ORDER BY
         next_attempt_at,
         id
@@ -43,7 +46,7 @@ FROM
 WHERE
     o.id = t.id
 RETURNING
-    o.id, o.locked_by, o.created_at, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
+    o.id, o.locked_by, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
 `
 
 type OutboxEventClaimPendingParams struct {
@@ -70,7 +73,6 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 		if err := rows.Scan(
 			&i.ID,
 			&i.LockedBy,
-			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.NextAttemptAt,
 			&i.LeaseExpiresAt,
@@ -92,16 +94,33 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 	return items, nil
 }
 
+const outboxEventCountDeadLettered = `-- name: OutboxEventCountDeadLettered :one
+SELECT
+    count(*)
+FROM
+    outbox_events
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND ($1::text IS NULL
+        OR type = $1::text)
+`
+
+func (q *Queries) OutboxEventCountDeadLettered(ctx context.Context, eventType *string) (int64, error) {
+	row := q.db.QueryRow(ctx, outboxEventCountDeadLettered, eventType)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const outboxEventCreate = `-- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, max_attempts)
-    VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::int)
+INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, max_attempts)
+    VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz, $5::timestamptz, $6::int)
 `
 
 type OutboxEventCreateParams struct {
 	ID            uuid.UUID `json:"id"`
 	Type          string    `json:"type"`
 	Payload       []byte    `json:"payload"`
-	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 	MaxAttempts   int32     `json:"max_attempts"`
@@ -112,7 +131,6 @@ func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreatePa
 		arg.ID,
 		arg.Type,
 		arg.Payload,
-		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.NextAttemptAt,
 		arg.MaxAttempts,
@@ -124,18 +142,22 @@ type OutboxEventCreateBatchParams struct {
 	ID            uuid.UUID `json:"id"`
 	Type          string    `json:"type"`
 	Payload       []byte    `json:"payload"`
-	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 	MaxAttempts   int32     `json:"max_attempts"`
 }
 
-const outboxEventDeadLetterExhausted = `-- name: OutboxEventDeadLetterExhausted :execrows
+const outboxEventDeadLetterExhausted = `-- name: OutboxEventDeadLetterExhausted :many
 UPDATE
     outbox_events
 SET
     dead_lettered_at = now(),
-    last_error = COALESCE(last_error, 'lease expired on final attempt'),
+    last_error = CASE WHEN last_error IS NULL THEN
+        'lease expired on final attempt'
+    ELSE
+        LEFT ('lease expired on final attempt; previous error: ' || last_error,
+            4096)
+    END,
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
@@ -144,14 +166,36 @@ WHERE
     AND dead_lettered_at IS NULL
     AND attempts >= max_attempts
     AND next_attempt_at <= now()
+RETURNING
+    id,
+    type,
+    attempts
 `
 
-func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventDeadLetterExhausted)
+type OutboxEventDeadLetterExhaustedRow struct {
+	ID       uuid.UUID `json:"id"`
+	Type     string    `json:"type"`
+	Attempts int32     `json:"attempts"`
+}
+
+func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context) ([]OutboxEventDeadLetterExhaustedRow, error) {
+	rows, err := q.db.Query(ctx, outboxEventDeadLetterExhausted)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []OutboxEventDeadLetterExhaustedRow
+	for rows.Next() {
+		var i OutboxEventDeadLetterExhaustedRow
+		if err := rows.Scan(&i.ID, &i.Type, &i.Attempts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const outboxEventDeleteDeadLetteredBatch = `-- name: OutboxEventDeleteDeadLetteredBatch :execrows
@@ -275,6 +319,67 @@ func (q *Queries) OutboxEventFail(ctx context.Context, arg OutboxEventFailParams
 			return nil, err
 		}
 		items = append(items, dead_lettered)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const outboxEventListDeadLettered = `-- name: OutboxEventListDeadLettered :many
+SELECT
+    id,
+    type,
+    attempts,
+    max_attempts,
+    last_error,
+    dead_lettered_at
+FROM
+    outbox_events
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND ($1::text IS NULL
+        OR type = $1::text)
+ORDER BY
+    dead_lettered_at DESC,
+    id DESC
+LIMIT $2::int
+`
+
+type OutboxEventListDeadLetteredParams struct {
+	EventType *string `json:"event_type"`
+	LimitVal  int32   `json:"limit_val"`
+}
+
+type OutboxEventListDeadLetteredRow struct {
+	ID             uuid.UUID  `json:"id"`
+	Type           string     `json:"type"`
+	Attempts       int32      `json:"attempts"`
+	MaxAttempts    int32      `json:"max_attempts"`
+	LastError      *string    `json:"last_error"`
+	DeadLetteredAt *time.Time `json:"dead_lettered_at"`
+}
+
+func (q *Queries) OutboxEventListDeadLettered(ctx context.Context, arg OutboxEventListDeadLetteredParams) ([]OutboxEventListDeadLetteredRow, error) {
+	rows, err := q.db.Query(ctx, outboxEventListDeadLettered, arg.EventType, arg.LimitVal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OutboxEventListDeadLetteredRow
+	for rows.Next() {
+		var i OutboxEventListDeadLetteredRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.LastError,
+			&i.DeadLetteredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -408,12 +513,37 @@ SET
     next_attempt_at = now(),
     updated_at = now()
 WHERE
-    id = $1::uuid
-    AND dead_lettered_at IS NOT NULL
+    dead_lettered_at IS NOT NULL
+    AND id = $1::uuid
 `
 
+// Dead-lettered rows hold no lease, so requeueing cannot race with a worker's
+// claim. last_error is kept as history until the next failure overwrites it.
 func (q *Queries) OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, outboxEventRequeueDeadLetter, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const outboxEventRequeueDeadLetteredByType = `-- name: OutboxEventRequeueDeadLetteredByType :execrows
+UPDATE
+    outbox_events
+SET
+    dead_lettered_at = NULL,
+    attempts = 0,
+    next_attempt_at = now(),
+    updated_at = now()
+WHERE
+    dead_lettered_at IS NOT NULL
+    AND type = $1::text
+`
+
+// Bulk version of OutboxEventRequeueDeadLetter, for "I shipped the fix, retry
+// everything of this type". Throughput stays bounded by the worker's MaxWorkers.
+func (q *Queries) OutboxEventRequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventRequeueDeadLetteredByType, eventType)
 	if err != nil {
 		return 0, err
 	}

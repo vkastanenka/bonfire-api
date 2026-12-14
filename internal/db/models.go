@@ -48,7 +48,6 @@ type Message struct {
 type OutboxEvent struct {
 	ID             uuid.UUID  `json:"id"`
 	LockedBy       *uuid.UUID `json:"locked_by"`
-	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	NextAttemptAt  time.Time  `json:"next_attempt_at"`
 	LeaseExpiresAt *time.Time `json:"lease_expires_at"`

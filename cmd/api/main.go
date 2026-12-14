@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"bonfire-api/internal/auth"
 	"bonfire-api/internal/bootstrap"
@@ -13,7 +14,6 @@ import (
 	"bonfire-api/internal/config"
 	"bonfire-api/internal/db"
 	"bonfire-api/internal/email"
-	"bonfire-api/internal/errs"
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/health"
 	"bonfire-api/internal/httpio"
@@ -29,6 +29,8 @@ import (
 	"github.com/go-redis/redis_rate/v10"
 )
 
+const outboxShutdownTimeout = 30 * time.Second
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -40,8 +42,6 @@ func main() {
 		Level:     slog.LevelInfo,
 		AddSource: cfg.IsDevelopment(),
 	})
-
-	errs.SetDomain(cfg.Domain)
 
 	if err := run(cfg); err != nil {
 		slog.Error("startup failed", slog.Any("error", err))
@@ -58,7 +58,7 @@ func run(cfg *config.Config) error {
 	)
 	defer stop()
 
-	dbClient, err := db.NewConn(ctx, db.ConnConfig{
+	dbClient, err := db.NewPool(ctx, db.PoolConfig{
 		ConnString:      cfg.DatabaseURL,
 		MaxConns:        cfg.DBMaxConns,
 		MinConns:        cfg.DBMinConns,
@@ -213,21 +213,28 @@ func run(cfg *config.Config) error {
 
 	gatewayHandler := gateway.NewHandler(wsHub, gatewaySvc, bind)
 
-	outboxWorker, err := outbox.NewWorker(
-		outboxRepo,
-		cfg.OutboxPollInterval,
-		cfg.OutboxLeaseDuration,
-		cfg.OutboxBatchSize,
-		cfg.OutboxMaxWorkers,
-	)
-	if err != nil {
-		return err
-	}
+	outboxWorker := outbox.NewWorker(outboxRepo, outbox.Config{
+		PollInterval:  cfg.OutboxPollInterval,
+		LeaseDuration: cfg.OutboxLeaseDuration,
+		MaxWorkers:    cfg.OutboxMaxWorkers,
+	})
 
 	auth.RegisterEvents(outboxWorker, mailer, broadcaster)
 
+	outboxJanitor := outbox.NewJanitor(outboxRepo, outbox.JanitorConfig{})
+
 	outboxWorker.Start(ctx)
-	defer outboxWorker.Stop(ctx)
+	outboxJanitor.Start(ctx)
+
+	// Deferred after the database and cache Close calls, so it runs before them.
+	defer func() {
+		// ctx is already canceled by the shutdown signal, so use a fresh one.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), outboxShutdownTimeout)
+		defer cancel()
+
+		outboxWorker.Stop(shutdownCtx)
+		outboxJanitor.Stop(shutdownCtx)
+	}()
 
 	app := &Application{
 		Config:      cfg,

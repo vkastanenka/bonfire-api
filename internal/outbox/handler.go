@@ -10,21 +10,13 @@ import (
 )
 
 var (
-	// ErrInvalidPayload indicates an outbox payload could not be decoded into the
-	// expected envelope or payload type.
 	ErrInvalidPayload = errors.New("outbox: invalid payload")
 )
 
-// Handler executes an outbox event from its raw JSON envelope bytes.
 type Handler func(ctx context.Context, rawEnvelope []byte) error
 
-// TypedHandler executes an outbox event with unmarshaled metadata and payload.
 type TypedHandler[T any] func(ctx context.Context, meta Metadata, payload T) error
 
-// BindHandler adapts a TypedHandler into a Handler by decoding the raw JSON
-// envelope and attaching any trace ID to ctx before invoking fn.
-//
-// Decode failures wrap ErrInvalidPayload and are permanent.
 func BindHandler[T any](fn TypedHandler[T]) Handler {
 	return func(ctx context.Context, rawEnvelope []byte) error {
 		var env Envelope[T]

@@ -14,30 +14,17 @@ const (
 	defaultDeadLetterRetention = 30 * 24 * time.Hour
 	defaultJanitorBatchSize    = 500
 	defaultStaleThreshold      = 5 * time.Minute
-
-	// maxBatchesPerSweep bounds one purge pass so a huge backlog of expired rows
-	// can't monopolize the janitor; the next sweep continues where it left off.
-	maxBatchesPerSweep = 100
+	maxBatchesPerSweep         = 100
 )
 
-// JanitorConfig controls retention and cleanup cadence. Zero values fall back to
-// package defaults.
 type JanitorConfig struct {
-	// Interval is how often a cleanup sweep runs.
-	Interval time.Duration
-	// ProcessedRetention is how long processed events are kept.
-	ProcessedRetention time.Duration
-	// DeadLetterRetention is how long dead-lettered events are kept. Keep it
-	// longer than ProcessedRetention so there is time to inspect and requeue.
+	Interval            time.Duration
+	ProcessedRetention  time.Duration
 	DeadLetterRetention time.Duration
-	// BatchSize is the maximum number of rows deleted per statement.
-	BatchSize int
-	// StaleThreshold is the due-age beyond which a warning is logged, signalling
-	// a stuck worker, a missing handler, or a backlog.
-	StaleThreshold time.Duration
+	BatchSize           int
+	StaleThreshold      time.Duration
 }
 
-// withDefaults returns a copy of c with non-positive fields replaced by defaults.
 func (c JanitorConfig) withDefaults() JanitorConfig {
 	if c.Interval <= 0 {
 		c.Interval = defaultJanitorInterval
@@ -57,8 +44,6 @@ func (c JanitorConfig) withDefaults() JanitorConfig {
 	return c
 }
 
-// Janitor periodically deletes expired processed and dead-lettered events and
-// warns when due events are not being picked up.
 type Janitor struct {
 	repo    *Repository
 	cfg     JanitorConfig
@@ -67,13 +52,10 @@ type Janitor struct {
 	started atomic.Bool
 }
 
-// NewJanitor constructs a Janitor with repo and applied config.
 func NewJanitor(repo *Repository, cfg JanitorConfig) *Janitor {
 	return &Janitor{repo: repo, cfg: cfg.withDefaults()}
 }
 
-// Start launches the background cleanup loop until ctx is canceled or Stop is
-// called. It panics if called more than once.
 func (j *Janitor) Start(ctx context.Context) {
 	if !j.started.CompareAndSwap(false, true) {
 		panic("outbox janitor: Start called more than once")
@@ -101,7 +83,6 @@ func (j *Janitor) Start(ctx context.Context) {
 	}()
 }
 
-// Stop cancels the cleanup loop and waits for it to exit until ctx expires.
 func (j *Janitor) Stop(ctx context.Context) {
 	if j.cancel == nil {
 		return
@@ -122,14 +103,15 @@ func (j *Janitor) Stop(ctx context.Context) {
 	}
 }
 
-// sweep runs one cleanup pass and a lag check.
+// TODO: Dead-letter backlog: add CountDeadLettered(ctx, "") to the janitor sweep and log the total at Warn when it's above zero.
+// That gives you a periodic reminder with no new infrastructure.
+
 func (j *Janitor) sweep(ctx context.Context) {
 	j.purge(ctx, "processed", j.cfg.ProcessedRetention, j.repo.DeleteProcessedBatch)
 	j.purge(ctx, "dead-lettered", j.cfg.DeadLetterRetention, j.repo.DeleteDeadLetteredBatch)
 	j.checkLag(ctx)
 }
 
-// purge deletes expired rows in batches until a batch comes back short.
 func (j *Janitor) purge(
 	ctx context.Context,
 	kind string,
@@ -162,7 +144,6 @@ func (j *Janitor) purge(
 	}
 }
 
-// checkLag warns when the oldest due event has waited longer than StaleThreshold.
 func (j *Janitor) checkLag(ctx context.Context) {
 	lag, err := j.repo.OldestDueAge(ctx)
 	if err != nil {

@@ -222,3 +222,23 @@
 // tries to record the result (a no-op if another worker owns the event);
 // otherwise it returns without overwriting another worker's state.
 package outbox
+
+// Under a backlog, each finished handler wakes the loop, which claims the one free slot. That is at most one extra cheap indexed query per event, and each event already costs a claim share plus a MarkProcessed write, plus the handler's own network I/O (email or webhook, tens to hundreds of ms). The claim round trip is noise next to that. The wake channel has capacity 1, so bursts of completions coalesce into a single poll rather than a stampede.
+
+// If you ever want to batch claims, the simple change is to signal only when enough slots are free:
+
+// go
+// func (w *Worker) signalSlotFreed() {
+// 	if !w.backlog.Load() {
+// 		return
+// 	}
+// 	if cap(w.sem)-len(w.sem) < max(1, cap(w.sem)/4) {
+// 		return
+// 	}
+// 	select {
+// 	case w.wake <- struct{}{}:
+// 	default:
+// 	}
+// }
+
+// The cost is that up to a quarter of your workers can sit idle until the threshold is reached, so this trades throughput for fewer queries. I wouldn't make that trade until measurements show claim load is a problem.

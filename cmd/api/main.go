@@ -20,7 +20,6 @@ import (
 	"bonfire-api/internal/outbox"
 	"bonfire-api/internal/pkg/logger"
 	"bonfire-api/internal/pkg/validator"
-	"bonfire-api/internal/redisx"
 	"bonfire-api/internal/relation"
 	"bonfire-api/internal/shield"
 	"bonfire-api/internal/token"
@@ -28,7 +27,6 @@ import (
 
 	"github.com/go-redis/redis_rate/v10"
 )
-
 
 func main() {
 	cfg, err := config.Load()
@@ -212,23 +210,17 @@ func run(cfg *config.Config) error {
 
 	gatewayHandler := gateway.NewHandler(wsHub, gatewaySvc, bind)
 
-	panicPolicy, err := outbox.ParsePanicPolicy(cfg.OutboxPanicPolicy)
-	if err != nil {
-		return err
-	}
-
 	outboxWorker := outbox.NewWorker(outboxRepo, outbox.Config{
 		PollInterval:   cfg.OutboxPollInterval,
 		LeaseDuration:  cfg.OutboxLeaseDuration,
-		HandlerTimeout: cfg.OutboxHandlerTimeout, // NEW
+		HandlerTimeout: cfg.OutboxHandlerTimeout,
 		MaxWorkers:     cfg.OutboxMaxWorkers,
-		PanicPolicy:    panicPolicy, // NEW
 	})
 
 	auth.RegisterEvents(outboxWorker, mailer, broadcaster)
 
 	outboxJanitor := outbox.NewJanitor(outboxRepo, outbox.JanitorConfig{
-		Interval:            cfg.OutboxJanitorInterval, // NEW (all five)
+		Interval:            cfg.OutboxJanitorInterval,
 		ProcessedRetention:  cfg.OutboxProcessedRetention,
 		DeadLetterRetention: cfg.OutboxDeadLetterRetention,
 		BatchSize:           cfg.OutboxJanitorBatchSize,

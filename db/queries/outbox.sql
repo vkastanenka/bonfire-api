@@ -1,6 +1,3 @@
--- updated_at and next_attempt_at are omitted on purpose: the column defaults
--- (CURRENT_TIMESTAMP) stamp them from the database clock, so every outbox
--- timestamp comes from the same authority.
 -- name: OutboxEventCreate :exec
 INSERT INTO outbox_events(id, type, payload, max_attempts)
     VALUES (@id::uuid, @type::text, @payload::jsonb, @max_attempts::int);
@@ -33,14 +30,6 @@ RETURNING
     type,
     attempts;
 
--- Lease model: next_attempt_at is the single "when is this row claimable again"
--- clock. A claim pushes it to now() + lease, so a crashed worker's event becomes
--- claimable exactly when its lease lapses. That keeps the claim predicate to one
--- column (no `OR lease_expires_at < now()` branch) and lets one partial index
--- serve both first delivery and crash recovery. lease_expires_at mirrors it
--- while locked_by is set (it is RenewLease's liveness guard and gives operators
--- visibility), so claim and renew MUST write both together; every other
--- transition clears the lease and sets next_attempt_at itself.
 -- name: OutboxEventClaimPending :many
 WITH target_events AS MATERIALIZED (
     SELECT
@@ -77,10 +66,6 @@ WHERE
 RETURNING
     o.*;
 
--- Every statement below that finalizes or extends a lease is guarded by both
--- locked_by and attempts. Claiming increments attempts, so the attempt number
--- acts as a fencing token: a stale run in the same worker process cannot touch
--- a lease that was reclaimed after the first one lapsed.
 -- name: OutboxEventMarkProcessed :many
 UPDATE
     outbox_events
@@ -97,11 +82,6 @@ WHERE
 RETURNING
     EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds;
 
--- OutboxEventFail is the single place that decides between retry and
--- dead-letter: permanent errors and exhausted attempts are dead-lettered,
--- everything else is rescheduled after the given delay. It is :many so that a
--- lost lease surfaces as zero rows (no driver-specific "no rows" error) while a
--- successful write returns exactly one row reporting the outcome.
 -- name: OutboxEventFail :many
 UPDATE
     outbox_events
@@ -230,8 +210,6 @@ WHERE
     AND (sqlc.narg('event_type')::text IS NULL
         OR type = sqlc.narg('event_type')::text);
 
--- Dead-lettered rows hold no lease, so requeueing cannot race with a worker's
--- claim. last_error is kept as history until the next failure overwrites it.
 -- name: OutboxEventRequeueDeadLetter :execrows
 UPDATE
     outbox_events
@@ -244,8 +222,6 @@ WHERE
     dead_lettered_at IS NOT NULL
     AND id = @id::uuid;
 
--- Bulk version of OutboxEventRequeueDeadLetter, for "I shipped the fix, retry
--- everything of this type". Throughput stays bounded by the worker's MaxWorkers.
 -- name: OutboxEventRequeueDeadLetteredByType :execrows
 UPDATE
     outbox_events

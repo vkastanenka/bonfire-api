@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"bonfire-api/internal/errs"
@@ -10,25 +11,21 @@ import (
 )
 
 var (
-	// ErrIDGenerateFailed indicates UUIDv7 generation failed for a new event.
-	ErrIDGenerateFailed = errs.Internal("OUTBOX_EVENT_ID_GENERATE_FAILED", "Failed to generate outbox event ID.")
-	// ErrJSONMarshalFailed indicates marshaling the event envelope to JSON failed.
+	ErrIDGenerateFailed  = errs.Internal("OUTBOX_EVENT_ID_GENERATE_FAILED", "Failed to generate outbox event ID.")
 	ErrJSONMarshalFailed = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
+	ErrPayloadTooLarge   = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE", "Outbox event payload exceeds the size limit.")
 )
 
 const (
-	// defaultMaxAttempts is the attempt budget for new events. With the worker backoff
-	// 12 attempts span roughly 25 to 50 minutes of retries.
 	defaultMaxAttempts = 12
+	maxPayloadBytes    = 64 * 1024
 )
 
-// Metadata contains contextual information attached to outbox events.
 type Metadata struct {
 	TraceID string     `json:"traceId"`
 	UserID  *uuid.UUID `json:"userId,omitempty"`
 }
 
-// NewMetadata constructs Metadata with the given trace ID and optional user ID.
 func NewMetadata(traceID string, userID *uuid.UUID) Metadata {
 	return Metadata{
 		TraceID: traceID,
@@ -36,14 +33,11 @@ func NewMetadata(traceID string, userID *uuid.UUID) Metadata {
 	}
 }
 
-// Envelope wraps event metadata and payload for database storage.
 type Envelope[T any] struct {
 	Metadata Metadata `json:"metadata"`
 	Payload  T        `json:"payload"`
 }
 
-// Event is a single outbox record: a unit of deferred work persisted in the same
-// transaction as the state change that caused it.
 type Event struct {
 	ID             uuid.UUID
 	Type           string
@@ -60,8 +54,6 @@ type Event struct {
 	UpdatedAt      time.Time
 }
 
-// New constructs an outbox Event with a UUIDv7 identifier and JSON encoded
-// Envelope payload.
 func New[T any](eventType string, metadata Metadata, data T) (*Event, error) {
 	errMetadata := map[string]string{"event_type": eventType}
 
@@ -75,6 +67,16 @@ func New[T any](eventType string, metadata Metadata, data T) (*Event, error) {
 	if err != nil {
 		return nil, ErrJSONMarshalFailed.
 			With(errs.Config{Metadata: errMetadata, Cause: err})
+	}
+
+	if len(envBytes) > maxPayloadBytes {
+		return nil, ErrPayloadTooLarge.With(errs.Config{
+			Metadata: map[string]string{
+				"event_type": eventType,
+				"size":       strconv.Itoa(len(envBytes)),
+				"max":        strconv.Itoa(maxPayloadBytes),
+			},
+		})
 	}
 
 	return &Event{

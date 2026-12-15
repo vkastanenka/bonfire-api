@@ -29,6 +29,14 @@ type Querier interface {
 	ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error)
 	DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error)
 	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
+	// Lease model: next_attempt_at is the single "when is this row claimable again"
+	// clock. A claim pushes it to now() + lease, so a crashed worker's event becomes
+	// claimable exactly when its lease lapses. That keeps the claim predicate to one
+	// column (no `OR lease_expires_at < now()` branch) and lets one partial index
+	// serve both first delivery and crash recovery. lease_expires_at mirrors it
+	// while locked_by is set (it is RenewLease's liveness guard and gives operators
+	// visibility), so claim and renew MUST write both together; every other
+	// transition clears the lease and sets next_attempt_at itself.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
 	OutboxEventCountDeadLettered(ctx context.Context, eventType *string) (int64, error)
 	// updated_at and next_attempt_at are omitted on purpose: the column defaults

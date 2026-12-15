@@ -56,6 +56,14 @@ type OutboxEventClaimPendingParams struct {
 	LimitVal     int32     `json:"limit_val"`
 }
 
+// Lease model: next_attempt_at is the single "when is this row claimable again"
+// clock. A claim pushes it to now() + lease, so a crashed worker's event becomes
+// claimable exactly when its lease lapses. That keeps the claim predicate to one
+// column (no `OR lease_expires_at < now()` branch) and lets one partial index
+// serve both first delivery and crash recovery. lease_expires_at mirrors it
+// while locked_by is set (it is RenewLease's liveness guard and gives operators
+// visibility), so claim and renew MUST write both together; every other
+// transition clears the lease and sets next_attempt_at itself.
 func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error) {
 	rows, err := q.db.Query(ctx, outboxEventClaimPending,
 		arg.WorkerID,

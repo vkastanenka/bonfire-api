@@ -56,12 +56,13 @@ type Event struct {
 	LastError      *string
 	LockedBy       *uuid.UUID
 	LeaseExpiresAt *time.Time
+	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
 
 // New constructs an outbox Event with a UUIDv7 identifier and JSON encoded
 // Envelope payload.
-func New[T any](eventType string, metadata Metadata, data T, now time.Time) (*Event, error) {
+func New[T any](eventType string, metadata Metadata, data T) (*Event, error) {
 	errMetadata := map[string]string{"event_type": eventType}
 
 	id, err := uuid.NewV7()
@@ -77,11 +78,9 @@ func New[T any](eventType string, metadata Metadata, data T, now time.Time) (*Ev
 	}
 
 	return &Event{
-		ID:            id,
-		Type:          eventType,
-		Payload:       envBytes,
-		MaxAttempts:   defaultMaxAttempts,
-		NextAttemptAt: now,
-		UpdatedAt:     now,
+		ID:          id,
+		Type:        eventType,
+		Payload:     envBytes,
+		MaxAttempts: defaultMaxAttempts,
 	}, nil
 }

@@ -71,12 +71,10 @@ func NewRepository(store *db.Store) *Repository {
 // Create inserts a single outbox event into storage.
 func (r *Repository) Create(ctx context.Context, e *Event) error {
 	err := r.store.OutboxEventCreate(ctx, db.OutboxEventCreateParams{
-		ID:            e.ID,
-		Type:          e.Type,
-		Payload:       e.Payload,
-		UpdatedAt:     e.UpdatedAt,
-		NextAttemptAt: e.NextAttemptAt,
-		MaxAttempts:   int32(e.MaxAttempts),
+		ID:          e.ID,
+		Type:        e.Type,
+		Payload:     e.Payload,
+		MaxAttempts: int32(e.MaxAttempts),
 	})
 	if err != nil {
 		return dbErrors.Map(err)
@@ -94,12 +92,10 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 	params := make([]db.OutboxEventCreateBatchParams, len(events))
 	for i, e := range events {
 		params[i] = db.OutboxEventCreateBatchParams{
-			ID:            e.ID,
-			Type:          e.Type,
-			Payload:       e.Payload,
-			UpdatedAt:     e.UpdatedAt,
-			NextAttemptAt: e.NextAttemptAt,
-			MaxAttempts:   int32(e.MaxAttempts),
+			ID:          e.ID,
+			Type:        e.Type,
+			Payload:     e.Payload,
+			MaxAttempts: int32(e.MaxAttempts),
 		}
 	}
 
@@ -160,19 +156,24 @@ func (r *Repository) ClaimPending(
 	return eventsFromRows(rows), nil
 }
 
-// MarkProcessed completes the leased event, or returns ErrLeaseLost if the
-// lease is no longer held.
-func (r *Repository) MarkProcessed(ctx context.Context, l Lease) error {
-	n, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
+// MarkProcessed completes the leased event and returns its end-to-end latency
+// (database clock, creation to completion), or ErrLeaseLost if the lease is no
+// longer held.
+func (r *Repository) MarkProcessed(ctx context.Context, l Lease) (time.Duration, error) {
+	rows, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
 		ID:       l.EventID,
 		WorkerID: l.WorkerID,
 		Attempt:  int32(l.Attempt),
 	})
 	if err != nil {
-		return dbErrors.Map(err)
+		return 0, dbErrors.Map(err)
 	}
 
-	return leaseResult(n)
+	if len(rows) == 0 {
+		return 0, ErrLeaseLost
+	}
+
+	return time.Duration(rows[0] * float64(time.Second)), nil
 }
 
 // Fail records a failed execution of the leased event, or returns ErrLeaseLost
@@ -299,6 +300,7 @@ func eventFromRow(row db.OutboxEvent) *Event {
 		LastError:      row.LastError,
 		LockedBy:       row.LockedBy,
 		LeaseExpiresAt: row.LeaseExpiresAt,
+		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
 }

@@ -46,7 +46,7 @@ FROM
 WHERE
     o.id = t.id
 RETURNING
-    o.id, o.locked_by, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
+    o.id, o.locked_by, o.created_at, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
 `
 
 type OutboxEventClaimPendingParams struct {
@@ -73,6 +73,7 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 		if err := rows.Scan(
 			&i.ID,
 			&i.LockedBy,
+			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.NextAttemptAt,
 			&i.LeaseExpiresAt,
@@ -113,38 +114,35 @@ func (q *Queries) OutboxEventCountDeadLettered(ctx context.Context, eventType *s
 }
 
 const outboxEventCreate = `-- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, max_attempts)
-    VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz, $5::timestamptz, $6::int)
+INSERT INTO outbox_events(id, type, payload, max_attempts)
+    VALUES ($1::uuid, $2::text, $3::jsonb, $4::int)
 `
 
 type OutboxEventCreateParams struct {
-	ID            uuid.UUID `json:"id"`
-	Type          string    `json:"type"`
-	Payload       []byte    `json:"payload"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	NextAttemptAt time.Time `json:"next_attempt_at"`
-	MaxAttempts   int32     `json:"max_attempts"`
+	ID          uuid.UUID `json:"id"`
+	Type        string    `json:"type"`
+	Payload     []byte    `json:"payload"`
+	MaxAttempts int32     `json:"max_attempts"`
 }
 
+// updated_at and next_attempt_at are omitted on purpose: the column defaults
+// (CURRENT_TIMESTAMP) stamp them from the database clock, so every outbox
+// timestamp comes from the same authority.
 func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error {
 	_, err := q.db.Exec(ctx, outboxEventCreate,
 		arg.ID,
 		arg.Type,
 		arg.Payload,
-		arg.UpdatedAt,
-		arg.NextAttemptAt,
 		arg.MaxAttempts,
 	)
 	return err
 }
 
 type OutboxEventCreateBatchParams struct {
-	ID            uuid.UUID `json:"id"`
-	Type          string    `json:"type"`
-	Payload       []byte    `json:"payload"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	NextAttemptAt time.Time `json:"next_attempt_at"`
-	MaxAttempts   int32     `json:"max_attempts"`
+	ID          uuid.UUID `json:"id"`
+	Type        string    `json:"type"`
+	Payload     []byte    `json:"payload"`
+	MaxAttempts int32     `json:"max_attempts"`
 }
 
 const outboxEventDeadLetterExhausted = `-- name: OutboxEventDeadLetterExhausted :many
@@ -333,6 +331,7 @@ SELECT
     attempts,
     max_attempts,
     last_error,
+    created_at,
     dead_lettered_at
 FROM
     outbox_events
@@ -357,6 +356,7 @@ type OutboxEventListDeadLetteredRow struct {
 	Attempts       int32      `json:"attempts"`
 	MaxAttempts    int32      `json:"max_attempts"`
 	LastError      *string    `json:"last_error"`
+	CreatedAt      time.Time  `json:"created_at"`
 	DeadLetteredAt *time.Time `json:"dead_lettered_at"`
 }
 
@@ -375,6 +375,7 @@ func (q *Queries) OutboxEventListDeadLettered(ctx context.Context, arg OutboxEve
 			&i.Attempts,
 			&i.MaxAttempts,
 			&i.LastError,
+			&i.CreatedAt,
 			&i.DeadLetteredAt,
 		); err != nil {
 			return nil, err
@@ -387,7 +388,7 @@ func (q *Queries) OutboxEventListDeadLettered(ctx context.Context, arg OutboxEve
 	return items, nil
 }
 
-const outboxEventMarkProcessed = `-- name: OutboxEventMarkProcessed :execrows
+const outboxEventMarkProcessed = `-- name: OutboxEventMarkProcessed :many
 UPDATE
     outbox_events
 SET
@@ -400,6 +401,8 @@ WHERE
     AND locked_by = $2::uuid
     AND attempts = $3::int
     AND processed_at IS NULL
+RETURNING
+    EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds
 `
 
 type OutboxEventMarkProcessedParams struct {
@@ -412,12 +415,24 @@ type OutboxEventMarkProcessedParams struct {
 // locked_by and attempts. Claiming increments attempts, so the attempt number
 // acts as a fencing token: a stale run in the same worker process cannot touch
 // a lease that was reclaimed after the first one lapsed.
-func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventMarkProcessed, arg.ID, arg.WorkerID, arg.Attempt)
+func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error) {
+	rows, err := q.db.Query(ctx, outboxEventMarkProcessed, arg.ID, arg.WorkerID, arg.Attempt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []float64
+	for rows.Next() {
+		var latency_seconds float64
+		if err := rows.Scan(&latency_seconds); err != nil {
+			return nil, err
+		}
+		items = append(items, latency_seconds)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const outboxEventOldestDueLag = `-- name: OutboxEventOldestDueLag :one

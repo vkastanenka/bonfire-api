@@ -429,7 +429,7 @@ func (w *Worker) handleSuccess(ctx context.Context, event *Event) {
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
 	defer cancel()
 
-	if err := w.repo.MarkProcessed(finalizeCtx, w.leaseOf(event)); err != nil {
+	if _, err := w.repo.MarkProcessed(finalizeCtx, w.leaseOf(event)); err != nil {
 		w.logFinalizeError(finalizeCtx, "failed to mark outbox event as processed", event, err)
 		return
 	}

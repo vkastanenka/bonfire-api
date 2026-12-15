@@ -31,6 +31,9 @@ type Querier interface {
 	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
 	OutboxEventCountDeadLettered(ctx context.Context, eventType *string) (int64, error)
+	// updated_at and next_attempt_at are omitted on purpose: the column defaults
+	// (CURRENT_TIMESTAMP) stamp them from the database clock, so every outbox
+	// timestamp comes from the same authority.
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
 	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
 	OutboxEventDeadLetterExhausted(ctx context.Context) ([]OutboxEventDeadLetterExhaustedRow, error)
@@ -47,7 +50,7 @@ type Querier interface {
 	// locked_by and attempts. Claiming increments attempts, so the attempt number
 	// acts as a fencing token: a stale run in the same worker process cannot touch
 	// a lease that was reclaimed after the first one lapsed.
-	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error)
+	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error)
 	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
 	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)

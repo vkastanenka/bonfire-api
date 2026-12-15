@@ -230,6 +230,12 @@ func (w *Worker) Stop(ctx context.Context) {
 	}
 }
 
+// DrainTimeout is the longest a clean Stop should take: a handler runs up to
+// HandlerTimeout, then the result is recorded within finalizeTimeout.
+func (w *Worker) DrainTimeout() time.Duration {
+	return w.cfg.HandlerTimeout + finalizeTimeout + cancelGrace
+}
+
 // deadLetterExhausted dead-letters events that used their final attempt and
 // never finalized, logging each one like any other dead-letter.
 func (w *Worker) deadLetterExhausted(ctx context.Context) {
@@ -365,7 +371,7 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 				"panic", r,
 				"stack", string(debug.Stack()),
 			)
-			w.handleFailure(ctx, event, fmt.Errorf("panic during execution: %v", r), true)
+			w.handleFailure(ctx, event, fmt.Errorf("panic during execution: %v", r), false)
 		}
 	}()
 
@@ -384,7 +390,10 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 	// bounded by HandlerTimeout and canceled early if the lease is lost. The
 	// heartbeat keeps the lease alive while the task context is live, so the
 	// timeout does not need to fit inside a single lease period.
-	timeoutCtx, cancelTimeout := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.HandlerTimeout)
+	handlerCtx := withEventInfo(context.WithoutCancel(ctx), EventInfo{
+		ID: event.ID, Type: event.Type, Attempt: event.Attempts,
+	})
+	timeoutCtx, cancelTimeout := context.WithTimeout(handlerCtx, w.cfg.HandlerTimeout)
 	defer cancelTimeout()
 
 	taskCtx, cancelTask := context.WithCancelCause(timeoutCtx)

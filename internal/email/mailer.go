@@ -89,6 +89,16 @@ func (m *Mailer) send(ctx context.Context, recipient string, msg message) error 
 	return nil
 }
 
+/*
+TODO:
+In your email handler (adapt to your mailer; Resend accepts an Idempotency-Key on send, so check the SDK for the option name):
+
+go
+info, _ := outbox.EventInfoFrom(ctx)
+// Same key on every retry => the provider dedupes a re-run.
+err := mailer.Send(ctx, msg, idempotencyKey(info.ID))
+*/
+
 func idempotencyKey(parts ...string) string {
 	h := sha256.New()
 	for _, p := range parts {

@@ -20,7 +20,7 @@ import (
 	"bonfire-api/internal/outbox"
 	"bonfire-api/internal/pkg/logger"
 	"bonfire-api/internal/pkg/validator"
-	"bonfire-api/internal/redis"
+	"bonfire-api/internal/redisx"
 	"bonfire-api/internal/relation"
 	"bonfire-api/internal/shield"
 	"bonfire-api/internal/token"
@@ -29,7 +29,6 @@ import (
 	"github.com/go-redis/redis_rate/v10"
 )
 
-const outboxShutdownTimeout = 30 * time.Second
 
 func main() {
 	cfg, err := config.Load()
@@ -213,15 +212,28 @@ func run(cfg *config.Config) error {
 
 	gatewayHandler := gateway.NewHandler(wsHub, gatewaySvc, bind)
 
+	panicPolicy, err := outbox.ParsePanicPolicy(cfg.OutboxPanicPolicy)
+	if err != nil {
+		return err
+	}
+
 	outboxWorker := outbox.NewWorker(outboxRepo, outbox.Config{
-		PollInterval:  cfg.OutboxPollInterval,
-		LeaseDuration: cfg.OutboxLeaseDuration,
-		MaxWorkers:    cfg.OutboxMaxWorkers,
+		PollInterval:   cfg.OutboxPollInterval,
+		LeaseDuration:  cfg.OutboxLeaseDuration,
+		HandlerTimeout: cfg.OutboxHandlerTimeout, // NEW
+		MaxWorkers:     cfg.OutboxMaxWorkers,
+		PanicPolicy:    panicPolicy, // NEW
 	})
 
 	auth.RegisterEvents(outboxWorker, mailer, broadcaster)
 
-	outboxJanitor := outbox.NewJanitor(outboxRepo, outbox.JanitorConfig{})
+	outboxJanitor := outbox.NewJanitor(outboxRepo, outbox.JanitorConfig{
+		Interval:            cfg.OutboxJanitorInterval, // NEW (all five)
+		ProcessedRetention:  cfg.OutboxProcessedRetention,
+		DeadLetterRetention: cfg.OutboxDeadLetterRetention,
+		BatchSize:           cfg.OutboxJanitorBatchSize,
+		StaleThreshold:      cfg.OutboxStaleThreshold,
+	})
 
 	outboxWorker.Start(ctx)
 	outboxJanitor.Start(ctx)
@@ -229,7 +241,7 @@ func run(cfg *config.Config) error {
 	// Deferred after the database and cache Close calls, so it runs before them.
 	defer func() {
 		// ctx is already canceled by the shutdown signal, so use a fresh one.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), outboxShutdownTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), outboxWorker.DrainTimeout()+5*time.Second)
 		defer cancel()
 
 		outboxWorker.Stop(shutdownCtx)

@@ -1,0 +1,65 @@
+<div
+  style="
+    font-family:
+      -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+      Helvetica, Arial, sans-serif;
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 20px;
+    background-color: #f9f9f9;
+    border-radius: 8px;
+  "
+>
+  <h2 style="color: #333">{{.Title}}</h2>
+  <p style="color: #4f5660; font-size: 16px; line-height: 1.5">{{.Message}}</p>
+
+  {{if .ActionLink}}
+  <table
+    role="presentation"
+    align="center"
+    cellpadding="0"
+    cellspacing="0"
+    style="margin: 30px auto"
+  >
+    <tr>
+      <td bgcolor="{{.Color}}" style="border-radius: 4px">
+        <a
+          href="{{.ActionLink}}"
+          style="
+            color: #ffffff;
+            padding: 14px 28px;
+            text-decoration: none;
+            font-weight: bold;
+            display: inline-block;
+          "
+          >{{.ActionText}}</a
+        >
+      </td>
+    </tr>
+  </table>
+  {{end}}
+
+  <div
+    style="
+      color: #72767d;
+      font-size: 13px;
+      margin-top: 40px;
+      border-top: 1px solid #e3e5e8;
+      padding-top: 20px;
+    "
+  >
+    {{if .RequestedAt}}
+    <p><strong>Requested at:</strong> {{.RequestedAt}}</p>
+    {{end}}
+    <p>{{.Footer}}</p>
+    {{if .ActionLink}}
+    <p>
+      If the button does not work, copy and paste this link into your
+      browser:<br />
+      <a href="{{.ActionLink}}" style="color: #00a8fc; word-break: break-all"
+        >{{.ActionLink}}</a
+      >
+    </p>
+    {{end}}
+  </div>
+</div>

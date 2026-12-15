@@ -86,8 +86,8 @@ type Querier interface {
 	UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]uuid.UUID, error)
 	UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]uuid.UUID, error)
 	UserCreate(ctx context.Context, arg UserCreateParams) (User, error)
+	UserEmailExists(ctx context.Context, email string) (bool, error)
 	UserEmailUpdateRequestConfirm(ctx context.Context, arg UserEmailUpdateRequestConfirmParams) (User, error)
-	UserEmailUpdateRequestDelete(ctx context.Context, userID uuid.UUID) error
 	UserEmailUpdateRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error)
 	UserEmailUpdateRequestUpsert(ctx context.Context, arg UserEmailUpdateRequestUpsertParams) error
 	UserGet(ctx context.Context, id uuid.UUID) (User, error)
@@ -100,10 +100,14 @@ type Querier interface {
 	UserPasswordCreate(ctx context.Context, arg UserPasswordCreateParams) error
 	UserPasswordDelete(ctx context.Context, userID uuid.UUID) (int64, error)
 	UserPasswordGet(ctx context.Context, userID uuid.UUID) (UserPassword, error)
+	// Consumes the token, sets the new password and drops any pending email change, in one atomic statement.
+	UserPasswordResetRequestConsume(ctx context.Context, arg UserPasswordResetRequestConsumeParams) (uuid.UUID, error)
+	UserPasswordResetRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error)
+	UserPasswordResetRequestUpsert(ctx context.Context, arg UserPasswordResetRequestUpsertParams) error
 	UserPasswordUpdate(ctx context.Context, arg UserPasswordUpdateParams) (int64, error)
+	UserPendingRequestsRevoke(ctx context.Context, userID uuid.UUID) error
 	UserSetDeleteSchedule(ctx context.Context, arg UserSetDeleteScheduleParams) (User, error)
 	UserSetDisabled(ctx context.Context, arg UserSetDisabledParams) (User, error)
-	UserUpdateEmail(ctx context.Context, arg UserUpdateEmailParams) (User, error)
 	UserUpdatePreferredPresence(ctx context.Context, arg UserUpdatePreferredPresenceParams) (User, error)
 	UserUpdateProfile(ctx context.Context, arg UserUpdateProfileParams) (User, error)
 	UserUpdateUsername(ctx context.Context, arg UserUpdateUsernameParams) (User, error)

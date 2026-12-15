@@ -1,4 +1,4 @@
-package redis
+package redisx
 
 import "bonfire-api/internal/errs"
 

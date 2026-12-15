@@ -70,6 +70,122 @@ func (q *Queries) UserCreate(ctx context.Context, arg UserCreateParams) (User, e
 	return i, err
 }
 
+const userEmailExists = `-- name: UserEmailExists :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            users
+        WHERE
+            email = $1::citext)
+`
+
+func (q *Queries) UserEmailExists(ctx context.Context, email string) (bool, error) {
+	row := q.db.QueryRow(ctx, userEmailExists, email)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const userEmailUpdateRequestConfirm = `-- name: UserEmailUpdateRequestConfirm :one
+WITH consumed AS (
+    DELETE FROM user_email_update_requests
+    WHERE token_hash = $2::bytea
+        AND expires_at > $1::timestamptz
+    RETURNING
+        user_id,
+        new_email
+),
+revoked_reset AS (
+    DELETE FROM user_password_reset_requests
+    WHERE user_id IN (
+            SELECT
+                user_id
+            FROM
+                consumed))
+UPDATE
+    users
+SET
+    email = consumed.new_email,
+    email_verified_at = $1::timestamptz,
+    updated_at = $1::timestamptz
+FROM
+    consumed
+WHERE
+    users.id = consumed.user_id
+    AND users.disabled_at IS NULL
+    AND users.deleted_at IS NULL
+RETURNING
+    users.id, users.updated_at, users.email_verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.bio, users.banner_color
+`
+
+type UserEmailUpdateRequestConfirmParams struct {
+	Now       time.Time `json:"now"`
+	TokenHash []byte    `json:"token_hash"`
+}
+
+func (q *Queries) UserEmailUpdateRequestConfirm(ctx context.Context, arg UserEmailUpdateRequestConfirmParams) (User, error) {
+	row := q.db.QueryRow(ctx, userEmailUpdateRequestConfirm, arg.Now, arg.TokenHash)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.UpdatedAt,
+		&i.EmailVerifiedAt,
+		&i.DisabledAt,
+		&i.DeleteScheduledAt,
+		&i.DeletedAt,
+		&i.PreferredPresenceUntil,
+		&i.PreferredPresence,
+		&i.Email,
+		&i.Username,
+		&i.DisplayName,
+		&i.Bio,
+		&i.BannerColor,
+	)
+	return i, err
+}
+
+const userEmailUpdateRequestDeleteExpired = `-- name: UserEmailUpdateRequestDeleteExpired :execrows
+DELETE FROM user_email_update_requests
+WHERE expires_at <= $1::timestamptz
+`
+
+func (q *Queries) UserEmailUpdateRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, userEmailUpdateRequestDeleteExpired, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const userEmailUpdateRequestUpsert = `-- name: UserEmailUpdateRequestUpsert :exec
+INSERT INTO user_email_update_requests(user_id, new_email, token_hash, expires_at)
+    VALUES ($1::uuid, $2::citext, $3::bytea, $4::timestamptz)
+ON CONFLICT (user_id)
+    DO UPDATE SET
+        new_email = EXCLUDED.new_email,
+        token_hash = EXCLUDED.token_hash,
+        expires_at = EXCLUDED.expires_at
+`
+
+type UserEmailUpdateRequestUpsertParams struct {
+	UserID    uuid.UUID `json:"user_id"`
+	NewEmail  string    `json:"new_email"`
+	TokenHash []byte    `json:"token_hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (q *Queries) UserEmailUpdateRequestUpsert(ctx context.Context, arg UserEmailUpdateRequestUpsertParams) error {
+	_, err := q.db.Exec(ctx, userEmailUpdateRequestUpsert,
+		arg.UserID,
+		arg.NewEmail,
+		arg.TokenHash,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const userGet = `-- name: UserGet :one
 SELECT
     users.id, users.updated_at, users.email_verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.bio, users.banner_color
@@ -315,6 +431,163 @@ func (q *Queries) UserListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]U
 	return items, nil
 }
 
+const userPasswordCreate = `-- name: UserPasswordCreate :exec
+INSERT INTO user_passwords(user_id, password_hash, updated_at)
+    VALUES ($1::uuid, $2::text, $3::timestamptz)
+`
+
+type UserPasswordCreateParams struct {
+	UserID       uuid.UUID `json:"user_id"`
+	PasswordHash string    `json:"password_hash"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (q *Queries) UserPasswordCreate(ctx context.Context, arg UserPasswordCreateParams) error {
+	_, err := q.db.Exec(ctx, userPasswordCreate, arg.UserID, arg.PasswordHash, arg.UpdatedAt)
+	return err
+}
+
+const userPasswordDelete = `-- name: UserPasswordDelete :execrows
+DELETE FROM user_passwords
+WHERE user_id = $1::uuid
+`
+
+func (q *Queries) UserPasswordDelete(ctx context.Context, userID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, userPasswordDelete, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const userPasswordGet = `-- name: UserPasswordGet :one
+SELECT
+    user_passwords.user_id, user_passwords.password_hash, user_passwords.updated_at
+FROM
+    user_passwords
+WHERE
+    user_id = $1::uuid
+`
+
+func (q *Queries) UserPasswordGet(ctx context.Context, userID uuid.UUID) (UserPassword, error) {
+	row := q.db.QueryRow(ctx, userPasswordGet, userID)
+	var i UserPassword
+	err := row.Scan(&i.UserID, &i.PasswordHash, &i.UpdatedAt)
+	return i, err
+}
+
+const userPasswordResetRequestConsume = `-- name: UserPasswordResetRequestConsume :one
+WITH consumed AS (
+    DELETE FROM user_password_reset_requests
+    WHERE token_hash = $3::bytea
+        AND expires_at > $2::timestamptz
+    RETURNING
+        user_id
+),
+revoked_email_request AS (
+    DELETE FROM user_email_update_requests
+    WHERE user_id IN (
+            SELECT
+                user_id
+            FROM
+                consumed))
+UPDATE
+    user_passwords
+SET
+    password_hash = $1::text,
+    updated_at = $2::timestamptz
+FROM
+    consumed
+WHERE
+    user_passwords.user_id = consumed.user_id
+RETURNING
+    user_passwords.user_id
+`
+
+type UserPasswordResetRequestConsumeParams struct {
+	PasswordHash string    `json:"password_hash"`
+	Now          time.Time `json:"now"`
+	TokenHash    []byte    `json:"token_hash"`
+}
+
+// Consumes the token, sets the new password and drops any pending email change, in one atomic statement.
+func (q *Queries) UserPasswordResetRequestConsume(ctx context.Context, arg UserPasswordResetRequestConsumeParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, userPasswordResetRequestConsume, arg.PasswordHash, arg.Now, arg.TokenHash)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const userPasswordResetRequestDeleteExpired = `-- name: UserPasswordResetRequestDeleteExpired :execrows
+DELETE FROM user_password_reset_requests
+WHERE expires_at <= $1::timestamptz
+`
+
+func (q *Queries) UserPasswordResetRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, userPasswordResetRequestDeleteExpired, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const userPasswordResetRequestUpsert = `-- name: UserPasswordResetRequestUpsert :exec
+INSERT INTO user_password_reset_requests(user_id, token_hash, expires_at)
+    VALUES ($1::uuid, $2::bytea, $3::timestamptz)
+ON CONFLICT (user_id)
+    DO UPDATE SET
+        token_hash = EXCLUDED.token_hash,
+        expires_at = EXCLUDED.expires_at
+`
+
+type UserPasswordResetRequestUpsertParams struct {
+	UserID    uuid.UUID `json:"user_id"`
+	TokenHash []byte    `json:"token_hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (q *Queries) UserPasswordResetRequestUpsert(ctx context.Context, arg UserPasswordResetRequestUpsertParams) error {
+	_, err := q.db.Exec(ctx, userPasswordResetRequestUpsert, arg.UserID, arg.TokenHash, arg.ExpiresAt)
+	return err
+}
+
+const userPasswordUpdate = `-- name: UserPasswordUpdate :execrows
+UPDATE
+    user_passwords
+SET
+    password_hash = $1::text,
+    updated_at = $2::timestamptz
+WHERE
+    user_id = $3::uuid
+`
+
+type UserPasswordUpdateParams struct {
+	PasswordHash string    `json:"password_hash"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	UserID       uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) UserPasswordUpdate(ctx context.Context, arg UserPasswordUpdateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, userPasswordUpdate, arg.PasswordHash, arg.UpdatedAt, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const userPendingRequestsRevoke = `-- name: UserPendingRequestsRevoke :exec
+WITH email_requests AS (
+    DELETE FROM user_email_update_requests
+    WHERE user_id = $1::uuid)
+DELETE FROM user_password_reset_requests
+WHERE user_id = $1::uuid
+`
+
+func (q *Queries) UserPendingRequestsRevoke(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, userPendingRequestsRevoke, userID)
+	return err
+}
+
 const userSetDeleteSchedule = `-- name: UserSetDeleteSchedule :one
 UPDATE
     users
@@ -381,48 +654,6 @@ type UserSetDisabledParams struct {
 
 func (q *Queries) UserSetDisabled(ctx context.Context, arg UserSetDisabledParams) (User, error) {
 	row := q.db.QueryRow(ctx, userSetDisabled, arg.DisabledAt, arg.UpdatedAt, arg.ID)
-	var i User
-	err := row.Scan(
-		&i.ID,
-		&i.UpdatedAt,
-		&i.EmailVerifiedAt,
-		&i.DisabledAt,
-		&i.DeleteScheduledAt,
-		&i.DeletedAt,
-		&i.PreferredPresenceUntil,
-		&i.PreferredPresence,
-		&i.Email,
-		&i.Username,
-		&i.DisplayName,
-		&i.Bio,
-		&i.BannerColor,
-	)
-	return i, err
-}
-
-const userUpdateEmail = `-- name: UserUpdateEmail :one
-UPDATE
-    users
-SET
-    email = $1::citext,
-    email_verified_at = $2::timestamptz,
-    updated_at = $2::timestamptz
-WHERE
-    id = $3::uuid
-    AND disabled_at IS NULL
-    AND deleted_at IS NULL
-RETURNING
-    users.id, users.updated_at, users.email_verified_at, users.disabled_at, users.delete_scheduled_at, users.deleted_at, users.preferred_presence_until, users.preferred_presence, users.email, users.username, users.display_name, users.bio, users.banner_color
-`
-
-type UserUpdateEmailParams struct {
-	Email string    `json:"email"`
-	Now   time.Time `json:"now"`
-	ID    uuid.UUID `json:"id"`
-}
-
-func (q *Queries) UserUpdateEmail(ctx context.Context, arg UserUpdateEmailParams) (User, error) {
-	row := q.db.QueryRow(ctx, userUpdateEmail, arg.Email, arg.Now, arg.ID)
 	var i User
 	err := row.Scan(
 		&i.ID,

@@ -70,20 +70,6 @@ LIMIT @limit_val::int
 FOR UPDATE
     SKIP LOCKED;
 
--- name: UserUpdateEmail :one
-UPDATE
-    users
-SET
-    email = @email::citext,
-    email_verified_at = @now::timestamptz,
-    updated_at = @now::timestamptz
-WHERE
-    id = @id::uuid
-    AND disabled_at IS NULL
-    AND deleted_at IS NULL
-RETURNING
-    users.*;
-
 -- name: UserUpdateUsername :one
 UPDATE
     users
@@ -154,70 +140,129 @@ WHERE
 RETURNING
     users.*;
 
--- -- name: UserUpdateBatch :many
--- UPDATE
---     users AS u
--- SET
---     email = rows.email,
---     username = rows.username,
---     display_name = rows.display_name,
---     password_hash = rows.password_hash,
---     bio = rows.bio,
---     banner_color = rows.banner_color,
---     preferred_presence = rows.preferred_presence,
---     preferred_presence_until = rows.preferred_presence_until,
---     email_verified_at = rows.email_verified_at,
---     disabled_at = rows.disabled_at,
---     delete_scheduled_at = rows.delete_scheduled_at,
---     deleted_at = rows.deleted_at,
---     updated_at = rows.updated_at
--- FROM
---     jsonb_to_recordset(@payload::jsonb) AS rows (id uuid,
---         email citext,
---         username citext,
---         display_name text,
---         password_hash text,
---         bio text,
---         banner_color text,
---         preferred_presence smallint,
---         preferred_presence_until timestamptz,
---         email_verified_at timestamptz,
---         disabled_at timestamptz,
---         delete_scheduled_at timestamptz,
---         deleted_at timestamptz,
---         updated_at timestamptz)
--- WHERE
---     u.id = rows.id
--- RETURNING
---     u.*;
--- -- name: UserUpdate :one
--- UPDATE
---     users
--- SET
---     email = @email::citext,
---     username = @username::citext,
---     display_name = @display_name::text,
---     password_hash = @password_hash::text,
---     bio = sqlc.narg('bio')::text,
---     banner_color = sqlc.narg('banner_color')::text,
---     preferred_presence = sqlc.narg('preferred_presence')::smallint,
---     preferred_presence_until = sqlc.narg('preferred_presence_until')::timestamptz,
---     email_verified_at = sqlc.narg('email_verified_at')::timestamptz,
---     disabled_at = sqlc.narg('disabled_at')::timestamptz,
---     delete_scheduled_at = sqlc.narg('delete_scheduled_at')::timestamptz,
---     deleted_at = sqlc.narg('deleted_at')::timestamptz,
---     updated_at = @updated_at::timestamptz
--- WHERE
---     id = @id::uuid
--- RETURNING
---     users.*;
--- -- name: UserUpdatePasswordHash :one
--- UPDATE
---     users
--- SET
---     password_hash = @password_hash::text,
---     updated_at = @updated_at::timestamptz
--- WHERE
---     id = @id::uuid
--- RETURNING
---     users.*;
+-- name: UserEmailExists :one
+SELECT
+    EXISTS (
+        SELECT
+            1
+        FROM
+            users
+        WHERE
+            email = @email::citext);
+
+-- name: UserPasswordCreate :exec
+INSERT INTO user_passwords(user_id, password_hash, updated_at)
+    VALUES (@user_id::uuid, @password_hash::text, @updated_at::timestamptz);
+
+-- name: UserPasswordGet :one
+SELECT
+    user_passwords.*
+FROM
+    user_passwords
+WHERE
+    user_id = @user_id::uuid;
+
+-- name: UserPasswordUpdate :execrows
+UPDATE
+    user_passwords
+SET
+    password_hash = @password_hash::text,
+    updated_at = @updated_at::timestamptz
+WHERE
+    user_id = @user_id::uuid;
+
+-- name: UserPasswordDelete :execrows
+DELETE FROM user_passwords
+WHERE user_id = @user_id::uuid;
+
+-- name: UserPasswordResetRequestUpsert :exec
+INSERT INTO user_password_reset_requests(user_id, token_hash, expires_at)
+    VALUES (@user_id::uuid, @token_hash::bytea, @expires_at::timestamptz)
+ON CONFLICT (user_id)
+    DO UPDATE SET
+        token_hash = EXCLUDED.token_hash,
+        expires_at = EXCLUDED.expires_at;
+
+-- name: UserPasswordResetRequestConsume :one
+-- Consumes the token, sets the new password and drops any pending email change, in one atomic statement.
+WITH consumed AS (
+    DELETE FROM user_password_reset_requests
+    WHERE token_hash = @token_hash::bytea
+        AND expires_at > @now::timestamptz
+    RETURNING
+        user_id
+),
+revoked_email_request AS (
+    DELETE FROM user_email_update_requests
+    WHERE user_id IN (
+            SELECT
+                user_id
+            FROM
+                consumed))
+UPDATE
+    user_passwords
+SET
+    password_hash = @password_hash::text,
+    updated_at = @now::timestamptz
+FROM
+    consumed
+WHERE
+    user_passwords.user_id = consumed.user_id
+RETURNING
+    user_passwords.user_id;
+
+-- name: UserPasswordResetRequestDeleteExpired :execrows
+DELETE FROM user_password_reset_requests
+WHERE expires_at <= @now::timestamptz;
+
+-- name: UserEmailUpdateRequestUpsert :exec
+INSERT INTO user_email_update_requests(user_id, new_email, token_hash, expires_at)
+    VALUES (@user_id::uuid, @new_email::citext, @token_hash::bytea, @expires_at::timestamptz)
+ON CONFLICT (user_id)
+    DO UPDATE SET
+        new_email = EXCLUDED.new_email,
+        token_hash = EXCLUDED.token_hash,
+        expires_at = EXCLUDED.expires_at;
+
+-- name: UserEmailUpdateRequestConfirm :one
+WITH consumed AS (
+    DELETE FROM user_email_update_requests
+    WHERE token_hash = @token_hash::bytea
+        AND expires_at > @now::timestamptz
+    RETURNING
+        user_id,
+        new_email
+),
+revoked_reset AS (
+    DELETE FROM user_password_reset_requests
+    WHERE user_id IN (
+            SELECT
+                user_id
+            FROM
+                consumed))
+UPDATE
+    users
+SET
+    email = consumed.new_email,
+    email_verified_at = @now::timestamptz,
+    updated_at = @now::timestamptz
+FROM
+    consumed
+WHERE
+    users.id = consumed.user_id
+    AND users.disabled_at IS NULL
+    AND users.deleted_at IS NULL
+RETURNING
+    users.*;
+
+-- name: UserEmailUpdateRequestDeleteExpired :execrows
+DELETE FROM user_email_update_requests
+WHERE expires_at <= @now::timestamptz;
+
+-- name: UserPendingRequestsRevoke :exec
+WITH email_requests AS (
+    DELETE FROM user_email_update_requests
+    WHERE user_id = @user_id::uuid)
+DELETE FROM user_password_reset_requests
+WHERE user_id = @user_id::uuid;
+

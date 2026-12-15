@@ -1,11 +1,12 @@
+// Package email renders and sends Bonfire's transactional emails through Resend.
 package email
 
 import (
-	"bonfire-api/internal/errs"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
-	"errors"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -15,84 +16,84 @@ import (
 )
 
 //go:embed templates/*.html
-var emailTemplates embed.FS
+var templateFS embed.FS
 
-func LoadTemplates() (*template.Template, error) {
-	return template.ParseFS(emailTemplates, "templates/*.html")
-}
+// sendTimeout bounds one call to Resend. A shorter deadline on the caller's
+// context still wins.
+const sendTimeout = 10 * time.Second
 
+// Config holds the mailer settings.
 type Config struct {
 	ResendAPIKey string
 	FromAddress  string
 	FrontendURL  string
-	OverrideTo   string
+	// OverrideTo, when set, receives every email instead of the real recipient.
+	OverrideTo string
 }
 
+// Mailer sends transactional emails. It is safe for concurrent use.
 type Mailer struct {
 	client *resend.Client
 	cfg    Config
 	tmpl   *template.Template
 }
 
+// NewMailer constructs a Mailer. It panics if the embedded template is invalid.
 func NewMailer(cfg Config) *Mailer {
-	tmpl, err := LoadTemplates()
-	if err != nil {
-		panic(fmt.Errorf("failed to parse email templates: %w", err))
-	}
-
 	if cfg.OverrideTo != "" {
-		slog.Info("email engine: Resend initialized in SANDBOX mode", "override_to", cfg.OverrideTo)
+		slog.Info("email: sandbox mode", "override_to", cfg.OverrideTo)
 	} else {
-		slog.Info("email engine: Resend initialized in PRODUCTION mode")
+		slog.Info("email: production mode")
 	}
 
 	return &Mailer{
 		client: resend.NewClient(cfg.ResendAPIKey),
 		cfg:    cfg,
-		tmpl:   tmpl,
+		tmpl:   template.Must(template.ParseFS(templateFS, "templates/*.html")),
 	}
 }
 
-func (m *Mailer) send(ctx context.Context, templateName, recipient, subject string, data any) error {
-	actualRecipient := recipient
+// send renders the message and hands it to Resend.
+//
+// The idempotency key is derived from the rendered email, so a retried outbox
+// event produces the same key and Resend does not deliver it twice (Resend keeps
+// keys for 24 hours). Messages must therefore be built only from their
+// arguments: adding the current time or a random value would defeat this.
+func (m *Mailer) send(ctx context.Context, recipient string, msg message) error {
 	if m.cfg.OverrideTo != "" {
-		actualRecipient = m.cfg.OverrideTo
+		recipient = m.cfg.OverrideTo
 	}
 
 	var body bytes.Buffer
-	if err := m.tmpl.ExecuteTemplate(&body, templateName, data); err != nil {
-		return errs.Internal("Failed to execute email template.").Wrap(err)
+	if err := m.tmpl.ExecuteTemplate(&body, "action.html", msg); err != nil {
+		return fmt.Errorf("email: render %q: %w", msg.Subject, err)
 	}
 
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return errs.Cancelled("Context was cancelled before email dispatch.").Wrap(err)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return errs.DeadlineExceeded("Context deadline was exceeded before email dispatch.").Wrap(err)
-		}
-		return errs.Internal("Context was closed before email dispatch.").Wrap(err)
-	}
-
-	_, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 
-	params := &resend.SendEmailRequest{
+	resp, err := m.client.Emails.SendWithOptions(ctx, &resend.SendEmailRequest{
 		From:    m.cfg.FromAddress,
-		To:      []string{actualRecipient},
-		Subject: subject,
+		To:      []string{recipient},
+		Subject: msg.Subject,
 		Html:    body.String(),
-	}
-
-	resp, err := m.client.Emails.Send(params)
+	}, &resend.SendEmailOptions{
+		IdempotencyKey: idempotencyKey(recipient, msg.Subject, body.String()),
+	})
 	if err != nil {
-		return errs.Internal("Failed to dispatch email via Resend.").Wrap(err)
+		return fmt.Errorf("email: send %q: %w", msg.Subject, err)
 	}
 
-	slog.Info("email dispatched via resend",
-		slog.String("to", actualRecipient),
-		slog.String("subject", subject),
-		slog.String("resend_id", resp.Id),
-	)
+	slog.InfoContext(ctx, "email sent", "subject", msg.Subject, "resend_id", resp.Id)
+
 	return nil
+}
+
+func idempotencyKey(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		fmt.Fprintf(h, "%d:%s", len(p), p)
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
 }

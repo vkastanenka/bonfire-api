@@ -23,8 +23,15 @@ type CachedRelationRepository interface {
 	GetFriendChannels(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, map[uuid.UUID]uuid.UUID, error)
 }
 
+type Mailer interface {
+	SendEmailUpdateNotice(ctx context.Context, emailAddress, username, newEmail string, requestedAt time.Time) error
+	SendEmailUpdateConfirm(ctx context.Context, emailAddress, username, token string, requestedAt time.Time) error
+	SendEmailUpdated(ctx context.Context, emailAddress, username, newEmail string, changedAt time.Time) error
+}
+
 type OutboxRepository interface {
 	Create(ctx context.Context, e *outbox.Event) error
+	CreateBatch(ctx context.Context, events []*outbox.Event) error
 }
 
 type SessionCache interface {

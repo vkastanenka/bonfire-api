@@ -40,6 +40,12 @@ CREATE TABLE user_passwords(
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE user_password_reset_requests(
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    expires_at timestamptz NOT NULL
+);
+
 CREATE TABLE user_email_update_requests(
     user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     new_email citext NOT NULL CHECK (new_email ~ '^[^@\s]+@[^@\s]+$' AND char_length(new_email) <= 255),

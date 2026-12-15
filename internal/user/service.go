@@ -2,37 +2,47 @@ package user
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
-	"bonfire-api/internal/errs"
+	"bonfire-api/internal/appctx"
 	"bonfire-api/internal/gateway"
+	"bonfire-api/internal/outbox"
 	"bonfire-api/internal/pkg/crypto"
+	"bonfire-api/internal/pkg/utils"
 
 	"github.com/google/uuid"
 )
 
-var (
-	fieldViolationReasonUnchanged = "UNCHANGED"
-)
-
-var ErrEmailUnchanged = errs.InvalidArgument("USER_EMAIL_UNCHANGED", "This is already your email.").WithDetails(
-	errs.NewBadRequest(errs.NewFieldViolation("email", "This is already your email.", fieldViolationReasonUnchanged)),
+const (
+	emailUpdateWindow      = time.Second
+	invalidateCacheTimeout = 2 * time.Second
+	broadcastTimeout       = 2 * time.Second
 )
 
 type Service struct {
-	repo *Repository
-	tx   Tx
+	cache       *Cache
+	repo        *Repository
+	outboxRepo  OutboxRepository
+	tx          Tx
+	broadcaster Broadcaster
 }
 
 func NewService(
+	cache *Cache,
 	repo *Repository,
+	outboxRepo OutboxRepository,
 	tx Tx,
+	broadcaster Broadcaster,
 
 ) *Service {
 	return &Service{
-		repo: repo,
-		tx:   tx,
+		cache:       cache,
+		repo:        repo,
+		outboxRepo:  outboxRepo,
+		tx:          tx,
+		broadcaster: broadcaster,
 	}
 }
 
@@ -42,7 +52,19 @@ type RequestEmailUpdate struct {
 	NewEmail string
 }
 
+// RequestEmailUpdate starts an email change for an authenticated user. It
+// re-verifies the user's password, then stores a hashed, expiring confirmation
+// token and enqueues two emails through the outbox in the same transaction: a
+// confirmation link to the new address and a notice to the current one.
+//
+// If the new address is already registered, it returns nil without sending
+// anything, so the response never reveals whether an address is taken.
+// ConstantWindow pads every path to the same duration so timing doesn't reveal
+// it either. A newer request replaces any pending one, which invalidates the
+// older link. Callers must pass NewEmail already trimmed and validated.
 func (s *Service) RequestEmailUpdate(ctx context.Context, p RequestEmailUpdate) error {
+	defer utils.ConstantWindow(ctx, emailUpdateWindow)()
+
 	u, err := s.fetchAndAuthenticate(ctx, p.UserID, p.Password)
 	if err != nil {
 		return err
@@ -52,43 +74,64 @@ func (s *Service) RequestEmailUpdate(ctx context.Context, p RequestEmailUpdate) 
 		return ErrEmailUnchanged
 	}
 
-	now := time.Now()
-	// token, hash := crypto.NewToken()
-	_, hash := crypto.NewToken()
+	exists, err := s.repo.EmailExists(ctx, p.NewEmail)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	meta := outbox.NewMetadata(appctx.GetTraceID(ctx), &u.ID)
+	token, hash := crypto.NewToken()
+	now := time.Now().UTC()
 	req := NewEmailUpdateRequest(p.UserID, p.NewEmail, hash, now)
 
-	err = s.tx.ExecTx(ctx, func(txCtx context.Context) error {
-		err = s.repo.EmailUpdateRequestUpsert(txCtx, req)
-		if err != nil {
+	notice, err := outbox.New(eventEmailUpdateRequestNoticeSent, meta,
+		newEventEmailUpdateRequestNoticeSentPayload(u.Email, u.Username, p.NewEmail, now), now)
+	if err != nil {
+		return err
+	}
+
+	confirm, err := outbox.New(eventEmailUpdateRequestConfirmSent, meta,
+		newEventEmailUpdateRequestConfirmSentPayload(p.NewEmail, u.Username, token, now), now)
+	if err != nil {
+		return err
+	}
+
+	// Store the request and enqueue both emails atomically: either the link
+	// exists and mail will be sent, or neither happens.
+	return s.tx.ExecTx(ctx, func(txCtx context.Context) error {
+		if err := s.repo.EmailUpdateRequestUpsert(txCtx, req); err != nil {
 			return err
 		}
 
-		// TODO: Create outbox event for old email
-		// TODO: Create outbox event for new email
-
-		return nil
+		return s.outboxRepo.CreateBatch(txCtx, []*outbox.Event{notice, confirm})
 	})
-	if err != nil {
-		return err
-	}
-
-	return nil
 }
 
+// ConfirmEmailUpdate completes an email change from the token in the emailed
+// link. A single statement consumes the token, updates the email, marks it
+// verified and revokes any pending password-reset request, so the link works
+// at most once. It fails with ErrEmailLinkInvalid for an unknown, used or
+// expired token (or a disabled/deleted account) and with ErrEmailTaken if
+// someone registered the address in the meantime. On success it invalidates
+// the user's caches and notifies their connected clients.
 func (s *Service) ConfirmEmailUpdate(ctx context.Context, token string) error {
-	hash := crypto.HashToken(token)
-
-	_, err := s.repo.EmailUpdateRequestConfirm(ctx, hash, time.Now())
+	u, err := s.repo.EmailUpdateRequestConfirm(ctx, crypto.HashToken(token), time.Now().UTC())
 	if err != nil {
 		return err
 	}
+
+	s.invalidateCache(ctx, u.ID)
+	s.broadcastToUser(ctx, u.ID, messageEmailUpdated,
+		newMessageEmailUpdatedPayload(u.ID, u.Email, u.UpdatedAt))
 
 	return nil
 }
 
 type UpdateUsernameParams struct {
 	UserID      uuid.UUID
-	SessionID   uuid.UUID
 	Password    string
 	NewUsername string
 }
@@ -100,15 +143,18 @@ func (s *Service) UpdateUsername(ctx context.Context, p UpdateUsernameParams) (*
 	}
 
 	if u.Username == p.NewUsername {
-		return u, nil
+		return nil, ErrUsernameUnchanged
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 
 	u, err = s.repo.UpdateUsername(ctx, u.ID, p.NewUsername, now)
 	if err != nil {
 		return nil, err
 	}
+
+	s.invalidateCache(ctx, u.ID)
+	// TODO: Get broadcast ids and broadcast
 
 	return u, nil
 }
@@ -141,7 +187,7 @@ func (s *Service) UpdatePassword(ctx context.Context, p UpdatePasswordParams) er
 	}
 
 	var revokedSessionIDs []uuid.UUID
-	now := time.Now()
+	now := time.Now().UTC()
 
 	txErr := s.tx.ExecTx(ctx, func(txCtx context.Context) error {
 		u, err = s.repo.UpdatePasswordHash(txCtx, u.ID, newPasswordHash, now)
@@ -187,7 +233,7 @@ func (s *Service) UpdatePreferredPresence(ctx context.Context, p UpdatePreferred
 		return nil, ErrPreferredPresenceInvalid()
 	}
 
-	validateNow := time.Now()
+	validateNow := time.Now().UTC()
 
 	var until *time.Time
 	if p.Duration != nil {
@@ -213,7 +259,7 @@ func (s *Service) UpdatePreferredPresence(ctx context.Context, p UpdatePreferred
 		return u, nil
 	}
 
-	dbNow := time.Now()
+	dbNow := time.Now().UTC()
 
 	u, err = s.repo.UpdatePreferredPresence(ctx, u.ID, p.Presence, until, dbNow)
 	if err != nil {
@@ -254,7 +300,7 @@ func (s *Service) UpdateProfile(ctx context.Context, p UpdateProfileParams) (*Us
 		return u, nil
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 
 	u, err = s.repo.UpdateProfile(
 		ctx,
@@ -298,7 +344,7 @@ func (s *Service) Disable(ctx context.Context, p DisableParams) error {
 	}
 
 	var revokedSessionIDs []uuid.UUID
-	now := time.Now()
+	now := time.Now().UTC()
 
 	txErr := s.tx.ExecTx(ctx, func(txCtx context.Context) error {
 		u, err = s.repo.SetDisabled(txCtx, p.UserID, &now, now)
@@ -347,7 +393,7 @@ func (s *Service) ScheduleDelete(ctx context.Context, p ScheduleDeleteParams) er
 	}
 
 	var revokedSessionIDs []uuid.UUID
-	now := time.Now()
+	now := time.Now().UTC()
 	scheduledAt := now.Add(scheduleDeleteGracePeriod)
 
 	txErr := s.tx.ExecTx(ctx, func(txCtx context.Context) error {
@@ -382,7 +428,7 @@ func (s *Service) ScheduleDelete(ctx context.Context, p ScheduleDeleteParams) er
 }
 
 func (s *Service) AnonymizeBatch(ctx context.Context) error {
-	now := time.Now()
+	now := time.Now().UTC()
 
 	users, err := s.repo.ListDeleteScheduled(ctx, now, anonymizeBatchLimit)
 	if err != nil {
@@ -427,6 +473,31 @@ func (s *Service) fetchAndAuthenticate(ctx context.Context, userID uuid.UUID, pa
 	}
 
 	return c.User, nil
+}
+
+func (s *Service) invalidateCache(ctx context.Context, userID uuid.UUID) {
+	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), invalidateCacheTimeout)
+	defer cancel()
+
+	if err := s.cache.Remove(cacheCtx, userID); err != nil {
+		slog.ErrorContext(cacheCtx, "failed to invalidate user public and private caches",
+			slog.String("user_id", userID.String()),
+			slog.Any("error", err),
+		)
+	}
+}
+
+func (s *Service) broadcastToUser(ctx context.Context, userID uuid.UUID, msgType string, payload any) {
+	bCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), broadcastTimeout)
+	defer cancel()
+
+	if err := s.broadcaster.ToUser(bCtx, userID, msgType, payload); err != nil {
+		slog.WarnContext(bCtx, "failed to broadcast user message",
+			slog.String("type", msgType),
+			slog.String("user_id", userID.String()),
+			slog.Any("error", err),
+		)
+	}
 }
 
 func equalStringPtr(a, b *string) bool {

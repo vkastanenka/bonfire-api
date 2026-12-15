@@ -1,12 +1,12 @@
 package channel
 
 import (
-	"bonfire-api/internal/redis"
+	"bonfire-api/internal/redisx"
 	"context"
 	"time"
 
 	"github.com/google/uuid"
-	redisdriver "github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9"
 )
 
 // UserVisibleMembershipsTTL is the base TTL; the helper adds jitter on top.
@@ -21,10 +21,10 @@ func UserVisibleMembershipsKey(id uuid.UUID) string {
 
 // MemberCache is the Redis cache for channel memberships.
 type MemberCache struct {
-	client redisdriver.Cmdable
+	client redis.Cmdable
 }
 
-func NewMemberCache(client redisdriver.Cmdable) *MemberCache {
+func NewMemberCache(client redis.Cmdable) *MemberCache {
 	return &MemberCache{client: client}
 }
 
@@ -34,10 +34,10 @@ func (c *MemberCache) GetVisibleByUserID(
 	ctx context.Context,
 	userID uuid.UUID,
 ) (map[uuid.UUID]*Member, bool, error) {
-	return redis.GetLoadedHash(
+	return redisx.GetLoadedHash(
 		ctx,
 		c.client,
-		redis.ResourceMember,
+		redisx.ResourceMember,
 		UserVisibleMembershipsKey(userID),
 		UnmarshalMember,
 	)
@@ -50,10 +50,10 @@ func (c *MemberCache) SetVisibleByUserID(
 	userID uuid.UUID,
 	members map[uuid.UUID]*Member,
 ) error {
-	return redis.ReplaceLoadedHash(
+	return redisx.ReplaceLoadedHash(
 		ctx,
 		c.client,
-		redis.ResourceMember,
+		redisx.ResourceMember,
 		UserVisibleMembershipsKey(userID),
 		members,
 		UserVisibleMembershipsTTL,
@@ -63,5 +63,5 @@ func (c *MemberCache) SetVisibleByUserID(
 
 // RemoveVisibleByUserID invalidates a user's cached visible memberships.
 func (c *MemberCache) RemoveVisibleByUserID(ctx context.Context, userID uuid.UUID) error {
-	return redis.Remove(ctx, c.client, redis.ResourceMember, UserVisibleMembershipsKey(userID))
+	return redisx.Remove(ctx, c.client, redisx.ResourceMember, UserVisibleMembershipsKey(userID))
 }

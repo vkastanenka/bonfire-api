@@ -117,6 +117,12 @@ type UserPassword struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+type UserPasswordResetRequest struct {
+	UserID    uuid.UUID `json:"user_id"`
+	TokenHash []byte    `json:"token_hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type UserPublic struct {
 	ID          uuid.UUID  `json:"id"`
 	UpdatedAt   time.Time  `json:"updated_at"`

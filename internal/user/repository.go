@@ -10,31 +10,35 @@ import (
 	"github.com/google/uuid"
 )
 
-var (
-	fieldViolationReasonAlreadyExists = "ALREADY_EXISTS"
-	fieldViolationReasonReserved      = "RESERVED"
-)
-
-var (
-	ErrNotFound    = errs.NotFound("USER_NOT_FOUND", "User not found.")
-	ErrAccountGone = errs.Unauthenticated("ACCOUNT_NOT_FOUND", "Please sign in again.")
-	ErrEmailTaken  = errs.AlreadyExists("USER_EMAIL_TAKEN", "This email is already taken.").WithDetails(
-		errs.NewBadRequest(errs.NewFieldViolation("email", "This email is already taken.", fieldViolationReasonAlreadyExists)),
-	)
-	ErrUsernameTaken = errs.AlreadyExists("USER_USERNAME_TAKEN", "This username is already taken.").WithDetails(
-		errs.NewBadRequest(errs.NewFieldViolation("username", "This username is already taken.", fieldViolationReasonAlreadyExists)),
-	)
-	ErrUsernameReserved = errs.InvalidArgument("USER_USERNAME_RESERVED", "This username is reserved.").WithDetails(
-		errs.NewBadRequest(errs.NewFieldViolation("username", "This username is reserved.", fieldViolationReasonReserved)),
-	)
-)
-
 var dbErrors = db.ErrorMapper{
 	NotFound: ErrNotFound,
 	Constraints: map[string]*errs.Error{
 		"users_email_key":               ErrEmailTaken,
 		"users_username_key":            ErrUsernameTaken,
 		"users_username_reserved_check": ErrUsernameReserved,
+	},
+}
+
+var dbPasswordErrors = db.ErrorMapper{
+	NotFound: ErrPasswordNotFound,
+	Constraints: map[string]*errs.Error{
+		"user_passwords_pkey":         ErrPasswordExists,
+		"user_passwords_user_id_fkey": ErrNotFound,
+	},
+}
+
+var dbPasswordResetErrors = db.ErrorMapper{
+	NotFound: ErrPasswordResetLinkInvalid,
+	Constraints: map[string]*errs.Error{
+		"user_password_reset_requests_user_id_fkey": ErrNotFound,
+	},
+}
+
+var dbEmailUpdateErrors = db.ErrorMapper{
+	NotFound: ErrEmailLinkInvalid,
+	Constraints: map[string]*errs.Error{
+		"users_email_key":                         ErrEmailTaken,
+		"user_email_update_requests_user_id_fkey": ErrNotFound,
 	},
 }
 
@@ -115,19 +119,6 @@ func (r *Repository) ListDeleteScheduled(ctx context.Context, currentTime time.T
 	}
 
 	return usersFromRows(rows), nil
-}
-
-func (r *Repository) UpdateEmail(ctx context.Context, id uuid.UUID, email string, updatedAt time.Time) (*User, error) {
-	row, err := r.store.UserUpdateEmail(ctx, db.UserUpdateEmailParams{
-		ID:        id,
-		Email:     email,
-		UpdatedAt: updatedAt,
-	})
-	if err != nil {
-		return nil, dbErrors.Map(err)
-	}
-
-	return userFromRow(row), nil
 }
 
 func (r *Repository) UpdateUsername(ctx context.Context, id uuid.UUID, username string, updatedAt time.Time) (*User, error) {
@@ -225,6 +216,15 @@ func (r *Repository) SetDeleteSchedule(ctx context.Context, id uuid.UUID, delete
 	return userFromRow(row), nil
 }
 
+func (r *Repository) EmailExists(ctx context.Context, email string) (bool, error) {
+	exists, err := r.store.UserEmailExists(ctx, email)
+	if err != nil {
+		return false, dbErrors.Map(err)
+	}
+
+	return exists, nil
+}
+
 func userFromRow(row db.User) *User {
 	return &User{
 		ID:                     row.ID,
@@ -271,100 +271,141 @@ func publicsFromRows(rows []db.UserPublic) []*Public {
 	return users
 }
 
-// func (r *Repository) UpdateBatch(ctx context.Context, users []*User) ([]*User, error) {
-// 	if len(users) == 0 {
-// 		return nil, nil
-// 	}
+func (r *Repository) GetWithPasswordHash(ctx context.Context, id uuid.UUID) (*WithPasswordHash, error) {
+	row, err := r.store.UserGetWithPasswordHash(ctx, id)
+	if err != nil {
+		return nil, dbErrors.Map(err)
+	}
 
-// 	jsonBytes, err := json.Marshal(newUserUpdatePayloads(users))
-// 	if err != nil {
-// 		return nil, ErrJSONMarshalFailed().Wrap(err)
-// 	}
+	return &WithPasswordHash{
+		User:         userFromRow(row.User),
+		PasswordHash: row.PasswordHash,
+	}, nil
+}
 
-// 	rows, err := r.store.UserUpdateBatch(ctx, jsonBytes)
-// 	if err != nil {
-// 		return nil, dbErrors.Map(err)
-// 	}
+func (r *Repository) GetWithPasswordHashByEmail(ctx context.Context, email string) (*WithPasswordHash, error) {
+	row, err := r.store.UserGetWithPasswordHashByEmail(ctx, email)
+	if err != nil {
+		return nil, dbErrors.Map(err)
+	}
 
-// 	return usersFromRows(rows), nil
-// }
+	return &WithPasswordHash{
+		User:         userFromRow(row.User),
+		PasswordHash: row.PasswordHash,
+	}, nil
+}
 
-// func (r *Repository) Update(ctx context.Context, u *User) (*User, error) {
-// 	row, err := r.store.UserUpdate(ctx, db.UserUpdateParams{
-// 		ID:                     u.ID),
-// 		Email:                  u.Email,
-// 		Username:               u.Username,
-// 		DisplayName:            u.DisplayName,
-// 		PasswordHash:           u.PasswordHash,
-// 		Bio:                    u.Bio),
-// 		BannerColor:            u.BannerColor),
-// 		PreferredPresence:      u.PreferredPresence),
-// 		PreferredPresenceUntil: u.PreferredPresenceUntil),
-// 		VerifiedAt:             u.VerifiedAt,
-// 		DisabledAt:             u.DisabledAt,
-// 		DeleteScheduledAt:      u.DeleteScheduledAt,
-// 		DeletedAt:              u.DeletedAt,
-// 		UpdatedAt:              u.UpdatedAt,
-// 	})
-// 	if err != nil {
-// 		return nil, dbErrors.Map(err)
-// 	}
+func (r *Repository) CreatePassword(ctx context.Context, p *Password) error {
+	err := r.store.UserPasswordCreate(ctx, db.UserPasswordCreateParams{
+		UserID:       p.UserID,
+		PasswordHash: p.PasswordHash,
+		UpdatedAt:    p.UpdatedAt,
+	})
+	return dbPasswordErrors.Map(err)
+}
 
-// 	return userFromRow(row), nil
-// }
+func (r *Repository) GetPassword(ctx context.Context, id uuid.UUID) (*Password, error) {
+	row, err := r.store.UserPasswordGet(ctx, id)
+	if err != nil {
+		return nil, dbPasswordErrors.Map(err)
+	}
 
-// type userUpdatePayload struct {
-// 	ID                     uuid.UUID  `json:"id"`
-// 	Email                  string     `json:"email"`
-// 	Username               string     `json:"username"`
-// 	DisplayName            string     `json:"display_name"`
-// 	PasswordHash           string     `json:"password_hash"`
-// 	Bio                    *string    `json:"bio"`
-// 	BannerColor            *string    `json:"banner_color"`
-// 	PreferredPresence      *int16     `json:"preferred_presence"`
-// 	PreferredPresenceUntil *time.Time `json:"preferred_presence_until"`
-// 	VerifiedAt             *time.Time `json:"verified_at"`
-// 	DisabledAt             *time.Time `json:"disabled_at"`
-// 	DeleteScheduledAt      *time.Time `json:"delete_scheduled_at"`
-// 	DeletedAt              *time.Time `json:"deleted_at"`
-// 	UpdatedAt              time.Time  `json:"updated_at"`
-// }
+	return &Password{
+		UserID:       row.UserID,
+		PasswordHash: row.PasswordHash,
+		UpdatedAt:    row.UpdatedAt,
+	}, nil
+}
 
-// func newUserUpdatePayload(u *User) *userUpdatePayload {
-// 	if u == nil {
-// 		return nil
-// 	}
+func (r *Repository) UpdatePassword(ctx context.Context, p *Password) error {
+	n, err := r.store.UserPasswordUpdate(ctx, db.UserPasswordUpdateParams{
+		UserID:       p.UserID,
+		PasswordHash: p.PasswordHash,
+		UpdatedAt:    p.UpdatedAt,
+	})
+	if err != nil {
+		return dbPasswordErrors.Map(err)
+	}
+	if n == 0 {
+		return ErrPasswordNotFound
+	}
+	return nil
+}
 
-// 	var preferredPresence *int16
-// 	if u.PreferredPresence != nil {
-// 		v := int16(*u.PreferredPresence)
-// 		preferredPresence = &v
-// 	}
+func (r *Repository) DeletePassword(ctx context.Context, id uuid.UUID) error {
+	n, err := r.store.UserPasswordDelete(ctx, id)
+	if err != nil {
+		return dbPasswordErrors.Map(err)
+	}
+	if n == 0 {
+		return ErrPasswordNotFound
+	}
+	return nil
+}
 
-// 	return &userUpdatePayload{
-// 		ID:                     u.ID,
-// 		Email:                  u.Email,
-// 		Username:               u.Username,
-// 		DisplayName:            u.DisplayName,
-// 		PasswordHash:           u.PasswordHash,
-// 		Bio:                    u.Bio,
-// 		BannerColor:            u.BannerColor,
-// 		PreferredPresence:      preferredPresence,
-// 		PreferredPresenceUntil: u.PreferredPresenceUntil,
-// 		VerifiedAt:             u.VerifiedAt,
-// 		DisabledAt:             u.DisabledAt,
-// 		DeleteScheduledAt:      u.DeleteScheduledAt,
-// 		DeletedAt:              u.DeletedAt,
-// 		UpdatedAt:              u.UpdatedAt,
-// 	}
-// }
+func (r *Repository) PasswordResetRequestUpsert(ctx context.Context, req *PasswordResetRequest) error {
+	err := r.store.UserPasswordResetRequestUpsert(ctx, db.UserPasswordResetRequestUpsertParams{
+		UserID:    req.UserID,
+		TokenHash: req.TokenHash[:],
+		ExpiresAt: req.ExpiresAt,
+	})
+	return dbPasswordResetErrors.Map(err)
+}
 
-// func newUserUpdatePayloads(users []*User) []*userUpdatePayload {
-// 	payloads := make([]*userUpdatePayload, 0, len(users))
-// 	for _, u := range users {
-// 		if p := newUserUpdatePayload(u); p != nil {
-// 			payloads = append(payloads, p)
-// 		}
-// 	}
-// 	return payloads
-// }
+func (r *Repository) PasswordResetRequestConsume(
+	ctx context.Context, tokenHash [32]byte, passwordHash string, now time.Time,
+) (uuid.UUID, error) {
+	id, err := r.store.UserPasswordResetRequestConsume(ctx, db.UserPasswordResetRequestConsumeParams{
+		TokenHash:    tokenHash[:],
+		PasswordHash: passwordHash,
+		Now:          now,
+	})
+	if err != nil {
+		return uuid.Nil, dbPasswordResetErrors.Map(err)
+	}
+	return id, nil
+}
+
+func (r *Repository) PasswordResetRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error) {
+	n, err := r.store.UserPasswordResetRequestDeleteExpired(ctx, now)
+	if err != nil {
+		return 0, dbPasswordResetErrors.Map(err)
+	}
+	return n, nil
+}
+
+func (r *Repository) EmailUpdateRequestUpsert(ctx context.Context, req *EmailUpdateRequest) error {
+	err := r.store.UserEmailUpdateRequestUpsert(ctx, db.UserEmailUpdateRequestUpsertParams{
+		UserID:    req.UserID,
+		NewEmail:  req.NewEmail,
+		TokenHash: req.TokenHash[:],
+		ExpiresAt: req.ExpiresAt,
+	})
+	return dbEmailUpdateErrors.Map(err)
+}
+
+func (r *Repository) EmailUpdateRequestConfirm(ctx context.Context, tokenHash [32]byte, now time.Time) (*User, error) {
+	row, err := r.store.UserEmailUpdateRequestConfirm(ctx, db.UserEmailUpdateRequestConfirmParams{
+		TokenHash: tokenHash[:],
+		Now:       now,
+	})
+	if err != nil {
+		return nil, dbEmailUpdateErrors.Map(err)
+	}
+	return userFromRow(row), nil
+}
+
+func (r *Repository) EmailUpdateRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error) {
+	n, err := r.store.UserEmailUpdateRequestDeleteExpired(ctx, now)
+	if err != nil {
+		return 0, dbEmailUpdateErrors.Map(err)
+	}
+	return n, nil
+}
+
+// Change password: UpdatePassword plus the revoke, in one ExecTx.
+// Disable and delete schedule: SetDisabled (when disabling) and SetDeleteSchedule.
+// Final soft-delete: in your delete job.
+func (r *Repository) RevokePendingRequests(ctx context.Context, userID uuid.UUID) error {
+	return dbErrors.Map(r.store.UserPendingRequestsRevoke(ctx, userID))
+}

@@ -2,6 +2,7 @@ package user
 
 import (
 	"bonfire-api/internal/gateway"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,11 @@ type User struct {
 	DeleteScheduledAt      *time.Time
 	DeletedAt              *time.Time
 	UpdatedAt              time.Time
+}
+
+type WithPasswordHash struct {
+	User         *User
+	PasswordHash string
 }
 
 func New(
@@ -158,6 +164,14 @@ func (u *User) touch(at time.Time) {
 	u.UpdatedAt = at.UTC()
 }
 
+func Marshal(u *User) ([]byte, error) {
+	return marshalJSON(u, ErrMarshal.WithCause)
+}
+
+func Unmarshal(data []byte) (*User, error) {
+	return unmarshalJSON[User](data, ErrUnmarshal.WithCause)
+}
+
 type DTO struct {
 	ID                     uuid.UUID         `json:"id"`
 	Email                  string            `json:"email"`
@@ -182,6 +196,14 @@ type Public struct {
 }
 
 func (p *Public) IsDisabled() bool { return p.DisabledAt != nil }
+
+func MarshalPublic(p *Public) ([]byte, error) {
+	return marshalJSON(p, ErrPublicMarshal.WithCause)
+}
+
+func UnmarshalPublic(data []byte) (*Public, error) {
+	return unmarshalJSON[Public](data, ErrPublicUnmarshal.WithCause)
+}
 
 type PublicDTO struct {
 	ID          uuid.UUID `json:"id"`
@@ -213,57 +235,96 @@ func NewPublicDTOs(users []*Public) []PublicDTO {
 	return out
 }
 
-type Peer struct {
-	User     *Public
-	Presence gateway.Presence
+type Password struct {
+	UserID       uuid.UUID
+	PasswordHash string
+	UpdatedAt    time.Time
 }
 
-func NewPeer(u *Public, p gateway.Presence) *Peer {
-	if u == nil {
-		return nil
-	}
-	return &Peer{
-		User:     u,
-		Presence: p,
-	}
-}
-
-func NewPeers(users []*Public, presences map[uuid.UUID]gateway.Presence) []*Peer {
-	if len(users) == 0 {
-		return nil
-	}
-
-	peers := make([]*Peer, 0, len(users))
-	for _, u := range users {
-		if u == nil {
-			continue
-		}
-		peers = append(peers, NewPeer(u, presences[u.ID]))
-	}
-
-	if len(peers) == 0 {
-		return nil
-	}
-
-	return peers
-}
-
-type PeerDTO struct {
-	User     PublicDTO        `json:"user"`
-	Presence gateway.Presence `json:"presence"`
-}
-
-func NewPeerDTO(p *Peer) PeerDTO {
-	return PeerDTO{
-		User:     NewPublicDTO(p.User),
-		Presence: p.Presence,
+func NewPassword(
+	userID uuid.UUID,
+	passwordHash string,
+	now time.Time,
+) *Password {
+	return &Password{
+		UserID:       userID,
+		PasswordHash: passwordHash,
+		UpdatedAt:    now.UTC(),
 	}
 }
 
-func NewPeerDTOs(peers []*Peer) []PeerDTO {
-	out := make([]PeerDTO, len(peers))
-	for i, p := range peers {
-		out[i] = NewPeerDTO(p)
+func (p *Password) UpdateHash(newHash string, now time.Time) {
+	if p.PasswordHash != newHash {
+		p.PasswordHash = newHash
+		p.UpdatedAt = now.UTC()
 	}
-	return out
+}
+
+const passwordResetTTL = time.Hour
+
+type PasswordResetRequest struct {
+	UserID    uuid.UUID
+	TokenHash [32]byte
+	ExpiresAt time.Time
+}
+
+func NewPasswordResetRequest(
+	userID uuid.UUID,
+	tokenHash [32]byte,
+	now time.Time,
+) *PasswordResetRequest {
+	return &PasswordResetRequest{
+		UserID:    userID,
+		TokenHash: tokenHash,
+		ExpiresAt: now.Add(passwordResetTTL).UTC(),
+	}
+}
+
+const emailUpdateTTL = time.Hour
+
+type EmailUpdateRequest struct {
+	UserID    uuid.UUID
+	NewEmail  string
+	TokenHash [32]byte
+	ExpiresAt time.Time
+}
+
+func NewEmailUpdateRequest(
+	userID uuid.UUID,
+	newEmail string,
+	tokenHash [32]byte,
+	now time.Time,
+) *EmailUpdateRequest {
+	return &EmailUpdateRequest{
+		UserID:    userID,
+		NewEmail:  newEmail,
+		TokenHash: tokenHash,
+		ExpiresAt: now.Add(emailUpdateTTL).UTC(),
+	}
+}
+
+func marshalJSON[T any, E error](v *T, wrap func(error) E) ([]byte, error) {
+	if v == nil {
+		return nil, nil
+	}
+
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, wrap(err)
+	}
+
+	return data, nil
+}
+
+func unmarshalJSON[T any, E error](data []byte, wrap func(error) E) (*T, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	var v T
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, wrap(err)
+	}
+
+	return &v, nil
 }

@@ -29,44 +29,20 @@ type Querier interface {
 	ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error)
 	DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error)
 	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
-	// Lease model: next_attempt_at is the single "when is this row claimable again"
-	// clock. A claim pushes it to now() + lease, so a crashed worker's event becomes
-	// claimable exactly when its lease lapses. That keeps the claim predicate to one
-	// column (no `OR lease_expires_at < now()` branch) and lets one partial index
-	// serve both first delivery and crash recovery. lease_expires_at mirrors it
-	// while locked_by is set (it is RenewLease's liveness guard and gives operators
-	// visibility), so claim and renew MUST write both together; every other
-	// transition clears the lease and sets next_attempt_at itself.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
 	OutboxEventCountDeadLettered(ctx context.Context, eventType *string) (int64, error)
-	// updated_at and next_attempt_at are omitted on purpose: the column defaults
-	// (CURRENT_TIMESTAMP) stamp them from the database clock, so every outbox
-	// timestamp comes from the same authority.
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
 	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
-	OutboxEventDeadLetterExhausted(ctx context.Context) ([]OutboxEventDeadLetterExhaustedRow, error)
+	OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error)
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
 	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
-	// OutboxEventFail is the single place that decides between retry and
-	// dead-letter: permanent errors and exhausted attempts are dead-lettered,
-	// everything else is rescheduled after the given delay. It is :many so that a
-	// lost lease surfaces as zero rows (no driver-specific "no rows" error) while a
-	// successful write returns exactly one row reporting the outcome.
 	OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) ([]bool, error)
 	OutboxEventListDeadLettered(ctx context.Context, arg OutboxEventListDeadLetteredParams) ([]OutboxEventListDeadLetteredRow, error)
-	// Every statement below that finalizes or extends a lease is guarded by both
-	// locked_by and attempts. Claiming increments attempts, so the attempt number
-	// acts as a fencing token: a stale run in the same worker process cannot touch
-	// a lease that was reclaimed after the first one lapsed.
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error)
 	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
 	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
-	// Dead-lettered rows hold no lease, so requeueing cannot race with a worker's
-	// claim. last_error is kept as history until the next failure overwrites it.
 	OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error)
-	// Bulk version of OutboxEventRequeueDeadLetter, for "I shipped the fix, retry
-	// everything of this type". Throughput stays bounded by the worker's MaxWorkers.
 	OutboxEventRequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error)
 	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)

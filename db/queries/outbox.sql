@@ -7,28 +7,45 @@ INSERT INTO outbox_events(id, type, payload, max_attempts)
     VALUES ($1, $2, $3, $4);
 
 -- name: OutboxEventDeadLetterExhausted :many
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        processed_at IS NULL
+        AND dead_lettered_at IS NULL
+        AND attempts >= max_attempts
+        AND next_attempt_at <= now()
+    ORDER BY
+        next_attempt_at
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
 UPDATE
-    outbox_events
+    outbox_events o
 SET
     dead_lettered_at = now(),
-    last_error = CASE WHEN last_error IS NULL THEN
+    last_error = CASE WHEN o.last_error IS NULL THEN
         'lease expired on final attempt'
     ELSE
-        LEFT ('lease expired on final attempt; previous error: ' || last_error,
+        LEFT ('lease expired on final attempt; previous error: ' || o.last_error,
             4096)
     END,
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
+FROM
+    targets t
 WHERE
-    processed_at IS NULL
-    AND dead_lettered_at IS NULL
-    AND attempts >= max_attempts
-    AND next_attempt_at <= now()
+    o.id = t.id
 RETURNING
-    id,
-    type,
-    attempts;
+    o.id,
+    o.type,
+    o.attempts,
+    o.max_attempts,
+    o.last_error,
+    EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds;
 
 -- name: OutboxEventClaimPending :many
 WITH target_events AS MATERIALIZED (

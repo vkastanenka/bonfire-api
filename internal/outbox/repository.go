@@ -83,23 +83,42 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 }
 
 type ExhaustedEvent struct {
-	ID       uuid.UUID
-	Type     string
-	Attempts int
+	ID          uuid.UUID
+	Type        string
+	Attempts    int
+	MaxAttempts int
+	LastError   string
+	Age         time.Duration
 }
 
-func (r *Repository) DeadLetterExhausted(ctx context.Context) ([]ExhaustedEvent, error) {
-	rows, err := r.store.OutboxEventDeadLetterExhausted(ctx)
+func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int) ([]ExhaustedEvent, error) {
+	rows, err := r.store.OutboxEventDeadLetterExhausted(ctx, int32(limit))
 	if err != nil {
 		return nil, dbErrors.Map(err)
 	}
 
 	out := make([]ExhaustedEvent, len(rows))
 	for i, row := range rows {
-		out[i] = ExhaustedEvent{ID: row.ID, Type: row.Type, Attempts: int(row.Attempts)}
+		out[i] = ExhaustedEvent{
+			ID:          row.ID,
+			Type:        row.Type,
+			Attempts:    int(row.Attempts),
+			MaxAttempts: int(row.MaxAttempts),
+			LastError:   deref(row.LastError),
+			Age:         time.Duration(row.AgeSeconds * float64(time.Second)),
+		}
 	}
 
 	return out, nil
+}
+
+// deref returns the value pointed to by p, or the zero value of T if p is nil.
+func deref[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
+	}
+	return *p
 }
 
 func (r *Repository) ClaimPending(

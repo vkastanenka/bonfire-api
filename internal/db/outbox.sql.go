@@ -56,14 +56,6 @@ type OutboxEventClaimPendingParams struct {
 	LimitVal     int32     `json:"limit_val"`
 }
 
-// Lease model: next_attempt_at is the single "when is this row claimable again"
-// clock. A claim pushes it to now() + lease, so a crashed worker's event becomes
-// claimable exactly when its lease lapses. That keeps the claim predicate to one
-// column (no `OR lease_expires_at < now()` branch) and lets one partial index
-// serve both first delivery and crash recovery. lease_expires_at mirrors it
-// while locked_by is set (it is RenewLease's liveness guard and gives operators
-// visibility), so claim and renew MUST write both together; every other
-// transition clears the lease and sets next_attempt_at itself.
 func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error) {
 	rows, err := q.db.Query(ctx, outboxEventClaimPending,
 		arg.WorkerID,
@@ -133,9 +125,6 @@ type OutboxEventCreateParams struct {
 	MaxAttempts int32     `json:"max_attempts"`
 }
 
-// updated_at and next_attempt_at are omitted on purpose: the column defaults
-// (CURRENT_TIMESTAMP) stamp them from the database clock, so every outbox
-// timestamp comes from the same authority.
 func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error {
 	_, err := q.db.Exec(ctx, outboxEventCreate,
 		arg.ID,
@@ -154,38 +143,58 @@ type OutboxEventCreateBatchParams struct {
 }
 
 const outboxEventDeadLetterExhausted = `-- name: OutboxEventDeadLetterExhausted :many
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        processed_at IS NULL
+        AND dead_lettered_at IS NULL
+        AND attempts >= max_attempts
+        AND next_attempt_at <= now()
+    ORDER BY
+        next_attempt_at
+    LIMIT $1::int
+    FOR UPDATE
+        SKIP LOCKED)
 UPDATE
-    outbox_events
+    outbox_events o
 SET
     dead_lettered_at = now(),
-    last_error = CASE WHEN last_error IS NULL THEN
+    last_error = CASE WHEN o.last_error IS NULL THEN
         'lease expired on final attempt'
     ELSE
-        LEFT ('lease expired on final attempt; previous error: ' || last_error,
+        LEFT ('lease expired on final attempt; previous error: ' || o.last_error,
             4096)
     END,
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
+FROM
+    targets t
 WHERE
-    processed_at IS NULL
-    AND dead_lettered_at IS NULL
-    AND attempts >= max_attempts
-    AND next_attempt_at <= now()
+    o.id = t.id
 RETURNING
-    id,
-    type,
-    attempts
+    o.id,
+    o.type,
+    o.attempts,
+    o.max_attempts,
+    o.last_error,
+    EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds
 `
 
 type OutboxEventDeadLetterExhaustedRow struct {
-	ID       uuid.UUID `json:"id"`
-	Type     string    `json:"type"`
-	Attempts int32     `json:"attempts"`
+	ID          uuid.UUID `json:"id"`
+	Type        string    `json:"type"`
+	Attempts    int32     `json:"attempts"`
+	MaxAttempts int32     `json:"max_attempts"`
+	LastError   *string   `json:"last_error"`
+	AgeSeconds  float64   `json:"age_seconds"`
 }
 
-func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context) ([]OutboxEventDeadLetterExhaustedRow, error) {
-	rows, err := q.db.Query(ctx, outboxEventDeadLetterExhausted)
+func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error) {
+	rows, err := q.db.Query(ctx, outboxEventDeadLetterExhausted, limitVal)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +202,14 @@ func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context) ([]OutboxE
 	var items []OutboxEventDeadLetterExhaustedRow
 	for rows.Next() {
 		var i OutboxEventDeadLetterExhaustedRow
-		if err := rows.Scan(&i.ID, &i.Type, &i.Attempts); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.LastError,
+			&i.AgeSeconds,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -300,11 +316,6 @@ type OutboxEventFailParams struct {
 	Attempt           int32     `json:"attempt"`
 }
 
-// OutboxEventFail is the single place that decides between retry and
-// dead-letter: permanent errors and exhausted attempts are dead-lettered,
-// everything else is rescheduled after the given delay. It is :many so that a
-// lost lease surfaces as zero rows (no driver-specific "no rows" error) while a
-// successful write returns exactly one row reporting the outcome.
 func (q *Queries) OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) ([]bool, error) {
 	rows, err := q.db.Query(ctx, outboxEventFail,
 		arg.RetryDelaySeconds,
@@ -419,10 +430,6 @@ type OutboxEventMarkProcessedParams struct {
 	Attempt  int32     `json:"attempt"`
 }
 
-// Every statement below that finalizes or extends a lease is guarded by both
-// locked_by and attempts. Claiming increments attempts, so the attempt number
-// acts as a fencing token: a stale run in the same worker process cannot touch
-// a lease that was reclaimed after the first one lapsed.
 func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error) {
 	rows, err := q.db.Query(ctx, outboxEventMarkProcessed, arg.ID, arg.WorkerID, arg.Attempt)
 	if err != nil {
@@ -540,8 +547,6 @@ WHERE
     AND id = $1::uuid
 `
 
-// Dead-lettered rows hold no lease, so requeueing cannot race with a worker's
-// claim. last_error is kept as history until the next failure overwrites it.
 func (q *Queries) OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, outboxEventRequeueDeadLetter, id)
 	if err != nil {
@@ -563,8 +568,6 @@ WHERE
     AND type = $1::text
 `
 
-// Bulk version of OutboxEventRequeueDeadLetter, for "I shipped the fix, retry
-// everything of this type". Throughput stays bounded by the worker's MaxWorkers.
 func (q *Queries) OutboxEventRequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error) {
 	result, err := q.db.Exec(ctx, outboxEventRequeueDeadLetteredByType, eventType)
 	if err != nil {

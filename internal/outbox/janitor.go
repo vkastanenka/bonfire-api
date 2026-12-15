@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Default janitor tuning.
 const (
 	defaultJanitorInterval     = time.Minute
 	defaultProcessedRetention  = 24 * time.Hour
@@ -59,8 +58,7 @@ func (c JanitorConfig) withDefaults() JanitorConfig {
 }
 
 // Janitor periodically deletes expired processed and dead-lettered events and
-// warns when due events are not being picked up. It is safe to run on every
-// instance: deletes skip rows locked by a concurrent sweep.
+// warns when due events are not being picked up.
 type Janitor struct {
 	repo    *Repository
 	cfg     JanitorConfig
@@ -69,7 +67,7 @@ type Janitor struct {
 	started atomic.Bool
 }
 
-// NewJanitor constructs a Janitor backed by repo with cfg applied.
+// NewJanitor constructs a Janitor with repo and applied config.
 func NewJanitor(repo *Repository, cfg JanitorConfig) *Janitor {
 	return &Janitor{repo: repo, cfg: cfg.withDefaults()}
 }

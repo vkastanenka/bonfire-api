@@ -1,10 +1,13 @@
+-- updated_at and next_attempt_at are omitted on purpose: the column defaults
+-- (CURRENT_TIMESTAMP) stamp them from the database clock, so every outbox
+-- timestamp comes from the same authority.
 -- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, max_attempts)
-    VALUES (@id::uuid, @type::text, @payload::jsonb, @updated_at::timestamptz, @next_attempt_at::timestamptz, @max_attempts::int);
+INSERT INTO outbox_events(id, type, payload, max_attempts)
+    VALUES (@id::uuid, @type::text, @payload::jsonb, @max_attempts::int);
 
 -- name: OutboxEventCreateBatch :copyfrom
-INSERT INTO outbox_events(id, type, payload, updated_at, next_attempt_at, max_attempts)
-    VALUES ($1, $2, $3, $4, $5, $6);
+INSERT INTO outbox_events(id, type, payload, max_attempts)
+    VALUES ($1, $2, $3, $4);
 
 -- name: OutboxEventDeadLetterExhausted :many
 UPDATE
@@ -70,7 +73,7 @@ RETURNING
 -- locked_by and attempts. Claiming increments attempts, so the attempt number
 -- acts as a fencing token: a stale run in the same worker process cannot touch
 -- a lease that was reclaimed after the first one lapsed.
--- name: OutboxEventMarkProcessed :execrows
+-- name: OutboxEventMarkProcessed :many
 UPDATE
     outbox_events
 SET
@@ -82,7 +85,9 @@ WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
     AND attempts = @attempt::int
-    AND processed_at IS NULL;
+    AND processed_at IS NULL
+RETURNING
+    EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds;
 
 -- OutboxEventFail is the single place that decides between retry and
 -- dead-letter: permanent errors and exhausted attempts are dead-lettered,
@@ -194,6 +199,7 @@ SELECT
     attempts,
     max_attempts,
     last_error,
+    created_at,
     dead_lettered_at
 FROM
     outbox_events

@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
@@ -61,8 +62,13 @@ func newPool(t testing.TB) *pgxpool.Pool {
 	pool := testServer.NewDB(t)
 
 	// Cleanups run LIFO: this check runs before NewDB's cleanup closes the pool.
+	// It polls because pgxpool destroys broken connections (cancelled or killed
+	// mid-query) asynchronously, so the count can lag the release by a moment.
+	// A connection that is never released never drops, so real leaks still fail.
 	t.Cleanup(func() {
-		assert.Zero(t, pool.Stat().AcquiredConns(),
+		assert.Eventually(t, func() bool {
+			return pool.Stat().AcquiredConns() == 0
+		}, 2*time.Second, 10*time.Millisecond,
 			"connections still acquired at test end (leaked tx or rows)")
 	})
 

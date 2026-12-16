@@ -65,6 +65,8 @@ func TestPoolConfig_Validate(t *testing.T) {
 		{"negative lifetime", PoolConfig{ConnString: baseDSN, MaxConnLifetime: -time.Second}, errNegativeDuration},
 		{"negative idle time", PoolConfig{ConnString: baseDSN, MaxConnIdleTime: -time.Second}, errNegativeDuration},
 		{"negative health check", PoolConfig{ConnString: baseDSN, HealthCheckPeriod: -time.Second}, errNegativeDuration},
+
+		{"negative ping timeout", PoolConfig{ConnString: baseDSN, PingTimeout: -time.Second}, errNegativeDuration},
 	}
 
 	for _, tt := range tests {
@@ -172,6 +174,7 @@ func TestNewPool_ValidationErrors(t *testing.T) {
 		{"empty conn string", PoolConfig{}, errEmptyConnString},
 		{"negative limit", PoolConfig{ConnString: baseDSN, MinConns: -1}, errNegativeLimit},
 		{"negative duration", PoolConfig{ConnString: baseDSN, HealthCheckPeriod: -1}, errNegativeDuration},
+		{"negative ping timeout", PoolConfig{ConnString: baseDSN, PingTimeout: -1}, errNegativeDuration},
 	}
 
 	for _, tt := range tests {

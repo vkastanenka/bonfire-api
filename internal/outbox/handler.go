@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	ErrInvalidPayload = errors.New("outbox: invalid payload")
+	ErrInvalidHandlerPayload = errors.New("outbox: invalid handler payload")
 )
 
 type Handler func(ctx context.Context, rawPayload []byte) error
@@ -19,7 +19,7 @@ func BindHandler[T any](fn TypedHandler[T]) Handler {
 	return func(ctx context.Context, rawEnvelope []byte) error {
 		var p T
 		if err := json.Unmarshal(rawEnvelope, &p); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidPayload, err)
+			return fmt.Errorf("%w: %w", ErrInvalidHandlerPayload, err)
 		}
 		return fn(ctx, p)
 	}

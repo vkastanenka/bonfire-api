@@ -15,6 +15,13 @@ import (
 	"github.com/google/uuid"
 )
 
+var (
+	ErrIDGenerateFailed   = errs.Internal("OUTBOX_EVENT_ID_GENERATE_FAILED", "Failed to generate outbox event ID.")
+	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID", "Max attempts must be greater than 0.")
+	ErrJSONMarshalFailed  = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
+	ErrPayloadTooLarge    = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE", "Outbox event payload exceeds the size limit.")
+)
+
 const (
 	defaultMaxAttempts int32 = 12
 	maxPayloadBytes          = 64 * 1024
@@ -137,16 +144,6 @@ type ExhaustedEvent struct {
 	// Age is how long the event existed before it was dead-lettered, computed by
 	// the database clock (now() - created_at) so it never mixes app and DB time.
 	Age time.Duration
-}
-
-type DeadLetter struct {
-	ID             uuid.UUID
-	Type           string
-	TraceID        *string
-	Attempts       int32
-	MaxAttempts    int32
-	LastError      *string
-	DeadLetteredAt *time.Time
 }
 
 type eventInfoKey struct{}

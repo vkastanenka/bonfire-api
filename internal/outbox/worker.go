@@ -15,7 +15,8 @@ import (
 )
 
 var (
-	ErrFatal = errors.New("outbox: fatal execution error")
+	ErrLeaseLost = errors.New("outbox: lease lost")
+	ErrFatal     = errors.New("outbox: fatal execution error")
 )
 
 // Config configures polling, sweeping, lease renewal, execution limits, and
@@ -738,5 +739,5 @@ func (w *Worker) heartbeatInterval() time.Duration {
 // isPermanent reports whether err represents a non-retriable execution failure
 // that should immediately dead-letter the event.
 func isPermanent(err error) bool {
-	return errors.Is(err, ErrFatal) || errors.Is(err, ErrInvalidPayload)
+	return errors.Is(err, ErrFatal) || errors.Is(err, ErrInvalidHandlerPayload)
 }

@@ -60,12 +60,6 @@ type Querier interface {
 	// current lease holder at the claimed attempt can finish it. Zero rows means the
 	// lease was lost.
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error)
-	// Returns how many seconds the oldest claimable event has been overdue, or 0 if
-	// none is. Counts events that are due and still have attempts left, including
-	// expired leases (a stuck worker) but not live ones. Exhausted events are the
-	// sweeper's concern. Deliberately not filtered by type, so events no running
-	// binary handles also show up as lag.
-	OutboxEventOldestDueAge(ctx context.Context) (float64, error)
 	// Records a failed attempt and releases the lease. The event is retried at
 	// now() + retry_delay_seconds, unless the failure is permanent or attempts has
 	// reached max_attempts, in which case it is dead lettered. last_error is

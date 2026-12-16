@@ -337,30 +337,6 @@ func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventM
 	return items, nil
 }
 
-const outboxEventOldestDueAge = `-- name: OutboxEventOldestDueAge :one
-SELECT
-    COALESCE(EXTRACT(EPOCH FROM (now() - MIN(next_attempt_at))), 0)::float8 AS lag_seconds
-FROM
-    outbox_events
-WHERE
-    processed_at IS NULL
-    AND dead_lettered_at IS NULL
-    AND attempts < max_attempts
-    AND next_attempt_at <= now()
-`
-
-// Returns how many seconds the oldest claimable event has been overdue, or 0 if
-// none is. Counts events that are due and still have attempts left, including
-// expired leases (a stuck worker) but not live ones. Exhausted events are the
-// sweeper's concern. Deliberately not filtered by type, so events no running
-// binary handles also show up as lag.
-func (q *Queries) OutboxEventOldestDueAge(ctx context.Context) (float64, error) {
-	row := q.db.QueryRow(ctx, outboxEventOldestDueAge)
-	var lag_seconds float64
-	err := row.Scan(&lag_seconds)
-	return lag_seconds, err
-}
-
 const outboxEventRecordFailure = `-- name: OutboxEventRecordFailure :many
 UPDATE
     outbox_events

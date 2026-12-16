@@ -242,19 +242,6 @@ func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time
 	return n, nil
 }
 
-// OldestDueAge returns how long the oldest claimable event has been overdue, or
-// zero when nothing is due. Events whose lease expired count as overdue, and
-// events of types no running worker handles are included on purpose, so a large
-// value means workers are stuck, down, or missing a handler.
-func (r *Repository) OldestDueAge(ctx context.Context) (time.Duration, error) {
-	secs, err := r.store.OutboxEventOldestDueAge(ctx)
-	if err != nil {
-		return 0, dbErrors.Map(err)
-	}
-
-	return time.Duration(secs * float64(time.Second)), nil
-}
-
 func eventFromRow(row db.OutboxEvent) *Event {
 	return &Event{
 		ID:             row.ID,

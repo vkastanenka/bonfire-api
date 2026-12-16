@@ -15,19 +15,28 @@ import (
 	"github.com/google/uuid"
 )
 
-var (
-	ErrIDGenerateFailed   = errs.Internal("OUTBOX_EVENT_ID_GENERATE_FAILED", "Failed to generate outbox event ID.")
-	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID", "Max attempts must be greater than 0.")
-	ErrJSONMarshalFailed  = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
-	ErrPayloadTooLarge    = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE", "Outbox event payload exceeds the size limit.")
-)
-
 const (
 	defaultMaxAttempts int32 = 12
 	maxPayloadBytes          = 64 * 1024
 	maxLastErrorLen          = 4096
+	maxTypeLen               = 100
+	maxTraceIDLen            = 128
 )
 
+// Event construction errors use structured error contracts so invalid event
+// creation surfaces clear metadata to callers.
+var (
+	ErrIDGenerateFailed   = errs.Internal("OUTBOX_EVENT_ID_GENERATE_FAILED", "Failed to generate outbox event ID.")
+	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID", "Max attempts must be greater than 0.")
+	ErrTypeInvalid        = errs.Internal("OUTBOX_EVENT_TYPE_INVALID", "Event type must not be blank and must be at most 100 characters.")
+	ErrTraceIDTooLong     = errs.Internal("OUTBOX_EVENT_TRACE_ID_TOO_LONG", "Trace ID must be at most 128 characters.")
+	ErrJSONMarshalFailed  = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
+	ErrPayloadEmpty       = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY", "Outbox event payload must not be empty.")
+	ErrPayloadTooLarge    = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE", "Outbox event payload exceeds the size limit.")
+)
+
+// Event represents a persisted transactional outbox record across its
+// pending, leased, processed, and dead-lettered states.
 type Event struct {
 	ID             uuid.UUID
 	Type           string
@@ -45,14 +54,40 @@ type Event struct {
 	UpdatedAt      time.Time
 }
 
+// NewOptions customizes Event creation in New.
 type NewOptions struct {
 	MaxAttempts *int32
 }
 
+// New validates the event type, trace ID, options, and payload bounds,
+// serializes data as JSON, and builds a new pending Event. A blank traceID is
+// treated as absent. Every rule here mirrors a table CHECK constraint so bad
+// input is rejected before it can fail inside a domain transaction.
 func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Event, error) {
 	var cfg NewOptions
 	if len(options) > 0 {
 		cfg = options[0]
+	}
+
+	if strings.TrimSpace(eventType) == "" || utf8.RuneCountInString(eventType) > maxTypeLen {
+		return nil, ErrTypeInvalid.With(errs.Config{
+			Metadata: eventErrMetadata(eventType, "", map[string]string{
+				"max": strconv.Itoa(maxTypeLen),
+			}),
+		})
+	}
+
+	var tracePtr *string
+	if strings.TrimSpace(traceID) != "" {
+		if n := utf8.RuneCountInString(traceID); n > maxTraceIDLen {
+			return nil, ErrTraceIDTooLong.With(errs.Config{
+				Metadata: eventErrMetadata(eventType, "", map[string]string{
+					"length": strconv.Itoa(n),
+					"max":    strconv.Itoa(maxTraceIDLen),
+				}),
+			})
+		}
+		tracePtr = utils.ToPtr(traceID)
 	}
 
 	maxAttempts := defaultMaxAttempts
@@ -83,6 +118,13 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 		})
 	}
 
+	switch string(envBytes) {
+	case "{}", "[]", "null":
+		return nil, ErrPayloadEmpty.With(errs.Config{
+			Metadata: eventErrMetadata(eventType, traceID, nil),
+		})
+	}
+
 	if len(envBytes) > maxPayloadBytes {
 		return nil, ErrPayloadTooLarge.With(errs.Config{
 			Metadata: eventErrMetadata(eventType, traceID, map[string]string{
@@ -90,12 +132,6 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 				"max":  strconv.Itoa(maxPayloadBytes),
 			}),
 		})
-	}
-
-	var tracePtr *string
-	if traceID != "" {
-		v := traceID
-		tracePtr = &v
 	}
 
 	return &Event{
@@ -107,22 +143,15 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 	}, nil
 }
 
-func eventErrMetadata(eventType, traceID string, extra map[string]string) map[string]string {
-	meta := make(map[string]string, 2+len(extra))
-	meta["event_type"] = eventType
-	if traceID != "" {
-		meta["trace_id"] = traceID
-	}
-	maps.Copy(meta, extra)
-	return meta
-}
-
+// Lease identifies a single claimed attempt so lease renewals, completion,
+// failure recording, and lease releases can fence out stale workers.
 type Lease struct {
 	EventID  uuid.UUID
 	WorkerID uuid.UUID
 	Attempt  int32
 }
 
+// Failure describes a handler execution failure passed to Repository.Fail.
 type Failure struct {
 	Err        error
 	Permanent  bool
@@ -138,16 +167,14 @@ type ExhaustedEvent struct {
 	TraceID     *string
 	Attempts    int32
 	MaxAttempts int32
-	// LastError is the stored reason after the update: "lease expired on final
-	// attempt", followed by the previous handler error when there was one.
-	LastError string
-	// Age is how long the event existed before it was dead-lettered, computed by
-	// the database clock (now() - created_at) so it never mixes app and DB time.
-	Age time.Duration
+	LastError   string
+	Age         time.Duration
 }
 
 type eventInfoKey struct{}
 
+// EventInfo carries metadata about the currently executing outbox event in
+// handler contexts.
 type EventInfo struct {
 	ID      uuid.UUID
 	Type    string
@@ -155,20 +182,38 @@ type EventInfo struct {
 	TraceID *string
 }
 
+// withEventInfo attaches EventInfo to ctx for downstream handlers.
 func withEventInfo(ctx context.Context, info EventInfo) context.Context {
 	return context.WithValue(ctx, eventInfoKey{}, info)
 }
 
+// EventInfoFrom extracts EventInfo from ctx if present.
 func EventInfoFrom(ctx context.Context) (EventInfo, bool) {
 	info, ok := ctx.Value(eventInfoKey{}).(EventInfo)
 	return info, ok
 }
 
+// eventErrMetadata builds a metadata map carrying event correlation fields and
+// any error-specific attributes.
+func eventErrMetadata(eventType, traceID string, extra map[string]string) map[string]string {
+	meta := make(map[string]string, 2+len(extra))
+	meta["event_type"] = eventType
+	if traceID != "" {
+		meta["trace_id"] = traceID
+	}
+	maps.Copy(meta, extra)
+	return meta
+}
+
+// formatLastError sanitizes err for PostgreSQL storage and truncates long
+// messages to maxLastErrorLen runes.
 func formatLastError(err error) *string {
 	if err == nil {
 		return nil
 	}
 
+	// Replace invalid UTF-8 sequences and strip NUL bytes so Postgres text
+	// columns never reject error strings.
 	s := strings.ToValidUTF8(err.Error(), "\uFFFD")
 	s = strings.ReplaceAll(s, "\x00", "")
 	if strings.TrimSpace(s) == "" {
@@ -176,6 +221,7 @@ func formatLastError(err error) *string {
 	}
 
 	if utf8.RuneCountInString(s) > maxLastErrorLen {
+		// Reserve 3 runes for the ellipsis so total length stays within the limit.
 		s = string([]rune(s)[:maxLastErrorLen-3]) + "..."
 	}
 	return utils.ToPtr(s)

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"bonfire-api/internal/utils"
 )
 
 const (
@@ -13,16 +15,31 @@ const (
 	defaultProcessedRetention  = 24 * time.Hour
 	defaultDeadLetterRetention = 30 * 24 * time.Hour
 	defaultJanitorBatchSize    = 500
-	defaultStaleThreshold      = 5 * time.Minute
-	maxBatchesPerSweep         = 100
+
+	// maxBatchesPerSweep bounds how long one sweep can run per target, so a huge
+	// backlog is drained across several ticks instead of monopolizing the table.
+	maxBatchesPerSweep = 100
+	// batchPause yields between full batches to spread load and WAL volume.
+	batchPause = 50 * time.Millisecond
+	// purgeTimeout caps a single delete statement so a hung connection cannot
+	// block the janitor until shutdown.
+	purgeTimeout = 10 * time.Second
+	// janitorStartJitter caps the random delay before the first sweep so
+	// instances started together do not sweep in lockstep.
+	janitorStartJitter = 10 * time.Second
 )
 
+// JanitorConfig configures retention and batching for a Janitor. Zero or
+// negative values fall back to package defaults.
 type JanitorConfig struct {
-	Interval            time.Duration
-	ProcessedRetention  time.Duration
+	// Interval is the pause between the end of one sweep and the start of the next.
+	Interval time.Duration
+	// ProcessedRetention is how long processed events are kept before deletion.
+	ProcessedRetention time.Duration
+	// DeadLetterRetention is how long dead-lettered events are kept before deletion.
 	DeadLetterRetention time.Duration
-	BatchSize           int
-	StaleThreshold      time.Duration
+	// BatchSize is the maximum number of rows deleted per statement.
+	BatchSize int32
 }
 
 func (c JanitorConfig) withDefaults() JanitorConfig {
@@ -38,24 +55,43 @@ func (c JanitorConfig) withDefaults() JanitorConfig {
 	if c.BatchSize <= 0 {
 		c.BatchSize = defaultJanitorBatchSize
 	}
-	if c.StaleThreshold <= 0 {
-		c.StaleThreshold = defaultStaleThreshold
-	}
 	return c
 }
 
+// purgeTarget describes one class of rows the janitor deletes by age.
+type purgeTarget struct {
+	kind      string
+	retention time.Duration
+	deleteFn  func(ctx context.Context, retention time.Duration, limit int32) (int64, error)
+}
+
+// Janitor periodically deletes processed and dead-lettered outbox events once
+// they pass their retention window.
 type Janitor struct {
-	repo    *Repository
 	cfg     JanitorConfig
+	targets []purgeTarget
+	pause   time.Duration // Pause between full batches; a field so tests can shrink it.
+
 	wg      sync.WaitGroup
 	cancel  context.CancelFunc
 	started atomic.Bool
 }
 
 func NewJanitor(repo *Repository, cfg JanitorConfig) *Janitor {
-	return &Janitor{repo: repo, cfg: cfg.withDefaults()}
+	cfg = cfg.withDefaults()
+
+	return &Janitor{
+		cfg: cfg,
+		targets: []purgeTarget{
+			{kind: "processed", retention: cfg.ProcessedRetention, deleteFn: repo.DeleteProcessedBatch},
+			{kind: "dead-lettered", retention: cfg.DeadLetterRetention, deleteFn: repo.DeleteDeadLetteredBatch},
+		},
+		pause: batchPause,
+	}
 }
 
+// Start launches the supervised sweep loop. It panics if called more than once.
+// Call it before Stop, from a single goroutine.
 func (j *Janitor) Start(ctx context.Context) {
 	if !j.started.CompareAndSwap(false, true) {
 		panic("outbox janitor: Start called more than once")
@@ -67,22 +103,12 @@ func (j *Janitor) Start(ctx context.Context) {
 	j.wg.Add(1)
 	go func() {
 		defer j.wg.Done()
-
-		ticker := time.NewTicker(j.cfg.Interval)
-		defer ticker.Stop()
-
-		for {
-			j.sweep(loopCtx)
-
-			select {
-			case <-ticker.C:
-			case <-loopCtx.Done():
-				return
-			}
-		}
+		supervise(loopCtx, "janitor", j.run)
 	}()
 }
 
+// Stop cancels the sweep loop and waits for it to exit or ctx to expire.
+// Calling Stop before Start is a no-op.
 func (j *Janitor) Stop(ctx context.Context) {
 	if j.cancel == nil {
 		return
@@ -103,29 +129,52 @@ func (j *Janitor) Stop(ctx context.Context) {
 	}
 }
 
-func (j *Janitor) sweep(ctx context.Context) {
-	j.purge(ctx, "processed", j.cfg.ProcessedRetention, j.repo.DeleteProcessedBatch)
-	j.purge(ctx, "dead-lettered", j.cfg.DeadLetterRetention, j.repo.DeleteDeadLetteredBatch)
-	j.checkLag(ctx)
+// run sweeps after a jittered startup delay, then again Interval after each
+// sweep finishes, until ctx is canceled.
+func (j *Janitor) run(ctx context.Context) {
+	if !utils.SleepCtx(ctx, utils.Jitter(janitorStartJitter, j.cfg.Interval)) {
+		return
+	}
+
+	for {
+		j.sweep(ctx)
+
+		if !utils.SleepCtx(ctx, j.cfg.Interval) {
+			return
+		}
+	}
 }
 
-func (j *Janitor) purge(
-	ctx context.Context,
-	kind string,
-	retention time.Duration,
-	del func(ctx context.Context, retention time.Duration, limit int32) (int64, error),
-) {
-	var total int64
+// sweep runs every purge target once. A failure in one target does not stop
+// the others.
+func (j *Janitor) sweep(ctx context.Context) {
+	for _, t := range j.targets {
+		if ctx.Err() != nil {
+			return
+		}
+		j.purge(ctx, t)
+	}
+}
 
-	for range maxBatchesPerSweep {
+// purge deletes expired rows for t in batches until a partial batch signals the
+// backlog is cleared, an error occurs, ctx is canceled, or maxBatchesPerSweep
+// is reached.
+func (j *Janitor) purge(ctx context.Context, t purgeTarget) {
+	var (
+		total     int64
+		saturated bool
+	)
+
+	for batch := range maxBatchesPerSweep {
 		if ctx.Err() != nil {
 			break
 		}
 
-		n, err := del(ctx, retention, int32(j.cfg.BatchSize))
+		n, err := j.deleteBatch(ctx, t)
 		if err != nil {
 			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "failed to purge outbox events", "kind", kind, "error", err)
+				slog.ErrorContext(ctx, "failed to purge outbox events",
+					"kind", t.kind, "deleted_before_error", total, "error", err)
 			}
 			break
 		}
@@ -134,26 +183,31 @@ func (j *Janitor) purge(
 		if n < int64(j.cfg.BatchSize) {
 			break
 		}
+
+		if batch == maxBatchesPerSweep-1 {
+			saturated = true
+			break
+		}
+
+		if !utils.SleepCtx(ctx, j.pause) {
+			break
+		}
 	}
 
-	if total > 0 {
-		slog.InfoContext(ctx, "purged outbox events", "kind", kind, "count", total)
+	switch {
+	case saturated:
+		slog.WarnContext(ctx, "outbox purge hit batch limit; backlog likely remains",
+			"kind", t.kind, "count", total, "max_batches", maxBatchesPerSweep)
+	case total > 0:
+		slog.InfoContext(ctx, "purged outbox events", "kind", t.kind, "count", total)
 	}
 }
 
-func (j *Janitor) checkLag(ctx context.Context) {
-	lag, err := j.repo.OldestDueAge(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.ErrorContext(ctx, "failed to check outbox lag", "error", err)
-		}
-		return
-	}
+// deleteBatch runs one delete statement under purgeTimeout. The timeout derives
+// from ctx, so shutdown still interrupts it.
+func (j *Janitor) deleteBatch(ctx context.Context, t purgeTarget) (int64, error) {
+	batchCtx, cancel := context.WithTimeout(ctx, purgeTimeout)
+	defer cancel()
 
-	if lag > j.cfg.StaleThreshold {
-		slog.WarnContext(ctx, "outbox events are overdue; a handler may be missing or workers may be stuck",
-			"oldest_due_age", lag.Round(time.Second),
-			"threshold", j.cfg.StaleThreshold,
-		)
-	}
+	return t.deleteFn(batchCtx, t.retention, j.cfg.BatchSize)
 }

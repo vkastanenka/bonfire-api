@@ -67,6 +67,9 @@ type Config struct {
 
 	// minLease overrides minLeaseDuration so tests can use short leases.
 	minLease time.Duration
+	// backoff overrides the retry delay so tests can reach exhaustion in
+	// milliseconds instead of waiting out the real schedule.
+	backoff func(attempt int) time.Duration
 }
 
 // withDefaults returns a copy of c with zero or negative fields replaced by
@@ -95,6 +98,9 @@ func (c Config) withDefaults() Config {
 	if c.Concurrency <= 0 {
 		c.Concurrency = defaultConcurrency
 	}
+	if c.backoff == nil {
+		c.backoff = backoff
+	}
 	return c
 }
 
@@ -110,6 +116,10 @@ type Worker struct {
 	started atomic.Bool        // Guard ensuring RegisterHandler precedes Start and Start runs once.
 	wake    chan struct{}      // Buffered (size 1) signal to drain more events immediately when a slot frees.
 	backlog atomic.Bool        // True when the last claim filled its batch limit, signaling more work may exist.
+
+	// afterClaim, when set, runs after a claim returns events and before they
+	// are dispatched. Tests use it to inject shutdown at that exact point.
+	afterClaim func()
 
 	handlers map[string]Handler // Registered event handlers keyed by event type.
 	types    []string           // Snapshot of registered event types passed when claiming pending events.
@@ -265,6 +275,10 @@ func (w *Worker) drain(ctx context.Context) {
 		}
 
 		slog.DebugContext(ctx, "claimed outbox events", "count", len(events), "free_slots", freeSlots)
+
+		if w.afterClaim != nil {
+			w.afterClaim()
+		}
 
 		// Return leases promptly if shutdown started during the claim query.
 		if ctx.Err() != nil {
@@ -571,7 +585,7 @@ func (w *Worker) handleFailure(ctx context.Context, event *Event, execErr error,
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
 	defer cancel()
 
-	retryDelay := backoff(int(event.Attempts))
+	retryDelay := w.cfg.backoff(int(event.Attempts))
 
 	// Fence the update by event ID, worker ID, and attempt number so stale workers
 	// that lost their lease cannot overwrite newer state.

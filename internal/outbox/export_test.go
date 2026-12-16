@@ -15,3 +15,15 @@ func (j *Janitor) SetPause(d time.Duration) { j.pause = d }
 func (j *Janitor) SetOldestDue(fn func(ctx context.Context) (string, time.Duration, error)) {
 	j.oldestDue = fn
 }
+
+// ConfigWithMinLease lowers the lease floor so tests can use sub-second leases.
+func ConfigWithMinLease(c Config, d time.Duration) Config { c.minLease = d; return c }
+
+// ConfigWithBackoff replaces the retry delay function.
+func ConfigWithBackoff(c Config, fn func(attempt int) time.Duration) Config {
+	c.backoff = fn
+	return c
+}
+
+// SetAfterClaim installs the post-claim hook. Call it before Start.
+func (w *Worker) SetAfterClaim(fn func()) { w.afterClaim = fn }

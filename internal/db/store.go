@@ -22,9 +22,12 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // ExecTx runs fn inside a database transaction, reusing an existing
 // transaction in ctx when one is already active. Any error returned by fn or
 // transaction handling is normalized through ErrorMapper.
+//
+// ExecTx must not be nested. Calling it with a ctx that already carries a
+// transaction returns ErrNestedTx without running fn.
 func (s *Store) ExecTx(ctx context.Context, fn func(ctx context.Context) error) error {
 	if IsTx(ctx) {
-		return fn(ctx)
+		return ErrNestedTx
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		return fn(context.WithValue(ctx, txKey{}, tx))

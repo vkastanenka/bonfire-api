@@ -22,6 +22,7 @@ var (
 	ErrCanceled      = errs.Cancelled("DB_CANCELED", "Database operation was canceled.")
 	ErrUnavailable   = errs.Unavailable("DB_UNAVAILABLE", "Database service is temporarily unavailable.")
 	ErrInternal      = errs.Internal("DB_INTERNAL_ERROR", "An internal database error occurred.")
+	ErrNestedTx      = errs.Internal("DB_NESTED_TX", "Nested database transactions are not supported.")
 )
 
 // ErrorMapper translates database and transport errors into *errs.Error values

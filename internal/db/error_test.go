@@ -84,6 +84,7 @@ func TestSentinels_Contract(t *testing.T) {
 		{ErrCanceled, errs.CodeCancelled, "DB_CANCELED"},
 		{ErrUnavailable, errs.CodeUnavailable, "DB_UNAVAILABLE"},
 		{ErrInternal, errs.CodeInternal, "DB_INTERNAL_ERROR"},
+		{ErrNestedTx, errs.CodeInternal, "DB_NESTED_TX"},
 	}
 
 	for _, tt := range tests {

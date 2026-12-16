@@ -2,40 +2,15 @@ package outbox
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"bonfire-api/internal/db"
-	"bonfire-api/internal/errs"
 
 	"github.com/google/uuid"
 )
 
-var (
-	ErrNotFound  = errs.NotFound("OUTBOX_EVENT_NOT_FOUND", "Outbox event not found.")
-	ErrLeaseLost = errors.New("outbox: lease lost")
-)
-
-var (
-	maxLastErrorLen = 4096
-)
-
 var dbErrors = db.ErrorMapper{
 	NotFound: ErrNotFound,
-}
-
-type Lease struct {
-	EventID  uuid.UUID
-	WorkerID uuid.UUID
-	Attempt  int
-}
-
-type Failure struct {
-	Err        error
-	Permanent  bool
-	RetryDelay time.Duration
 }
 
 type Repository struct {
@@ -88,22 +63,6 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 	return nil
 }
 
-// ExhaustedEvent describes an event that DeadLetterExhausted moved to the
-// dead-letter state. It carries only what the caller needs for logging, not
-// the full row (notably, not the payload).
-type ExhaustedEvent struct {
-	ID          uuid.UUID
-	Type        string
-	Attempts    int
-	MaxAttempts int
-	// LastError is the stored reason after the update: "lease expired on final
-	// attempt", followed by the previous handler error when there was one.
-	LastError string
-	// Age is how long the event existed before it was dead-lettered, computed by
-	// the database clock (now() - created_at) so it never mixes app and DB time.
-	Age time.Duration
-}
-
 // DeadLetterExhausted dead-letters up to limit due events at or past
 // max_attempts whose lease expired without finalization (unclaimable by
 // ClaimPending). Clears lock ownership to fence late finalizers with
@@ -130,15 +89,6 @@ func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int) ([]Exha
 	}
 
 	return out, nil
-}
-
-// deref returns the value pointed to by p, or the zero value of T if p is nil.
-func deref[T any](p *T) T {
-	if p == nil {
-		var zero T
-		return zero
-	}
-	return *p
 }
 
 // ClaimPending leases up to limit due events of the given types for
@@ -301,51 +251,6 @@ func (r *Repository) OldestDueAge(ctx context.Context) (time.Duration, error) {
 	return time.Duration(secs * float64(time.Second)), nil
 }
 
-func leaseResult(rowsAffected int64) error {
-	if rowsAffected == 0 {
-		return ErrLeaseLost
-	}
-
-	return nil
-}
-
-func eventFromRow(row db.OutboxEvent) *Event {
-	return &Event{
-		ID:             row.ID,
-		Type:           row.Type,
-		Payload:        row.Payload,
-		ProcessedAt:    row.ProcessedAt,
-		DeadLetteredAt: row.DeadLetteredAt,
-		Attempts:       int(row.Attempts),
-		MaxAttempts:    int(row.MaxAttempts),
-		NextAttemptAt:  row.NextAttemptAt,
-		LastError:      row.LastError,
-		LockedBy:       row.LockedBy,
-		LeaseExpiresAt: row.LeaseExpiresAt,
-		CreatedAt:      row.CreatedAt,
-		UpdatedAt:      row.UpdatedAt,
-	}
-}
-
-func eventsFromRows(rows []db.OutboxEvent) []*Event {
-	events := make([]*Event, len(rows))
-	for i, row := range rows {
-		events[i] = eventFromRow(row)
-	}
-	return events
-}
-
-var ErrEventTypeRequired = errors.New("outbox: event type is required")
-
-type DeadLetter struct {
-	ID             uuid.UUID
-	Type           string
-	Attempts       int
-	MaxAttempts    int
-	LastError      *string
-	DeadLetteredAt *time.Time
-}
-
 // ListDeadLettered returns up to limit dead-lettered events, newest first,
 // optionally restricted to eventType (empty means all types).
 func (r *Repository) ListDeadLettered(ctx context.Context, eventType string, limit int) ([]DeadLetter, error) {
@@ -417,27 +322,36 @@ func (r *Repository) RequeueDeadLetteredByType(ctx context.Context, eventType st
 	return n, nil
 }
 
-func formatLastError(err error) *string {
-	if err == nil {
-		return nil
+func leaseResult(rowsAffected int64) error {
+	if rowsAffected == 0 {
+		return ErrLeaseLost
 	}
 
-	s := strings.ToValidUTF8(err.Error(), "\uFFFD")
-	s = strings.ReplaceAll(s, "\x00", "")
-	if strings.TrimSpace(s) == "" {
-		s = "unknown error"
-	}
-
-	if utf8.RuneCountInString(s) > maxLastErrorLen {
-		s = string([]rune(s)[:maxLastErrorLen-3]) + "..."
-	}
-	return &s
+	return nil
 }
 
-func optionalString(s string) *string {
-	if s == "" {
-		return nil
+func eventFromRow(row db.OutboxEvent) *Event {
+	return &Event{
+		ID:             row.ID,
+		Type:           row.Type,
+		Payload:        row.Payload,
+		ProcessedAt:    row.ProcessedAt,
+		DeadLetteredAt: row.DeadLetteredAt,
+		Attempts:       int(row.Attempts),
+		MaxAttempts:    int(row.MaxAttempts),
+		NextAttemptAt:  row.NextAttemptAt,
+		LastError:      row.LastError,
+		LockedBy:       row.LockedBy,
+		LeaseExpiresAt: row.LeaseExpiresAt,
+		CreatedAt:      row.CreatedAt,
+		UpdatedAt:      row.UpdatedAt,
 	}
+}
 
-	return &s
+func eventsFromRows(rows []db.OutboxEvent) []*Event {
+	events := make([]*Event, len(rows))
+	for i, row := range rows {
+		events[i] = eventFromRow(row)
+	}
+	return events
 }

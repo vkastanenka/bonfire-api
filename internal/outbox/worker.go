@@ -408,6 +408,9 @@ func (w *Worker) signalSlotFreed() {
 	}
 }
 
+// executeEvent runs the registered handler for a claimed event under a handler
+// timeout and lease heartbeat, then finalizes or retries based on outcome and
+// lease ownership.
 func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time.Time) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -431,18 +434,23 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 		return
 	}
 
+	// Detach from root cancellation so in-flight handlers can finish or time out
+	// cleanly during worker shutdown rather than aborting mid-side-effect.
 	handlerCtx := withEventInfo(context.WithoutCancel(ctx), EventInfo{
 		ID: event.ID, Type: event.Type, Attempt: event.Attempts,
 	})
 	timeoutCtx, cancelTimeout := context.WithTimeout(handlerCtx, w.cfg.HandlerTimeout)
 	defer cancelTimeout()
 
+	// Separate cancel cause lets the heartbeat cancel taskCtx with ErrLeaseLost
+	// without confusing lease loss with HandlerTimeout expiration.
 	taskCtx, cancelTask := context.WithCancelCause(timeoutCtx)
 	defer cancelTask(nil)
 
 	stopHeartbeat := w.startHeartbeat(ctx, taskCtx, w.leaseOf(event), claimStart.Add(w.cfg.LeaseDuration), cancelTask)
 	defer stopHeartbeat()
 	execErr := handler(taskCtx, event.Payload)
+	// Stop heartbeat before finalization so lease state settles before DB updates.
 	stopHeartbeat()
 
 	leaseLost := errors.Is(context.Cause(taskCtx), ErrLeaseLost)
@@ -457,6 +465,8 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 		}
 		w.handleSuccess(ctx, event)
 
+	// Skip Fail when lease was lost and handler errored: another worker may already
+	// own a newer attempt, and DB fencing will reject stale writes anyway.
 	case leaseLost:
 		slog.WarnContext(ctx, "outbox lease lost during execution; another worker may own the event",
 			"event_id", event.ID,

@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -16,7 +17,7 @@ import (
 )
 
 const (
-	defaultMaxAttempts int32 = 12
+	defaultMaxAttempts int32 = 20
 	maxPayloadBytes          = 64 * 1024
 	maxLastErrorLen          = 4096
 	maxTypeLen               = 100
@@ -33,6 +34,7 @@ var (
 	ErrJSONMarshalFailed  = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
 	ErrPayloadEmpty       = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY", "Outbox event payload must not be empty.")
 	ErrPayloadTooLarge    = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE", "Outbox event payload exceeds the size limit.")
+	ErrPayloadInvalidChar = errs.Internal("OUTBOX_EVENT_PAYLOAD_INVALID_CHAR", "Outbox event payload must not contain NUL characters.")
 )
 
 // Event represents a persisted transactional outbox record across its
@@ -59,17 +61,17 @@ type NewOptions struct {
 	MaxAttempts *int32
 }
 
-// New validates the event type, trace ID, options, and payload bounds,
-// serializes data as JSON, and builds a new pending Event. A blank traceID is
-// treated as absent. Every rule here mirrors a table CHECK constraint so bad
-// input is rejected before it can fail inside a domain transaction.
+// New validates the event type, trace ID, options, and payload, serializes data
+// as JSON, and builds a new pending Event. A traceID that is blank or cannot be
+// stored as Postgres text is treated as absent. The checks guard the table
+// constraints so bad input fails before reaching a domain transaction.
 func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Event, error) {
 	var cfg NewOptions
 	if len(options) > 0 {
 		cfg = options[0]
 	}
 
-	if strings.TrimSpace(eventType) == "" || utf8.RuneCountInString(eventType) > maxTypeLen {
+	if !isStorableText(eventType) || utf8.RuneCountInString(eventType) > maxTypeLen {
 		return nil, ErrTypeInvalid.With(errs.Config{
 			Metadata: eventErrMetadata(eventType, "", map[string]string{
 				"max": strconv.Itoa(maxTypeLen),
@@ -78,7 +80,9 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 	}
 
 	var tracePtr *string
-	if strings.TrimSpace(traceID) != "" {
+	if !isStorableText(traceID) {
+		traceID = ""
+	} else {
 		if n := utf8.RuneCountInString(traceID); n > maxTraceIDLen {
 			return nil, ErrTraceIDTooLong.With(errs.Config{
 				Metadata: eventErrMetadata(eventType, "", map[string]string{
@@ -110,7 +114,7 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 		})
 	}
 
-	envBytes, err := json.Marshal(data)
+	payload, err := json.Marshal(data)
 	if err != nil {
 		return nil, ErrJSONMarshalFailed.With(errs.Config{
 			Metadata: eventErrMetadata(eventType, traceID, nil),
@@ -118,17 +122,23 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 		})
 	}
 
-	switch string(envBytes) {
+	if hasNULEscape(payload) {
+		return nil, ErrPayloadInvalidChar.With(errs.Config{
+			Metadata: eventErrMetadata(eventType, traceID, nil),
+		})
+	}
+
+	switch string(payload) {
 	case "{}", "[]", "null":
 		return nil, ErrPayloadEmpty.With(errs.Config{
 			Metadata: eventErrMetadata(eventType, traceID, nil),
 		})
 	}
 
-	if len(envBytes) > maxPayloadBytes {
+	if len(payload) > maxPayloadBytes {
 		return nil, ErrPayloadTooLarge.With(errs.Config{
 			Metadata: eventErrMetadata(eventType, traceID, map[string]string{
-				"size": strconv.Itoa(len(envBytes)),
+				"size": strconv.Itoa(len(payload)),
 				"max":  strconv.Itoa(maxPayloadBytes),
 			}),
 		})
@@ -138,7 +148,7 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 		ID:          id,
 		Type:        eventType,
 		TraceID:     tracePtr,
-		Payload:     envBytes,
+		Payload:     payload,
 		MaxAttempts: maxAttempts,
 	}, nil
 }
@@ -203,6 +213,26 @@ func eventErrMetadata(eventType, traceID string, extra map[string]string) map[st
 	}
 	maps.Copy(meta, extra)
 	return meta
+}
+
+// isStorableText reports whether s is non-blank and valid for a Postgres text column.
+func isStorableText(s string) bool {
+	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+// hasNULEscape reports whether valid JSON b encodes a NUL character,
+// which jsonb rejects.
+func hasNULEscape(b []byte) bool {
+	for i := 0; i < len(b)-1; i++ {
+		if b[i] != '\\' {
+			continue
+		}
+		if bytes.HasPrefix(b[i+1:], []byte("u0000")) {
+			return true
+		}
+		i++ // skip the escaped character, such as the second backslash in \\
+	}
+	return false
 }
 
 // formatLastError sanitizes err for PostgreSQL storage and truncates long

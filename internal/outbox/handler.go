@@ -24,9 +24,9 @@ type TypedHandler[T any] func(ctx context.Context, payload T) error
 // JSON payload into T before invoking fn. Unmarshal failures wrap
 // ErrInvalidHandlerPayload so the worker treats bad payloads as non-retriable.
 func BindHandler[T any](fn TypedHandler[T]) Handler {
-	return func(ctx context.Context, rawEnvelope []byte) error {
+	return func(ctx context.Context, rawPayload []byte) error {
 		var p T
-		if err := json.Unmarshal(rawEnvelope, &p); err != nil {
+		if err := json.Unmarshal(rawPayload, &p); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidHandlerPayload, err)
 		}
 		return fn(ctx, p)

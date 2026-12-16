@@ -216,7 +216,7 @@ WHERE o.id = t.id;
 
 -- name: OutboxEventDeleteDeadLetteredBatch :execrows
 -- Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
--- dead_lettered_at. Retention should be long enough to inspect and requeue them.
+-- dead_lettered_at.
 WITH targets AS (
     SELECT
         id
@@ -233,4 +233,22 @@ WITH targets AS (
         SKIP LOCKED)
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
+
+-- name: OutboxEventOldestDue :many
+-- Returns the most overdue claimable event, or no rows if nothing is due.
+-- Deliberately not filtered by type, so unhandled types show up.
+SELECT
+    type,
+    EXTRACT(EPOCH FROM (now() - next_attempt_at))::float8 AS lag_seconds
+FROM
+    outbox_events
+WHERE
+    processed_at IS NULL
+    AND dead_lettered_at IS NULL
+    AND attempts < max_attempts
+    AND next_attempt_at <= now()
+ORDER BY
+    next_attempt_at,
+    id
+LIMIT 1;
 

@@ -337,6 +337,50 @@ func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventM
 	return items, nil
 }
 
+const outboxEventOldestDue = `-- name: OutboxEventOldestDue :many
+SELECT
+    type,
+    EXTRACT(EPOCH FROM (now() - next_attempt_at))::float8 AS lag_seconds
+FROM
+    outbox_events
+WHERE
+    processed_at IS NULL
+    AND dead_lettered_at IS NULL
+    AND attempts < max_attempts
+    AND next_attempt_at <= now()
+ORDER BY
+    next_attempt_at,
+    id
+LIMIT 1
+`
+
+type OutboxEventOldestDueRow struct {
+	Type       string  `json:"type"`
+	LagSeconds float64 `json:"lag_seconds"`
+}
+
+// Returns the most overdue claimable event, or no rows if nothing is due.
+// Deliberately not filtered by type, so unhandled types show up.
+func (q *Queries) OutboxEventOldestDue(ctx context.Context) ([]OutboxEventOldestDueRow, error) {
+	rows, err := q.db.Query(ctx, outboxEventOldestDue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OutboxEventOldestDueRow
+	for rows.Next() {
+		var i OutboxEventOldestDueRow
+		if err := rows.Scan(&i.Type, &i.LagSeconds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const outboxEventRecordFailure = `-- name: OutboxEventRecordFailure :many
 UPDATE
     outbox_events

@@ -95,7 +95,7 @@ func (r *Repository) RenewLease(ctx context.Context, l Lease, leaseDuration time
 	n, err := r.store.OutboxEventRenewLease(ctx, db.OutboxEventRenewLeaseParams{
 		ID:           l.EventID,
 		WorkerID:     l.WorkerID,
-		Attempt:      int32(l.Attempt),
+		Attempt:      l.Attempt,
 		LeaseSeconds: leaseDuration.Seconds(),
 	})
 	if err != nil {
@@ -123,7 +123,7 @@ func (r *Repository) ReleaseLeaseBatch(ctx context.Context, workerID uuid.UUID, 
 	attempts := make([]int32, len(leases))
 	for i, l := range leases {
 		ids[i] = l.EventID
-		attempts[i] = int32(l.Attempt)
+		attempts[i] = l.Attempt
 	}
 
 	n, err := r.store.OutboxEventReleaseLeaseBatch(ctx, db.OutboxEventReleaseLeaseBatchParams{
@@ -160,7 +160,7 @@ func (r *Repository) MarkProcessed(ctx context.Context, l Lease) (time.Duration,
 }
 
 // Fail records a failed attempt for the leased event and releases the lease. The
-// event is rescheduled after f.RetryDelay, or dead-lettered when f.Permanent is
+// event is rescheduled after f.RetryDelay, or dead lettered when f.Permanent is
 // set or attempts are exhausted, and the result reports which. f.Err is
 // sanitized and truncated to fit the last_error constraint. It returns
 // ErrLeaseLost if the lease was lost.
@@ -226,10 +226,8 @@ func (r *Repository) DeleteProcessedBatch(ctx context.Context, retention time.Du
 	return n, nil
 }
 
-// DeleteDeadLetteredBatch deletes up to limit dead-lettered events older than
+// DeleteDeadLetteredBatch deletes up to limit dead lettered events older than
 // retention, measured from dead_lettered_at, and returns how many it removed.
-// Dead letters are the only record of permanently failed events, so keep
-// retention long enough to inspect and requeue them.
 func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
 	n, err := r.store.OutboxEventDeleteDeadLetteredBatch(ctx, db.OutboxEventDeleteDeadLetteredBatchParams{
 		RetentionSeconds: retention.Seconds(),
@@ -240,6 +238,20 @@ func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time
 	}
 
 	return n, nil
+}
+
+// OldestDue returns the type and overdue duration of the most overdue claimable
+// event. It returns an empty type and zero when nothing is due.
+func (r *Repository) OldestDue(ctx context.Context) (string, time.Duration, error) {
+	rows, err := r.store.OutboxEventOldestDue(ctx)
+	if err != nil {
+		return "", 0, dbErrors.Map(err)
+	}
+	if len(rows) == 0 {
+		return "", 0, nil
+	}
+
+	return rows[0].Type, time.Duration(rows[0].LagSeconds * float64(time.Second)), nil
 }
 
 func eventFromRow(row db.OutboxEvent) *Event {

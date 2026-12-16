@@ -29,15 +29,16 @@ const (
 	defaultSweepInterval  = 30 * time.Second
 
 	// Per-operation timeouts for repository calls and shutdown grace period.
-	claimTimeout    = 5 * time.Second // Max time to claim a batch of pending events.
-	renewTimeout    = 2 * time.Second // Max time for a single lease heartbeat renewal.
-	finalizeTimeout = 5 * time.Second // Max time to mark processed, fail, or release a lease.
-	sweepTimeout    = 5 * time.Second // Max time for one exhausted event sweep batch.
-	cancelGrace     = time.Second     // Grace period after task cancel before logging a stuck handler.
+	claimTimeout     = 5 * time.Second  // Max time to claim a batch of pending events.
+	renewTimeout     = 2 * time.Second  // Max time for a single lease heartbeat renewal.
+	finalizeTimeout  = 5 * time.Second  // Max time to mark processed, fail, or release a lease.
+	sweepTimeout     = 5 * time.Second  // Max time for one exhausted event sweep batch.
+	cancelGrace      = time.Second      // Grace period after task cancel before logging a stuck handler.
+	minLeaseDuration = 10 * time.Second // Floor for LeaseDuration, keeping heartbeats well above renewTimeout.
 
 	// Retry backoff bounds (with jitter applied in backoff()).
-	baseBackoff = time.Second      // Retry delay ceiling on attempt 1, doubling per attempt.
-	maxBackoff  = 15 * time.Minute // Upper cap on retry delay.
+	baseBackoff = time.Second // Retry delay ceiling on attempt 1, doubling per attempt.
+	maxBackoff  = time.Hour   // Upper cap on retry delay.
 
 	// Sweeper tuning.
 	sweepStartJitter    = 5 * time.Second // Max random delay before the sweeper's first run.
@@ -62,6 +63,9 @@ type Config struct {
 	// SweepInterval sets how often the sweeper dead letters events that exhausted
 	// their attempts without being finalized (for example after a crash).
 	SweepInterval time.Duration
+
+	// minLease overrides minLeaseDuration so tests can use short leases.
+	minLease time.Duration
 }
 
 // withDefaults returns a copy of c with zero or negative fields replaced by
@@ -69,6 +73,14 @@ type Config struct {
 func (c Config) withDefaults() Config {
 	if c.LeaseDuration <= 0 {
 		c.LeaseDuration = defaultLeaseDuration
+	}
+	if c.minLease <= 0 {
+		c.minLease = minLeaseDuration
+	}
+	if c.LeaseDuration < c.minLease {
+		slog.Warn("outbox lease duration below minimum; using minimum",
+			"configured", c.LeaseDuration, "minimum", c.minLease)
+		c.LeaseDuration = c.minLease
 	}
 	if c.SweepInterval <= 0 {
 		c.SweepInterval = defaultSweepInterval
@@ -455,7 +467,7 @@ func (w *Worker) startHeartbeat(
 			case <-done:
 				return
 			case <-taskCtx.Done():
-				// Task cancellation already happened (handler timeout, worker stop, or
+				// Task cancellation already happened (handler timeout, or
 				// lease loss). Give the handler cancelGrace to unwind; if it still hasn't
 				// exited by then, log an error because lease renewal stops here and
 				// another worker may reclaim and re-run the event.

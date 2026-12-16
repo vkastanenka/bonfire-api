@@ -13,7 +13,7 @@ import (
 const (
 	defaultJanitorInterval     = time.Minute
 	defaultProcessedRetention  = 24 * time.Hour
-	defaultDeadLetterRetention = 30 * 24 * time.Hour
+	defaultDeadLetterRetention = 7 * 24 * time.Hour
 	defaultJanitorBatchSize    = 500
 
 	// maxBatchesPerSweep bounds how long one sweep can run per target, so a huge
@@ -27,6 +27,13 @@ const (
 	// janitorStartJitter caps the random delay before the first sweep so
 	// instances started together do not sweep in lockstep.
 	janitorStartJitter = 10 * time.Second
+
+	// lagCheckTimeout caps the overdue event query.
+	lagCheckTimeout = 5 * time.Second
+	// lagWarnThreshold is how overdue an event must be before it is reported.
+	lagWarnThreshold = 10 * time.Minute
+	// lagWarnCooldown is the minimum gap between warnings while lag persists.
+	lagWarnCooldown = time.Hour
 )
 
 // JanitorConfig configures retention and batching for a Janitor. Zero or
@@ -66,17 +73,24 @@ type purgeTarget struct {
 }
 
 // Janitor periodically deletes processed and dead-lettered outbox events once
-// they pass their retention window.
+// they pass their retention window, and warns when due events are not being
+// handled.
 type Janitor struct {
 	cfg     JanitorConfig
 	targets []purgeTarget
 	pause   time.Duration // Pause between full batches; a field so tests can shrink it.
+
+	// oldestDue reports the most overdue claimable event; a field so tests can fake it.
+	oldestDue func(ctx context.Context) (string, time.Duration, error)
+	// lastLagWarn is when lag was last reported. Only the sweep goroutine uses it.
+	lastLagWarn time.Time
 
 	wg      sync.WaitGroup
 	cancel  context.CancelFunc
 	started atomic.Bool
 }
 
+// NewJanitor constructs a Janitor with normalized configuration.
 func NewJanitor(repo *Repository, cfg JanitorConfig) *Janitor {
 	cfg = cfg.withDefaults()
 
@@ -86,7 +100,8 @@ func NewJanitor(repo *Repository, cfg JanitorConfig) *Janitor {
 			{kind: "processed", retention: cfg.ProcessedRetention, deleteFn: repo.DeleteProcessedBatch},
 			{kind: "dead-lettered", retention: cfg.DeadLetterRetention, deleteFn: repo.DeleteDeadLetteredBatch},
 		},
-		pause: batchPause,
+		pause:     batchPause,
+		oldestDue: repo.OldestDue,
 	}
 }
 
@@ -145,15 +160,51 @@ func (j *Janitor) run(ctx context.Context) {
 	}
 }
 
-// sweep runs every purge target once. A failure in one target does not stop
-// the others.
+// sweep checks for overdue events, then runs every purge target once. A failure
+// in one step does not stop the others.
 func (j *Janitor) sweep(ctx context.Context) {
+	// Check first so a long purge does not delay the warning.
+	j.checkLag(ctx)
+
 	for _, t := range j.targets {
 		if ctx.Err() != nil {
 			return
 		}
 		j.purge(ctx, t)
 	}
+}
+
+// checkLag warns when the most overdue event exceeds lagWarnThreshold, at most
+// once per lagWarnCooldown. Recovery resets the cooldown, so a new incident is
+// reported immediately.
+func (j *Janitor) checkLag(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, lagCheckTimeout)
+	defer cancel()
+
+	eventType, lag, err := j.oldestDue(queryCtx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "failed to check outbox lag", "error", err)
+		}
+		return
+	}
+
+	if lag < lagWarnThreshold {
+		j.lastLagWarn = time.Time{}
+		return
+	}
+
+	if !j.lastLagWarn.IsZero() && time.Since(j.lastLagWarn) < lagWarnCooldown {
+		return
+	}
+	j.lastLagWarn = time.Now()
+
+	slog.WarnContext(ctx, "outbox event overdue",
+		"event_type", eventType, "lag", lag.Round(time.Second))
 }
 
 // purge deletes expired rows for t in batches until a partial batch signals the

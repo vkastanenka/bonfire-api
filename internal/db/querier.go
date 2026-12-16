@@ -60,6 +60,9 @@ type Querier interface {
 	// current lease holder at the claimed attempt can finish it. Zero rows means the
 	// lease was lost.
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error)
+	// Returns the most overdue claimable event, or no rows if nothing is due.
+	// Deliberately not filtered by type, so unhandled types show up.
+	OutboxEventOldestDue(ctx context.Context) ([]OutboxEventOldestDueRow, error)
 	// Records a failed attempt and releases the lease. The event is retried at
 	// now() + retry_delay_seconds, unless the failure is permanent or attempts has
 	// reached max_attempts, in which case it is dead lettered. last_error is

@@ -393,15 +393,15 @@ func (w *Worker) dispatch(ctx context.Context, events []*Event, claimStart time.
 	}
 }
 
-// signalSlotFreed wakes the poller after a slot is released, but only while a
-// backlog is believed to exist. The channel holds one signal, so bursts of
-// completions coalesce into a single extra drain. Callers must release the
-// semaphore slot first, or the woken drain could see no free capacity.
+// signalSlotFreed coalesces slot-release wakeups into a buffered (size 1)
+// channel while a backlog is suspected. Callers must release a semaphore slot
+// first so the woken drain observes available capacity.
 func (w *Worker) signalSlotFreed() {
 	if !w.backlog.Load() {
 		return
 	}
 
+	// Non-blocking send: a pending wakeup already covers this completion.
 	select {
 	case w.wake <- struct{}{}:
 	default:

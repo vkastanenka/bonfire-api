@@ -103,9 +103,6 @@ func (j *Janitor) Stop(ctx context.Context) {
 	}
 }
 
-// TODO: Dead-letter backlog: add CountDeadLettered(ctx, "") to the janitor sweep and log the total at Warn when it's above zero.
-// That gives you a periodic reminder with no new infrastructure.
-
 func (j *Janitor) sweep(ctx context.Context) {
 	j.purge(ctx, "processed", j.cfg.ProcessedRetention, j.repo.DeleteProcessedBatch)
 	j.purge(ctx, "dead-lettered", j.cfg.DeadLetterRetention, j.repo.DeleteDeadLetteredBatch)
@@ -116,7 +113,7 @@ func (j *Janitor) purge(
 	ctx context.Context,
 	kind string,
 	retention time.Duration,
-	del func(ctx context.Context, retention time.Duration, limit int) (int64, error),
+	del func(ctx context.Context, retention time.Duration, limit int32) (int64, error),
 ) {
 	var total int64
 
@@ -125,7 +122,7 @@ func (j *Janitor) purge(
 			break
 		}
 
-		n, err := del(ctx, retention, j.cfg.BatchSize)
+		n, err := del(ctx, retention, int32(j.cfg.BatchSize))
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.ErrorContext(ctx, "failed to purge outbox events", "kind", kind, "error", err)

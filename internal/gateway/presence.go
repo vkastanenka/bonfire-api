@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"bonfire-api/internal/pkg/parse"
+	"bonfire-api/internal/parse"
 )
 
 type Presence int

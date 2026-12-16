@@ -1,7 +1,7 @@
 package relation
 
 import (
-	"bonfire-api/internal/pkg/parse"
+	"bonfire-api/internal/parse"
 )
 
 type Type int

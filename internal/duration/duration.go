@@ -2,7 +2,7 @@ package duration
 
 import (
 	"bonfire-api/internal/errs"
-	"bonfire-api/internal/pkg/parse"
+	"bonfire-api/internal/parse"
 	"time"
 )
 

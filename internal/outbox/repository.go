@@ -5,13 +5,12 @@ import (
 	"time"
 
 	"bonfire-api/internal/db"
+	"bonfire-api/internal/utils"
 
 	"github.com/google/uuid"
 )
 
-var dbErrors = db.ErrorMapper{
-	NotFound: ErrNotFound,
-}
+var dbErrors = db.ErrorMapper{}
 
 type Repository struct {
 	store *db.Store
@@ -30,7 +29,7 @@ func (r *Repository) Create(ctx context.Context, e *Event) error {
 		Type:        e.Type,
 		TraceID:     e.TraceID,
 		Payload:     e.Payload,
-		MaxAttempts: int32(e.MaxAttempts),
+		MaxAttempts: e.MaxAttempts,
 	})
 	if err != nil {
 		return dbErrors.Map(err)
@@ -54,7 +53,7 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 			Type:        e.Type,
 			TraceID:     e.TraceID,
 			Payload:     e.Payload,
-			MaxAttempts: int32(e.MaxAttempts),
+			MaxAttempts: e.MaxAttempts,
 		}
 	}
 
@@ -63,34 +62,6 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 	}
 
 	return nil
-}
-
-// DeadLetterExhausted dead-letters up to limit due events at or past
-// max_attempts whose lease expired without finalization (unclaimable by
-// ClaimPending). Clears lock ownership to fence late finalizers with
-// ErrLeaseLost; concurrent sweeps split work via SKIP LOCKED. Returning limit
-// rows means more may remain.
-func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int) ([]ExhaustedEvent, error) {
-	rows, err := r.store.OutboxEventDeadLetterExhausted(ctx, int32(limit))
-	if err != nil {
-		return nil, dbErrors.Map(err)
-	}
-
-	out := make([]ExhaustedEvent, len(rows))
-	for i, row := range rows {
-		out[i] = ExhaustedEvent{
-			ID:          row.ID,
-			Type:        row.Type,
-			Attempts:    int(row.Attempts),
-			MaxAttempts: int(row.MaxAttempts),
-			// last_error is nullable in the schema; deref maps nil to "" for logging.
-			LastError: deref(row.LastError),
-			// age_seconds is float8 from SQL; convert to a Duration for callers.
-			Age: time.Duration(row.AgeSeconds * float64(time.Second)),
-		}
-	}
-
-	return out, nil
 }
 
 // ClaimPending leases up to limit due events of the given types for
@@ -102,65 +73,19 @@ func (r *Repository) ClaimPending(
 	workerID uuid.UUID,
 	leaseDuration time.Duration,
 	types []string,
-	limit int,
+	limit int32,
 ) ([]*Event, error) {
 	rows, err := r.store.OutboxEventClaimPending(ctx, db.OutboxEventClaimPendingParams{
 		WorkerID:     workerID,
 		LeaseSeconds: leaseDuration.Seconds(),
 		Types:        types,
-		LimitVal:     int32(limit),
+		LimitVal:     limit,
 	})
 	if err != nil {
 		return nil, dbErrors.Map(err)
 	}
 
 	return eventsFromRows(rows), nil
-}
-
-// MarkProcessed records a successful handler run for the leased attempt and
-// returns the event's end-to-end latency (database clock, created_at to
-// processed_at). It returns ErrLeaseLost if the lease was lost to expiry,
-// reclaim or the sweeper, in which case another run may own the event.
-func (r *Repository) MarkProcessed(ctx context.Context, l Lease) (time.Duration, error) {
-	rows, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
-		ID:       l.EventID,
-		WorkerID: l.WorkerID,
-		Attempt:  int32(l.Attempt),
-	})
-	if err != nil {
-		return 0, dbErrors.Map(err)
-	}
-
-	if len(rows) == 0 {
-		return 0, ErrLeaseLost
-	}
-
-	return time.Duration(rows[0] * float64(time.Second)), nil
-}
-
-// Fail records a failed attempt for the leased event and releases the lease. The
-// event is rescheduled after f.RetryDelay, or dead-lettered when f.Permanent is
-// set or attempts are exhausted, and the result reports which. f.Err is
-// sanitized and truncated to fit the last_error constraint. It returns
-// ErrLeaseLost if the lease was lost.
-func (r *Repository) Fail(ctx context.Context, l Lease, f Failure) (deadLettered bool, err error) {
-	rows, err := r.store.OutboxEventFail(ctx, db.OutboxEventFailParams{
-		ID:                l.EventID,
-		WorkerID:          l.WorkerID,
-		Attempt:           int32(l.Attempt),
-		RetryDelaySeconds: f.RetryDelay.Seconds(),
-		LastError:         formatLastError(f.Err),
-		Permanent:         f.Permanent,
-	})
-	if err != nil {
-		return false, dbErrors.Map(err)
-	}
-
-	if len(rows) == 0 {
-		return false, ErrLeaseLost
-	}
-
-	return rows[0], nil
 }
 
 // RenewLease extends a held lease by leaseDuration from the database clock. It
@@ -177,7 +102,11 @@ func (r *Repository) RenewLease(ctx context.Context, l Lease, leaseDuration time
 		return dbErrors.Map(err)
 	}
 
-	return leaseResult(n)
+	if n == 0 {
+		return ErrLeaseLost
+	}
+
+	return nil
 }
 
 // ReleaseLeaseBatch hands back leases for events that were claimed but never
@@ -209,13 +138,86 @@ func (r *Repository) ReleaseLeaseBatch(ctx context.Context, workerID uuid.UUID, 
 	return n, nil
 }
 
+// MarkProcessed records a successful handler run for the leased attempt and
+// returns the event's end-to-end latency (database clock, created_at to
+// processed_at). It returns ErrLeaseLost if the lease was lost to expiry,
+// reclaim or the sweeper, in which case another run may own the event.
+func (r *Repository) MarkProcessed(ctx context.Context, l Lease) (time.Duration, error) {
+	rows, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
+		ID:       l.EventID,
+		WorkerID: l.WorkerID,
+		Attempt:  l.Attempt,
+	})
+	if err != nil {
+		return 0, dbErrors.Map(err)
+	}
+
+	if len(rows) == 0 {
+		return 0, ErrLeaseLost
+	}
+
+	return time.Duration(rows[0] * float64(time.Second)), nil
+}
+
+// Fail records a failed attempt for the leased event and releases the lease. The
+// event is rescheduled after f.RetryDelay, or dead-lettered when f.Permanent is
+// set or attempts are exhausted, and the result reports which. f.Err is
+// sanitized and truncated to fit the last_error constraint. It returns
+// ErrLeaseLost if the lease was lost.
+func (r *Repository) Fail(ctx context.Context, l Lease, f Failure) (deadLettered bool, err error) {
+	rows, err := r.store.OutboxEventRecordFailure(ctx, db.OutboxEventRecordFailureParams{
+		ID:                l.EventID,
+		WorkerID:          l.WorkerID,
+		Attempt:           l.Attempt,
+		RetryDelaySeconds: f.RetryDelay.Seconds(),
+		LastError:         formatLastError(f.Err),
+		Permanent:         f.Permanent,
+	})
+	if err != nil {
+		return false, dbErrors.Map(err)
+	}
+
+	if len(rows) == 0 {
+		return false, ErrLeaseLost
+	}
+
+	return rows[0], nil
+}
+
+// DeadLetterExhausted dead-letters up to limit due events at or past
+// max_attempts whose lease expired without finalization (unclaimable by
+// ClaimPending). Clears lock ownership to fence late finalizers with
+// ErrLeaseLost; concurrent sweeps split work via SKIP LOCKED. Returning limit
+// rows means more may remain.
+func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int32) ([]ExhaustedEvent, error) {
+	rows, err := r.store.OutboxEventDeadLetterExpiredExhausted(ctx, limit)
+	if err != nil {
+		return nil, dbErrors.Map(err)
+	}
+
+	out := make([]ExhaustedEvent, len(rows))
+	for i, row := range rows {
+		out[i] = ExhaustedEvent{
+			ID:          row.ID,
+			Type:        row.Type,
+			TraceID:     row.TraceID,
+			Attempts:    row.Attempts,
+			MaxAttempts: row.MaxAttempts,
+			LastError:   utils.FromPtr(row.LastError),
+			Age:         time.Duration(row.AgeSeconds * float64(time.Second)),
+		}
+	}
+
+	return out, nil
+}
+
 // DeleteProcessedBatch deletes up to limit processed events older than
 // retention and returns how many it removed. A result equal to limit means more
 // may remain, so the janitor calls it again.
-func (r *Repository) DeleteProcessedBatch(ctx context.Context, retention time.Duration, limit int) (int64, error) {
+func (r *Repository) DeleteProcessedBatch(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
 	n, err := r.store.OutboxEventDeleteProcessedBatch(ctx, db.OutboxEventDeleteProcessedBatchParams{
 		RetentionSeconds: retention.Seconds(),
-		LimitVal:         int32(limit),
+		LimitVal:         limit,
 	})
 	if err != nil {
 		return 0, dbErrors.Map(err)
@@ -228,10 +230,10 @@ func (r *Repository) DeleteProcessedBatch(ctx context.Context, retention time.Du
 // retention, measured from dead_lettered_at, and returns how many it removed.
 // Dead letters are the only record of permanently failed events, so keep
 // retention long enough to inspect and requeue them.
-func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time.Duration, limit int) (int64, error) {
+func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
 	n, err := r.store.OutboxEventDeleteDeadLetteredBatch(ctx, db.OutboxEventDeleteDeadLetteredBatchParams{
 		RetentionSeconds: retention.Seconds(),
-		LimitVal:         int32(limit),
+		LimitVal:         limit,
 	})
 	if err != nil {
 		return 0, dbErrors.Map(err)
@@ -245,7 +247,7 @@ func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time
 // events of types no running worker handles are included on purpose, so a large
 // value means workers are stuck, down, or missing a handler.
 func (r *Repository) OldestDueAge(ctx context.Context) (time.Duration, error) {
-	secs, err := r.store.OutboxEventOldestDueLag(ctx)
+	secs, err := r.store.OutboxEventOldestDueAge(ctx)
 	if err != nil {
 		return 0, dbErrors.Map(err)
 	}
@@ -253,94 +255,16 @@ func (r *Repository) OldestDueAge(ctx context.Context) (time.Duration, error) {
 	return time.Duration(secs * float64(time.Second)), nil
 }
 
-// ListDeadLettered returns up to limit dead-lettered events, newest first,
-// optionally restricted to eventType (empty means all types).
-func (r *Repository) ListDeadLettered(ctx context.Context, eventType string, limit int) ([]DeadLetter, error) {
-	rows, err := r.store.OutboxEventListDeadLettered(ctx, db.OutboxEventListDeadLetteredParams{
-		EventType: optionalString(eventType),
-		LimitVal:  int32(limit),
-	})
-	if err != nil {
-		return nil, dbErrors.Map(err)
-	}
-
-	out := make([]DeadLetter, len(rows))
-	for i, row := range rows {
-		out[i] = DeadLetter{
-			ID:             row.ID,
-			Type:           row.Type,
-			Attempts:       int(row.Attempts),
-			MaxAttempts:    int(row.MaxAttempts),
-			LastError:      row.LastError,
-			DeadLetteredAt: row.DeadLetteredAt,
-		}
-	}
-
-	return out, nil
-}
-
-// CountDeadLettered returns the number of dead-lettered events, optionally
-// restricted to eventType (empty means all types).
-func (r *Repository) CountDeadLettered(ctx context.Context, eventType string) (int64, error) {
-	n, err := r.store.OutboxEventCountDeadLettered(ctx, optionalString(eventType))
-	if err != nil {
-		return 0, dbErrors.Map(err)
-	}
-
-	return n, nil
-}
-
-// RequeueDeadLetter makes one dead-lettered event due again with attempts reset
-// to zero, keeping its last_error for history. It returns ErrNotFound if the
-// event does not exist or is not dead-lettered. The handler may repeat a side
-// effect that already happened, so rely on the event ID as an idempotency key.
-func (r *Repository) RequeueDeadLetter(ctx context.Context, id uuid.UUID) error {
-	n, err := r.store.OutboxEventRequeueDeadLetter(ctx, id)
-	if err != nil {
-		return dbErrors.Map(err)
-	}
-
-	if n == 0 {
-		return ErrNotFound
-	}
-
-	return nil
-}
-
-// RequeueDeadLetteredByType requeues every dead-lettered event of eventType and
-// returns how many it requeued, or ErrEventTypeRequired for an empty type. The
-// update is unbounded and all rows become due at once, so a large set can
-// produce a burst of work and side effects.
-func (r *Repository) RequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error) {
-	if eventType == "" {
-		return 0, ErrEventTypeRequired
-	}
-
-	n, err := r.store.OutboxEventRequeueDeadLetteredByType(ctx, eventType)
-	if err != nil {
-		return 0, dbErrors.Map(err)
-	}
-
-	return n, nil
-}
-
-func leaseResult(rowsAffected int64) error {
-	if rowsAffected == 0 {
-		return ErrLeaseLost
-	}
-
-	return nil
-}
-
 func eventFromRow(row db.OutboxEvent) *Event {
 	return &Event{
 		ID:             row.ID,
 		Type:           row.Type,
+		TraceID:        row.TraceID,
 		Payload:        row.Payload,
 		ProcessedAt:    row.ProcessedAt,
 		DeadLetteredAt: row.DeadLetteredAt,
-		Attempts:       int(row.Attempts),
-		MaxAttempts:    int(row.MaxAttempts),
+		Attempts:       row.Attempts,
+		MaxAttempts:    row.MaxAttempts,
 		NextAttemptAt:  row.NextAttemptAt,
 		LastError:      row.LastError,
 		LockedBy:       row.LockedBy,

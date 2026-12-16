@@ -2,7 +2,7 @@ package auth
 
 import (
 	"bonfire-api/internal/appctx"
-	"bonfire-api/internal/pkg/crypto"
+	"bonfire-api/internal/crypto"
 	"context"
 	"crypto/subtle"
 	"log/slog"

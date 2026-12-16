@@ -3,7 +3,7 @@ package parse
 import (
 	"strconv"
 
-	"bonfire-api/internal/pkg/sanitize"
+	"bonfire-api/internal/sanitize"
 )
 
 // EnumInt validates integer inputs against enum upper bounds (0 < raw < max).

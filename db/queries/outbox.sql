@@ -9,53 +9,6 @@ INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
 INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
     VALUES ($1, $2, $3, $4, $5);
 
--- name: OutboxEventDeadLetterExhausted :many
--- Dead letters up to limit_val events that used their final attempt but were
--- never finalized. Claims require attempts < max_attempts, so these rows can
--- never be claimed again. Only expired leases match, so a live final attempt
--- is never touched. Clearing locked_by fences out any late finalize from the
--- original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
-WITH targets AS (
-    SELECT
-        id
-    FROM
-        outbox_events
-    WHERE
-        processed_at IS NULL
-        AND dead_lettered_at IS NULL
-        AND attempts >= max_attempts
-        AND next_attempt_at <= now()
-    ORDER BY
-        next_attempt_at
-    LIMIT @limit_val::int
-    FOR UPDATE
-        SKIP LOCKED)
-UPDATE
-    outbox_events o
-SET
-    dead_lettered_at = now(),
-    last_error = CASE WHEN o.last_error IS NULL THEN
-        'lease expired on final attempt'
-    ELSE
-        LEFT ('lease expired on final attempt; previous error: ' || o.last_error,
-            4096)
-    END,
-    locked_by = NULL,
-    lease_expires_at = NULL,
-    updated_at = now()
-FROM
-    targets t
-WHERE
-    o.id = t.id
-RETURNING
-    o.id,
-    o.type,
-    o.trace_id,
-    o.attempts,
-    o.max_attempts,
-    o.last_error,
-    EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds;
-
 -- name: OutboxEventClaimPending :many
 -- Claims up to limit_val due events matching types for worker_id in FIFO
 -- (next_attempt_at, id) order. Active leases push next_attempt_at into the
@@ -97,52 +50,6 @@ WHERE
     o.id = t.id
 RETURNING
     o.*;
-
--- name: OutboxEventMarkProcessed :many
--- Marks a claimed event processed and returns its end-to-end latency in seconds
--- (processed_at - created_at). Fenced by id, locked_by and attempts, so only the
--- current lease holder at the claimed attempt can finish it. Zero rows means the
--- lease was lost.
-UPDATE
-    outbox_events
-SET
-    processed_at = now(),
-    locked_by = NULL,
-    lease_expires_at = NULL,
-    updated_at = now()
-WHERE
-    id = @id::uuid
-    AND locked_by = @worker_id::uuid
-    AND attempts = @attempt::int
-    AND processed_at IS NULL
-RETURNING
-    EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds;
-
--- name: OutboxEventFail :many
--- Records a failed attempt and releases the lease. The event is retried at
--- now() + retry_delay_seconds, unless the failure is permanent or attempts has
--- reached max_attempts, in which case it is dead lettered. last_error is
--- overwritten with the latest error. Returns whether the event was dead lettered.
-UPDATE
-    outbox_events
-SET
-    next_attempt_at = now() + make_interval(secs => @retry_delay_seconds::float8),
-    last_error = sqlc.narg('last_error')::text,
-    dead_lettered_at = CASE WHEN @permanent::boolean
-        OR attempts >= max_attempts THEN
-        now()
-    ELSE
-        NULL
-    END,
-    locked_by = NULL,
-    lease_expires_at = NULL,
-    updated_at = now()
-WHERE
-    id = @id::uuid
-    AND locked_by = @worker_id::uuid
-    AND attempts = @attempt::int
-    AND processed_at IS NULL
-RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered;
 
 -- name: OutboxEventRenewLease :execrows
 -- Extends a held lease by lease_seconds from now (heartbeat). Moves
@@ -192,6 +99,99 @@ WHERE
     AND o.attempts = l.attempt
     AND o.processed_at IS NULL;
 
+-- name: OutboxEventMarkProcessed :many
+-- Marks a claimed event processed and returns its end-to-end latency in seconds
+-- (processed_at - created_at). Fenced by id, locked_by and attempts, so only the
+-- current lease holder at the claimed attempt can finish it. Zero rows means the
+-- lease was lost.
+UPDATE
+    outbox_events
+SET
+    processed_at = now(),
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE
+    id = @id::uuid
+    AND locked_by = @worker_id::uuid
+    AND attempts = @attempt::int
+    AND processed_at IS NULL
+RETURNING
+    EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds;
+
+-- name: OutboxEventRecordFailure :many
+-- Records a failed attempt and releases the lease. The event is retried at
+-- now() + retry_delay_seconds, unless the failure is permanent or attempts has
+-- reached max_attempts, in which case it is dead lettered. last_error is
+-- overwritten with the latest error. Returns whether the event was dead lettered.
+UPDATE
+    outbox_events
+SET
+    next_attempt_at = now() + make_interval(secs => @retry_delay_seconds::float8),
+    last_error = sqlc.narg('last_error')::text,
+    dead_lettered_at = CASE WHEN @permanent::boolean
+        OR attempts >= max_attempts THEN
+        now()
+    ELSE
+        NULL
+    END,
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE
+    id = @id::uuid
+    AND locked_by = @worker_id::uuid
+    AND attempts = @attempt::int
+    AND processed_at IS NULL
+RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered;
+
+-- name: OutboxEventDeadLetterExpiredExhausted :many
+-- Dead letters up to limit_val events that used their final attempt but were
+-- never finalized. Claims require attempts < max_attempts, so these rows can
+-- never be claimed again. Only expired leases match, so a live final attempt
+-- is never touched. Clearing locked_by fences out any late finalize from the
+-- original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        processed_at IS NULL
+        AND dead_lettered_at IS NULL
+        AND attempts >= max_attempts
+        AND next_attempt_at <= now()
+    ORDER BY
+        next_attempt_at
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
+UPDATE
+    outbox_events o
+SET
+    dead_lettered_at = now(),
+    last_error = CASE WHEN o.last_error IS NULL THEN
+        'lease expired on final attempt'
+    ELSE
+        LEFT ('lease expired on final attempt; previous error: ' || o.last_error,
+            4096)
+    END,
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+FROM
+    targets t
+WHERE
+    o.id = t.id
+RETURNING
+    o.id,
+    o.type,
+    o.trace_id,
+    o.attempts,
+    o.max_attempts,
+    o.last_error,
+    EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds;
+
 -- name: OutboxEventDeleteProcessedBatch :execrows
 -- Deletes up to limit_val processed events older than retention_seconds, oldest
 -- first. SKIP LOCKED keeps overlapping janitors from blocking each other, and the
@@ -234,7 +234,7 @@ WITH targets AS (
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
 
--- name: OutboxEventOldestDueLag :one
+-- name: OutboxEventOldestDueAge :one
 -- Returns how many seconds the oldest claimable event has been overdue, or 0 if
 -- none is. Counts events that are due and still have attempts left, including
 -- expired leases (a stuck worker) but not live ones. Exhausted events are the
@@ -249,69 +249,4 @@ WHERE
     AND dead_lettered_at IS NULL
     AND attempts < max_attempts
     AND next_attempt_at <= now();
-
--- name: OutboxEventListDeadLettered :many
--- Lists dead lettered events, newest first, optionally filtered by type. Omits
--- payload, since this is for inspection rather than reprocessing.
-SELECT
-    id,
-    type,
-    trace_id,
-    attempts,
-    max_attempts,
-    last_error,
-    created_at,
-    dead_lettered_at
-FROM
-    outbox_events
-WHERE
-    dead_lettered_at IS NOT NULL
-    AND (sqlc.narg('event_type')::text IS NULL
-        OR type = sqlc.narg('event_type')::text)
-ORDER BY
-    dead_lettered_at DESC,
-    id DESC
-LIMIT @limit_val::int;
-
--- name: OutboxEventCountDeadLettered :one
--- Counts dead lettered events, optionally filtered by type, using the same
--- filter as OutboxEventListDeadLettered.
-SELECT
-    count(*)
-FROM
-    outbox_events
-WHERE
-    dead_lettered_at IS NOT NULL
-    AND (sqlc.narg('event_type')::text IS NULL
-        OR type = sqlc.narg('event_type')::text);
-
--- name: OutboxEventRequeueDeadLetter :execrows
--- Returns one dead lettered event to the queue: clears dead_lettered_at, resets
--- attempts to 0 and makes it due now. last_error is kept for history. Only
--- affects rows that are dead lettered, so zero rows means no such event.
-UPDATE
-    outbox_events
-SET
-    dead_lettered_at = NULL,
-    attempts = 0,
-    next_attempt_at = now(),
-    updated_at = now()
-WHERE
-    dead_lettered_at IS NOT NULL
-    AND id = @id::uuid;
-
--- name: OutboxEventRequeueDeadLetteredByType :execrows
--- Requeues every dead lettered event of one type, with the same reset as
--- OutboxEventRequeueDeadLetter. Unbounded: all matching rows become due at once.
--- Returns the number requeued.
-UPDATE
-    outbox_events
-SET
-    dead_lettered_at = NULL,
-    attempts = 0,
-    next_attempt_at = now(),
-    updated_at = now()
-WHERE
-    dead_lettered_at IS NOT NULL
-    AND type = @event_type::text;
 

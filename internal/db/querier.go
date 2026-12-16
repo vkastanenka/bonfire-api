@@ -36,9 +36,6 @@ type Querier interface {
 	// MATERIALIZED prevents re-evaluating the locking CTE. Filtering by types
 	// avoids dead-lettering unknown event types during rolling deploys.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
-	// Counts dead lettered events, optionally filtered by type, using the same
-	// filter as OutboxEventListDeadLettered.
-	OutboxEventCountDeadLettered(ctx context.Context, eventType *string) (int64, error)
 	// Inserts one pending event, due immediately (next_attempt_at defaults to now).
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
 	// Inserts many pending events in one COPY round trip. All rows succeed or fail
@@ -49,7 +46,7 @@ type Querier interface {
 	// never be claimed again. Only expired leases match, so a live final attempt
 	// is never touched. Clearing locked_by fences out any late finalize from the
 	// original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
-	OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error)
+	OutboxEventDeadLetterExpiredExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExpiredExhaustedRow, error)
 	// Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
 	// dead_lettered_at. Retention should be long enough to inspect and requeue them.
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
@@ -58,14 +55,6 @@ type Querier interface {
 	// limit keeps each transaction short. Returns the number deleted; a full batch
 	// means more may remain.
 	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
-	// Records a failed attempt and releases the lease. The event is retried at
-	// now() + retry_delay_seconds, unless the failure is permanent or attempts has
-	// reached max_attempts, in which case it is dead lettered. last_error is
-	// overwritten with the latest error. Returns whether the event was dead lettered.
-	OutboxEventFail(ctx context.Context, arg OutboxEventFailParams) ([]bool, error)
-	// Lists dead lettered events, newest first, optionally filtered by type. Omits
-	// payload, since this is for inspection rather than reprocessing.
-	OutboxEventListDeadLettered(ctx context.Context, arg OutboxEventListDeadLetteredParams) ([]OutboxEventListDeadLetteredRow, error)
 	// Marks a claimed event processed and returns its end-to-end latency in seconds
 	// (processed_at - created_at). Fenced by id, locked_by and attempts, so only the
 	// current lease holder at the claimed attempt can finish it. Zero rows means the
@@ -76,7 +65,12 @@ type Querier interface {
 	// expired leases (a stuck worker) but not live ones. Exhausted events are the
 	// sweeper's concern. Deliberately not filtered by type, so events no running
 	// binary handles also show up as lag.
-	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
+	OutboxEventOldestDueAge(ctx context.Context) (float64, error)
+	// Records a failed attempt and releases the lease. The event is retried at
+	// now() + retry_delay_seconds, unless the failure is permanent or attempts has
+	// reached max_attempts, in which case it is dead lettered. last_error is
+	// overwritten with the latest error. Returns whether the event was dead lettered.
+	OutboxEventRecordFailure(ctx context.Context, arg OutboxEventRecordFailureParams) ([]bool, error)
 	// Hands back leases for events claimed but never started (shutdown during a
 	// claim), restoring one attempt each so the aborted claim does not burn a retry.
 	// ids and attempts are parallel arrays paired by position. Each row is fenced by
@@ -88,14 +82,6 @@ type Querier interface {
 	// Fenced like MarkProcessed, and also requires the lease to be unexpired so a
 	// lapsed lease cannot be revived. Zero rows affected means the lease was lost.
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
-	// Returns one dead lettered event to the queue: clears dead_lettered_at, resets
-	// attempts to 0 and makes it due now. last_error is kept for history. Only
-	// affects rows that are dead lettered, so zero rows means no such event.
-	OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error)
-	// Requeues every dead lettered event of one type, with the same reset as
-	// OutboxEventRequeueDeadLetter. Unbounded: all matching rows become due at once.
-	// Returns the number requeued.
-	OutboxEventRequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error)
 	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)
 	RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error)

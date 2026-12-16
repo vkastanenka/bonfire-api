@@ -1,6 +1,6 @@
 package channel
 
-import "bonfire-api/internal/pkg/parse"
+import "bonfire-api/internal/parse"
 
 type MessageType int
 

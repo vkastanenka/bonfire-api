@@ -8,8 +8,8 @@ import (
 	"bonfire-api/internal/appctx"
 	"bonfire-api/internal/errs"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/pkg/crypto"
-	"bonfire-api/internal/pkg/utils"
+	"bonfire-api/internal/crypto"
+	"bonfire-api/internal/utils"
 
 	"github.com/google/uuid"
 )

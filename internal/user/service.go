@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/crypto"
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/pkg/crypto"
-	"bonfire-api/internal/pkg/utils"
+	"bonfire-api/internal/utils"
 
 	"github.com/google/uuid"
 )

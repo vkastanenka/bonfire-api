@@ -3,20 +3,22 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"bonfire-api/internal/errs"
+	"bonfire-api/internal/utils"
 
 	"github.com/google/uuid"
 )
 
 const (
-	defaultMaxAttempts = 12
-	maxPayloadBytes    = 64 * 1024
-	maxLastErrorLen    = 4096
+	defaultMaxAttempts int32 = 12
+	maxPayloadBytes          = 64 * 1024
+	maxLastErrorLen          = 4096
 )
 
 type Event struct {
@@ -26,8 +28,8 @@ type Event struct {
 	Payload        []byte
 	ProcessedAt    *time.Time
 	DeadLetteredAt *time.Time
-	Attempts       int
-	MaxAttempts    int
+	Attempts       int32
+	MaxAttempts    int32
 	NextAttemptAt  time.Time
 	LastError      *string
 	LockedBy       *uuid.UUID
@@ -36,13 +38,51 @@ type Event struct {
 	UpdatedAt      time.Time
 }
 
-func New[T any](eventType string, traceID string, data T) (*Event, error) {
-	errMetadata := map[string]string{"event_type": eventType}
+type NewOptions struct {
+	MaxAttempts *int32
+}
+
+func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Event, error) {
+	var cfg NewOptions
+	if len(options) > 0 {
+		cfg = options[0]
+	}
+
+	maxAttempts := defaultMaxAttempts
+	if cfg.MaxAttempts != nil {
+		if *cfg.MaxAttempts <= 0 {
+			return nil, ErrMaxAttemptsInvalid.With(errs.Config{
+				Metadata: eventErrMetadata(eventType, traceID, map[string]string{
+					"max_attempts": strconv.Itoa(int(*cfg.MaxAttempts)),
+				}),
+			})
+		}
+		maxAttempts = *cfg.MaxAttempts
+	}
 
 	id, err := uuid.NewV7()
 	if err != nil {
-		return nil, ErrIDGenerateFailed.
-			With(errs.Config{Metadata: errMetadata, Cause: err})
+		return nil, ErrIDGenerateFailed.With(errs.Config{
+			Metadata: eventErrMetadata(eventType, traceID, nil),
+			Cause:    err,
+		})
+	}
+
+	envBytes, err := json.Marshal(data)
+	if err != nil {
+		return nil, ErrJSONMarshalFailed.With(errs.Config{
+			Metadata: eventErrMetadata(eventType, traceID, nil),
+			Cause:    err,
+		})
+	}
+
+	if len(envBytes) > maxPayloadBytes {
+		return nil, ErrPayloadTooLarge.With(errs.Config{
+			Metadata: eventErrMetadata(eventType, traceID, map[string]string{
+				"size": strconv.Itoa(len(envBytes)),
+				"max":  strconv.Itoa(maxPayloadBytes),
+			}),
+		})
 	}
 
 	var tracePtr *string
@@ -51,35 +91,29 @@ func New[T any](eventType string, traceID string, data T) (*Event, error) {
 		tracePtr = &v
 	}
 
-	envBytes, err := json.Marshal(data)
-	if err != nil {
-		return nil, ErrJSONMarshalFailed.
-			With(errs.Config{Metadata: errMetadata, Cause: err})
-	}
-
-	if len(envBytes) > maxPayloadBytes {
-		return nil, ErrPayloadTooLarge.With(errs.Config{
-			Metadata: map[string]string{
-				"event_type": eventType,
-				"size":       strconv.Itoa(len(envBytes)),
-				"max":        strconv.Itoa(maxPayloadBytes),
-			},
-		})
-	}
-
 	return &Event{
 		ID:          id,
 		Type:        eventType,
 		TraceID:     tracePtr,
 		Payload:     envBytes,
-		MaxAttempts: defaultMaxAttempts,
+		MaxAttempts: maxAttempts,
 	}, nil
+}
+
+func eventErrMetadata(eventType, traceID string, extra map[string]string) map[string]string {
+	meta := make(map[string]string, 2+len(extra))
+	meta["event_type"] = eventType
+	if traceID != "" {
+		meta["trace_id"] = traceID
+	}
+	maps.Copy(meta, extra)
+	return meta
 }
 
 type Lease struct {
 	EventID  uuid.UUID
 	WorkerID uuid.UUID
-	Attempt  int
+	Attempt  int32
 }
 
 type Failure struct {
@@ -95,8 +129,8 @@ type ExhaustedEvent struct {
 	ID          uuid.UUID
 	Type        string
 	TraceID     *string
-	Attempts    int
-	MaxAttempts int
+	Attempts    int32
+	MaxAttempts int32
 	// LastError is the stored reason after the update: "lease expired on final
 	// attempt", followed by the previous handler error when there was one.
 	LastError string
@@ -109,8 +143,8 @@ type DeadLetter struct {
 	ID             uuid.UUID
 	Type           string
 	TraceID        *string
-	Attempts       int
-	MaxAttempts    int
+	Attempts       int32
+	MaxAttempts    int32
 	LastError      *string
 	DeadLetteredAt *time.Time
 }
@@ -120,7 +154,7 @@ type eventInfoKey struct{}
 type EventInfo struct {
 	ID      uuid.UUID
 	Type    string
-	Attempt int
+	Attempt int32
 	TraceID *string
 }
 
@@ -131,15 +165,6 @@ func withEventInfo(ctx context.Context, info EventInfo) context.Context {
 func EventInfoFrom(ctx context.Context) (EventInfo, bool) {
 	info, ok := ctx.Value(eventInfoKey{}).(EventInfo)
 	return info, ok
-}
-
-// deref returns the value pointed to by p, or the zero value of T if p is nil.
-func deref[T any](p *T) T {
-	if p == nil {
-		var zero T
-		return zero
-	}
-	return *p
 }
 
 func formatLastError(err error) *string {
@@ -156,13 +181,5 @@ func formatLastError(err error) *string {
 	if utf8.RuneCountInString(s) > maxLastErrorLen {
 		s = string([]rune(s)[:maxLastErrorLen-3]) + "..."
 	}
-	return &s
-}
-
-func optionalString(s string) *string {
-	if s == "" {
-		return nil
-	}
-
-	return &s
+	return utils.ToPtr(s)
 }

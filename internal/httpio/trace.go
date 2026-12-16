@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"bonfire-api/internal/appctx"
-	"bonfire-api/internal/pkg/logger"
+	"bonfire-api/internal/logger"
 
 	"github.com/go-chi/chi/v5/middleware"
 )

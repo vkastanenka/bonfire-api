@@ -1,7 +1,7 @@
 package channel
 
 import (
-	"bonfire-api/internal/pkg/parse"
+	"bonfire-api/internal/parse"
 )
 
 type ChannelType int

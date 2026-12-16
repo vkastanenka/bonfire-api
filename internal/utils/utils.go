@@ -2,10 +2,17 @@ package utils
 
 import (
 	"context"
+	"math"
+	"math/rand/v2"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ToPtr returns a pointer to a copy of v.
+func ToPtr[T any](v T) *T {
+	return &v
+}
 
 // FromPtr returns the value pointed to by v, or the type's zero value if v is nil.
 func FromPtr[T any](v *T) T {
@@ -92,5 +99,56 @@ func ConstantWindow(ctx context.Context, target time.Duration) func() {
 		case <-timer.C:
 		case <-ctx.Done():
 		}
+	}
+}
+
+// Jitter returns a random duration in [0, min(maxJitter, interval)).
+func Jitter(maxJitter, interval time.Duration) time.Duration {
+	limit := min(maxJitter, interval)
+	if limit <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(limit)))
+}
+
+// Backoff computes a retry delay using capped exponential backoff starting
+// from base, with half-jitter in [capped/2, capped). Attempt is clamped to at
+// least 1; if maxDelay is positive, the result is capped at maxDelay.
+func Backoff(attempt int, base, maxDelay time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+
+	shift := min(max(attempt, 1), 30)
+	var capped time.Duration
+	if base > math.MaxInt64>>shift {
+		capped = base
+	} else {
+		capped = base << shift
+	}
+
+	if maxDelay > 0 && capped > maxDelay {
+		capped = maxDelay
+	}
+
+	half := capped / 2
+	return half + Jitter(half, half)
+}
+
+// SleepCtx waits for d or until ctx is canceled. It reports whether the full
+// duration elapsed.
+func SleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }

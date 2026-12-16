@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"bonfire-api/internal/supervise"
 	"bonfire-api/internal/utils"
 )
 
@@ -118,7 +119,7 @@ func (j *Janitor) Start(ctx context.Context) {
 	j.wg.Add(1)
 	go func() {
 		defer j.wg.Done()
-		supervise(loopCtx, "janitor", j.run)
+		supervise.Run(loopCtx, "outbox.janitor", j.run)
 	}()
 }
 

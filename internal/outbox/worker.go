@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"bonfire-api/internal/supervise"
 	"bonfire-api/internal/utils"
 
 	"github.com/google/uuid"
@@ -164,8 +165,8 @@ func (w *Worker) Start(ctx context.Context) {
 	w.cancel = cancel
 
 	w.wg.Add(2)
-	go w.supervised(loopCtx, "poller", w.run)
-	go w.supervised(loopCtx, "sweeper", w.runSweeper)
+	go w.supervised(loopCtx, "outbox.poller", w.run)
+	go w.supervised(loopCtx, "outbox.sweeper", w.runSweeper)
 }
 
 // Stop cancels the worker's root loop context and waits for the poller,
@@ -673,7 +674,7 @@ func (w *Worker) sweepOnce(ctx context.Context) int {
 // slot when the loop exits for good.
 func (w *Worker) supervised(ctx context.Context, name string, loop func(context.Context)) {
 	defer w.wg.Done()
-	supervise(ctx, name, loop, "worker_id", w.id)
+	supervise.Run(ctx, name, loop, "worker_id", w.id)
 }
 
 // leaseOf constructs a Lease token identifying the current ownership fencing

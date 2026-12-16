@@ -72,11 +72,6 @@ CREATE TABLE outbox_events(
     CHECK ((locked_by IS NULL) =(lease_expires_at IS NULL)),
     CHECK (processed_at IS NULL OR dead_lettered_at IS NULL),
     CHECK (locked_by IS NULL OR next_attempt_at = lease_expires_at)
-)
-WITH (
-    autovacuum_vacuum_scale_factor = 0.01,
-    autovacuum_vacuum_threshold = 1000,
-    autovacuum_analyze_scale_factor = 0.02
 );
 
 CREATE INDEX idx_outbox_events_claim ON outbox_events(next_attempt_at, id)

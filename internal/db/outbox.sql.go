@@ -245,7 +245,7 @@ type OutboxEventDeleteDeadLetteredBatchParams struct {
 }
 
 // Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
-// dead_lettered_at. Retention should be long enough to inspect and requeue them.
+// dead_lettered_at.
 func (q *Queries) OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, outboxEventDeleteDeadLetteredBatch, arg.RetentionSeconds, arg.LimitVal)
 	if err != nil {

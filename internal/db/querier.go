@@ -48,7 +48,7 @@ type Querier interface {
 	// original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
 	OutboxEventDeadLetterExpiredExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExpiredExhaustedRow, error)
 	// Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
-	// dead_lettered_at. Retention should be long enough to inspect and requeue them.
+	// dead_lettered_at.
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
 	// Deletes up to limit_val processed events older than retention_seconds, oldest
 	// first. SKIP LOCKED keeps overlapping janitors from blocking each other, and the

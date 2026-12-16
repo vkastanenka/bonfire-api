@@ -33,13 +33,17 @@ func fastCfg() outbox.Config {
 // ends. Call noLeaks and newRepo first so cleanup runs in the right order:
 // worker stop, then pool close, then the leak check.
 func startWorker(
-	t *testing.T, repo *outbox.Repository, cfg outbox.Config, handlers map[string]outbox.Handler,
+	t *testing.T, repo *outbox.Repository, cfg outbox.Config,
+	handlers map[string]outbox.Handler, setup ...func(*outbox.Worker),
 ) *outbox.Worker {
 	t.Helper()
 
 	w := outbox.NewWorker(repo, cfg)
 	for typ, h := range handlers {
 		w.RegisterHandler(typ, h)
+	}
+	for _, s := range setup {
+		s(w)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

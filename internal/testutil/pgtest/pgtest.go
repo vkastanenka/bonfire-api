@@ -29,13 +29,17 @@ const (
 	// Override with TEST_POSTGRES_IMAGE.
 	DefaultImage = "postgres:17"
 
-	templateDB = "bonfire_template"
+	// DSNEnv attaches the tests to an already-running server (URL-form DSN)
+	// instead of starting a container. Needed for go test -fuzz, whose worker
+	// processes would otherwise each start their own container.
+	DSNEnv = "TEST_POSTGRES_DSN"
 )
 
-// Server is a running Postgres container plus a migrated template database.
+// Server is a Postgres server plus a migrated template database.
 type Server struct {
-	container *tcpostgres.PostgresContainer
+	container *tcpostgres.PostgresContainer // nil when attached to an external server
 	baseDSN   string
+	template  string
 	admin     *pgxpool.Pool
 
 	// createMu serializes CREATE DATABASE: concurrent copies of one template can
@@ -62,38 +66,45 @@ func MigrationsDir() (string, error) {
 	}
 }
 
-// Start launches Postgres and builds the migrated template database.
+// Start launches Postgres (or attaches to $TEST_POSTGRES_DSN) and builds the
+// migrated template database.
 //
 // fsync and friends are off for speed, so do not use this server for
 // throughput benchmarks.
 func Start(ctx context.Context, migrationsDir string) (*Server, error) {
-	image := os.Getenv("TEST_POSTGRES_IMAGE")
-	if image == "" {
-		image = DefaultImage
-	}
+	s := &Server{template: "bonfire_template"}
 
-	ctr, err := tcpostgres.Run(ctx, image,
-		tcpostgres.WithUsername("postgres"),
-		tcpostgres.WithPassword("postgres"),
-		testcontainers.WithCmd("postgres",
-			"-c", "fsync=off",
-			"-c", "synchronous_commit=off",
-			"-c", "full_page_writes=off",
-			"-c", "max_connections=300",
-		),
-		tcpostgres.BasicWaitStrategies(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("pgtest: start container: %w", err)
-	}
+	if dsn := os.Getenv(DSNEnv); dsn != "" {
+		s.baseDSN = dsn
+		s.template = "tmpl_" + randHex() // each process builds its own
+	} else {
+		image := os.Getenv("TEST_POSTGRES_IMAGE")
+		if image == "" {
+			image = DefaultImage
+		}
 
-	baseDSN, err := ctr.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		_ = ctr.Terminate(ctx)
-		return nil, fmt.Errorf("pgtest: connection string: %w", err)
-	}
+		ctr, err := tcpostgres.Run(ctx, image,
+			tcpostgres.WithUsername("postgres"),
+			tcpostgres.WithPassword("postgres"),
+			testcontainers.WithCmd("postgres",
+				"-c", "fsync=off",
+				"-c", "synchronous_commit=off",
+				"-c", "full_page_writes=off",
+				"-c", "max_connections=300",
+			),
+			tcpostgres.BasicWaitStrategies(),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("pgtest: start container: %w", err)
+		}
+		s.container = ctr
 
-	s := &Server{container: ctr, baseDSN: baseDSN}
+		s.baseDSN, err = ctr.ConnectionString(ctx, "sslmode=disable")
+		if err != nil {
+			_ = ctr.Terminate(ctx)
+			return nil, fmt.Errorf("pgtest: connection string: %w", err)
+		}
+	}
 
 	adminCfg, err := pgxpool.ParseConfig(s.dsn("postgres"))
 	if err == nil {
@@ -101,7 +112,7 @@ func Start(ctx context.Context, migrationsDir string) (*Server, error) {
 		s.admin, err = pgxpool.NewWithConfig(ctx, adminCfg)
 	}
 	if err != nil {
-		_ = ctr.Terminate(ctx)
+		s.Close(ctx)
 		return nil, fmt.Errorf("pgtest: admin pool: %w", err)
 	}
 
@@ -113,12 +124,17 @@ func Start(ctx context.Context, migrationsDir string) (*Server, error) {
 	return s, nil
 }
 
-// Close releases the admin pool and terminates the container.
+// Close drops the template (external server) or terminates the container.
 func (s *Server) Close(ctx context.Context) {
+	if s.container == nil && s.admin != nil {
+		_, _ = s.admin.Exec(ctx, "DROP DATABASE IF EXISTS "+s.template+" WITH (FORCE)")
+	}
 	if s.admin != nil {
 		s.admin.Close()
 	}
-	_ = s.container.Terminate(ctx)
+	if s.container != nil {
+		_ = s.container.Terminate(ctx)
+	}
 }
 
 // NewDB returns a pool on a fresh private database cloned from the template.
@@ -127,12 +143,10 @@ func (s *Server) NewDB(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	name := "t_" + hex.EncodeToString(b[:])
+	name := "t_" + randHex()
 
 	s.createMu.Lock()
-	_, err := s.admin.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, templateDB))
+	_, err := s.admin.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, s.template))
 	s.createMu.Unlock()
 	if err != nil {
 		t.Fatalf("pgtest: create database: %v", err)
@@ -168,11 +182,11 @@ func (s *Server) dsn(dbName string) string {
 }
 
 func (s *Server) buildTemplate(ctx context.Context, migrationsDir string) error {
-	if _, err := s.admin.Exec(ctx, "CREATE DATABASE "+templateDB); err != nil {
+	if _, err := s.admin.Exec(ctx, "CREATE DATABASE "+s.template); err != nil {
 		return fmt.Errorf("pgtest: create template: %w", err)
 	}
 
-	cfg, err := pgxpool.ParseConfig(s.dsn(templateDB))
+	cfg, err := pgxpool.ParseConfig(s.dsn(s.template))
 	if err != nil {
 		return err
 	}
@@ -212,4 +226,10 @@ func (s *Server) buildTemplate(ctx context.Context, migrationsDir string) error 
 	}
 
 	return nil
+}
+
+func randHex() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }

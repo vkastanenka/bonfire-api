@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -34,7 +33,7 @@ var (
 	ErrJSONMarshalFailed  = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
 	ErrPayloadEmpty       = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY", "Outbox event payload must not be empty.")
 	ErrPayloadTooLarge    = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE", "Outbox event payload exceeds the size limit.")
-	ErrPayloadInvalidChar = errs.Internal("OUTBOX_EVENT_PAYLOAD_INVALID_CHAR", "Outbox event payload must not contain NUL characters.")
+	ErrPayloadInvalidChar = errs.Internal("OUTBOX_EVENT_PAYLOAD_INVALID_CHAR", "Outbox event payload contains a character PostgreSQL jsonb cannot store (NUL or an unpaired surrogate).")
 )
 
 // Event represents a persisted transactional outbox record across its
@@ -122,7 +121,7 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 		})
 	}
 
-	if hasNULEscape(payload) {
+	if hasUnstorableEscape(payload) {
 		return nil, ErrPayloadInvalidChar.With(errs.Config{
 			Metadata: eventErrMetadata(eventType, traceID, nil),
 		})
@@ -220,19 +219,44 @@ func isStorableText(s string) bool {
 	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
-// hasNULEscape reports whether valid JSON b encodes a NUL character,
-// which jsonb rejects.
-func hasNULEscape(b []byte) bool {
+// hasUnstorableEscape reports whether valid JSON b contains a \u escape that
+// jsonb rejects: \u0000, or a surrogate half without its partner. Go's encoder
+// emits these only for json.RawMessage and custom MarshalJSON output.
+func hasUnstorableEscape(b []byte) bool {
 	for i := 0; i < len(b)-1; i++ {
 		if b[i] != '\\' {
 			continue
 		}
-		if bytes.HasPrefix(b[i+1:], []byte("u0000")) {
-			return true
+
+		r, ok := unicodeEscape(b, i)
+		if !ok {
+			i++ // some other escape: skip the escaped character, such as the second backslash in \\
+			continue
 		}
-		i++ // skip the escaped character, such as the second backslash in \\
+
+		switch {
+		case r == 0, r >= 0xDC00 && r <= 0xDFFF: // NUL, or a low surrogate with no high before it
+			return true
+		case r >= 0xD800 && r <= 0xDBFF: // a high surrogate must be followed by a low one
+			lo, ok := unicodeEscape(b, i+6)
+			if !ok || lo < 0xDC00 || lo > 0xDFFF {
+				return true
+			}
+			i += 11 // consumed both halves of the pair
+		default:
+			i += 5 // consumed one \uXXXX
+		}
 	}
 	return false
+}
+
+// unicodeEscape parses the \uXXXX escape starting at b[i].
+func unicodeEscape(b []byte, i int) (uint32, bool) {
+	if i+6 > len(b) || b[i] != '\\' || b[i+1] != 'u' {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(string(b[i+2:i+6]), 16, 32)
+	return uint32(v), err == nil
 }
 
 // formatLastError sanitizes err for PostgreSQL storage and truncates long

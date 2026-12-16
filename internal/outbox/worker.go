@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"bonfire-api/internal/supervise"
-	"bonfire-api/internal/utils"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
@@ -609,7 +609,7 @@ func (w *Worker) handleFailure(ctx context.Context, event *Event, execErr error,
 // runSweeper dead letters exhausted events on its own timer after a jittered
 // startup delay.
 func (w *Worker) runSweeper(ctx context.Context) {
-	if !utils.SleepCtx(ctx, utils.Jitter(sweepStartJitter, w.cfg.SweepInterval)) {
+	if !util.SleepCtx(ctx, util.Jitter(sweepStartJitter, w.cfg.SweepInterval)) {
 		return
 	}
 
@@ -693,7 +693,7 @@ func (w *Worker) heartbeatInterval() time.Duration {
 // pre-jitter delay is baseBackoff on attempt 1, doubling per attempt up to
 // maxBackoff, with half-jitter in [capped/2, capped).
 func backoff(attempts int) time.Duration {
-	return utils.Backoff(attempts, baseBackoff, maxBackoff)
+	return util.Backoff(attempts, baseBackoff, maxBackoff)
 }
 
 // isPermanent reports whether err represents a non-retriable execution failure
@@ -705,7 +705,7 @@ func isPermanent(err error) bool {
 // traceAttr returns a structured "trace_id" attribute when traceID is non-nil
 // and non-empty, or an empty slog.Attr so callers can omit absent trace IDs.
 func traceAttr(traceID *string) slog.Attr {
-	val := utils.FromPtr(traceID)
+	val := util.FromPtr(traceID)
 	if val == "" {
 		return slog.Attr{} // slog omits empty attributes automatically
 	}

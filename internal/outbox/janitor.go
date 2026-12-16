@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"bonfire-api/internal/supervise"
-	"bonfire-api/internal/utils"
+	"bonfire-api/internal/util"
 )
 
 const (
@@ -148,14 +148,14 @@ func (j *Janitor) Stop(ctx context.Context) {
 // run sweeps after a jittered startup delay, then again Interval after each
 // sweep finishes, until ctx is canceled.
 func (j *Janitor) run(ctx context.Context) {
-	if !utils.SleepCtx(ctx, utils.Jitter(janitorStartJitter, j.cfg.Interval)) {
+	if !util.SleepCtx(ctx, util.Jitter(janitorStartJitter, j.cfg.Interval)) {
 		return
 	}
 
 	for {
 		j.sweep(ctx)
 
-		if !utils.SleepCtx(ctx, j.cfg.Interval) {
+		if !util.SleepCtx(ctx, j.cfg.Interval) {
 			return
 		}
 	}
@@ -241,7 +241,7 @@ func (j *Janitor) purge(ctx context.Context, t purgeTarget) {
 			break
 		}
 
-		if !utils.SleepCtx(ctx, j.pause) {
+		if !util.SleepCtx(ctx, j.pause) {
 			break
 		}
 	}

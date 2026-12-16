@@ -10,7 +10,7 @@ import (
 	"bonfire-api/internal/crypto"
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/utils"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
@@ -63,7 +63,7 @@ type RequestEmailUpdate struct {
 // it either. A newer request replaces any pending one, which invalidates the
 // older link. Callers must pass NewEmail already trimmed and validated.
 func (s *Service) RequestEmailUpdate(ctx context.Context, p RequestEmailUpdate) error {
-	defer utils.ConstantWindow(ctx, emailUpdateWindow)()
+	defer util.ConstantWindow(ctx, emailUpdateWindow)()
 
 	u, err := s.fetchAndAuthenticate(ctx, p.UserID, p.Password)
 	if err != nil {

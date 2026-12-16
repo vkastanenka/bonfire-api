@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"bonfire-api/internal/errs"
-	"bonfire-api/internal/utils"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
@@ -91,7 +91,7 @@ func New[T any](eventType, traceID string, data T, options ...NewOptions) (*Even
 				}),
 			})
 		}
-		tracePtr = utils.ToPtr(traceID)
+		tracePtr = util.ToPtr(traceID)
 	}
 
 	maxAttempts := defaultMaxAttempts
@@ -254,5 +254,5 @@ func formatLastError(err error) *string {
 		// Reserve 3 runes for the ellipsis so total length stays within the limit.
 		s = string([]rune(s)[:maxLastErrorLen-3]) + "..."
 	}
-	return utils.ToPtr(s)
+	return util.ToPtr(s)
 }

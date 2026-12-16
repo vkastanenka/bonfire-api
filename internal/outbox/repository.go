@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"bonfire-api/internal/db"
-	"bonfire-api/internal/utils"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
@@ -203,7 +203,7 @@ func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int32) ([]Ex
 			TraceID:     row.TraceID,
 			Attempts:    row.Attempts,
 			MaxAttempts: row.MaxAttempts,
-			LastError:   utils.FromPtr(row.LastError),
+			LastError:   util.FromPtr(row.LastError),
 			Age:         time.Duration(row.AgeSeconds * float64(time.Second)),
 		}
 	}

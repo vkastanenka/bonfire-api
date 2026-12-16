@@ -6,7 +6,7 @@ import (
 	"runtime/debug"
 	"time"
 
-	"bonfire-api/internal/utils"
+	"bonfire-api/internal/util"
 )
 
 // restartDelay is the pause before restarting a loop that panicked.
@@ -22,7 +22,7 @@ func Run(ctx context.Context, name string, loop func(context.Context), logAttrs 
 			return
 		}
 
-		if !utils.SleepCtx(ctx, restartDelay) {
+		if !util.SleepCtx(ctx, restartDelay) {
 			return
 		}
 	}

@@ -40,7 +40,7 @@ type Querier interface {
 	OutboxEventListDeadLettered(ctx context.Context, arg OutboxEventListDeadLetteredParams) ([]OutboxEventListDeadLetteredRow, error)
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error)
 	OutboxEventOldestDueLag(ctx context.Context) (float64, error)
-	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)
+	OutboxEventReleaseLeaseBatch(ctx context.Context, arg OutboxEventReleaseLeaseBatchParams) (int64, error)
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
 	OutboxEventRequeueDeadLetter(ctx context.Context, id uuid.UUID) (int64, error)
 	OutboxEventRequeueDeadLetteredByType(ctx context.Context, eventType string) (int64, error)

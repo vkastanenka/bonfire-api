@@ -62,7 +62,7 @@ type Config struct {
 	OutboxLeaseDuration       time.Duration `env:"OUTBOX_LEASE_DURATION" envDefault:"30s"`
 	OutboxSweepInterval       time.Duration `env:"OUTBOX_SWEEP_INTERVAL" envDefault:"30s"`
 	OutboxHandlerTimeout      time.Duration `env:"OUTBOX_HANDLER_TIMEOUT" envDefault:"15s"`
-	OutboxMaxWorkers          int           `env:"OUTBOX_MAX_WORKERS" envDefault:"4"`
+	OutboxConcurrency         int           `env:"OUTBOX_CONCURRENCY" envDefault:"4"`
 	OutboxJanitorInterval     time.Duration `env:"OUTBOX_JANITOR_INTERVAL" envDefault:"1m"`
 	OutboxProcessedRetention  time.Duration `env:"OUTBOX_PROCESSED_RETENTION" envDefault:"24h"`
 	OutboxDeadLetterRetention time.Duration `env:"OUTBOX_DEAD_LETTER_RETENTION" envDefault:"720h"`

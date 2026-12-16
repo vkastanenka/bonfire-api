@@ -31,8 +31,8 @@ type Config struct {
 	// HandlerTimeout caps how long a single event handler may run before its
 	// context is canceled.
 	HandlerTimeout time.Duration
-	// MaxWorkers caps the number of events processed concurrently by this worker.
-	MaxWorkers int
+	// Concurrency caps the number of events processed concurrently by this worker.
+	Concurrency int
 	// SweepInterval sets how often the sweeper dead letters events that exhausted
 	// their attempts without being finalized (for example after a crash).
 	SweepInterval time.Duration
@@ -46,7 +46,7 @@ const (
 	defaultPollInterval     = 5 * time.Second
 	defaultLeaseDuration    = 30 * time.Second
 	defaultHandlerTimeout   = 15 * time.Second
-	defaultMaxWorkers       = 4
+	defaultConcurrency      = 4
 	defaultMinLeaseDuration = 3 * time.Second
 	defaultSweepInterval    = 30 * time.Second
 
@@ -64,7 +64,7 @@ const (
 	// Supervision and sweeper tuning.
 	loopRestartDelay    = time.Second     // Pause before restarting a loop that panicked.
 	sweepStartJitter    = 5 * time.Second // Max random delay before the sweeper's first run.
-	exhaustedSweepLimit = 100             // Max rows dead-lettered per sweep batch.
+	exhaustedSweepLimit = 100             // Max rows dead lettered per sweep batch.
 )
 
 // withDefaults returns a copy of c with zero or negative fields replaced by
@@ -87,8 +87,8 @@ func (c Config) withDefaults() Config {
 	if c.HandlerTimeout <= 0 {
 		c.HandlerTimeout = defaultHandlerTimeout
 	}
-	if c.MaxWorkers <= 0 {
-		c.MaxWorkers = defaultMaxWorkers
+	if c.Concurrency <= 0 {
+		c.Concurrency = defaultConcurrency
 	}
 	return c
 }
@@ -99,7 +99,7 @@ type Worker struct {
 	cfg  Config      // Normalized configuration used across polling and execution.
 
 	id      uuid.UUID          // Unique worker identifier used as the lease owner (locked_by) and in logs.
-	sem     chan struct{}      // Counting semaphore bounding concurrent event executions to MaxWorkers.
+	sem     chan struct{}      // Counting semaphore bounding concurrent event executions to Concurrency.
 	wg      sync.WaitGroup     // Tracks the polling loop, the sweeper, and all active event goroutines for graceful shutdown.
 	cancel  context.CancelFunc // Cancels the worker's root loop context during Stop.
 	started atomic.Bool        // Guard ensuring RegisterHandler precedes Start and Start runs once.
@@ -118,7 +118,7 @@ func NewWorker(repo *Repository, cfg Config) *Worker {
 		repo:     repo,
 		cfg:      cfg,
 		id:       uuid.New(),
-		sem:      make(chan struct{}, cfg.MaxWorkers),
+		sem:      make(chan struct{}, cfg.Concurrency),
 		wake:     make(chan struct{}, 1),
 		handlers: make(map[string]Handler),
 	}
@@ -266,14 +266,14 @@ func (w *Worker) sweepOnce(ctx context.Context) int {
 	events, err := w.repo.DeadLetterExhausted(sweepCtx, exhaustedSweepLimit)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.ErrorContext(ctx, "failed to dead-letter exhausted outbox events", "error", err)
+			slog.ErrorContext(ctx, "failed to dead letter exhausted outbox events", "error", err)
 		}
 		return 0
 	}
 
 	// Use parent ctx so logging isn't skipped if sweepCtx expires mid-loop.
 	for _, e := range events {
-		slog.ErrorContext(ctx, "outbox event dead-lettered",
+		slog.ErrorContext(ctx, "outbox event dead lettered",
 			"event_id", e.ID,
 			"event_type", e.Type,
 			"attempt", e.Attempts,
@@ -287,22 +287,24 @@ func (w *Worker) sweepOnce(ctx context.Context) int {
 }
 
 // drain claims and dispatches pending events while capacity is available and
-// batches return full, stopping when idle, full-capacity, or canceled.
+// batches fill available slots, stopping when idle, at capacity, or canceled.
+// Must only run on the poller goroutine so semaphore sends in dispatch stay
+// non blocking and backlog has a single writer.
 func (w *Worker) drain(ctx context.Context) {
 	for ctx.Err() == nil {
-		limit := cap(w.sem) - len(w.sem)
-		if limit <= 0 {
+		freeSlots := cap(w.sem) - len(w.sem)
+		if freeSlots <= 0 {
+			// Keep backlog unchanged so releasing a slot can still wake the poller.
 			return
 		}
 
-		// Record claim start before the DB call so lease deadlines reflect actual lock time.
+		// Capture start before claiming so lease deadlines match lock acquisition.
 		claimStart := time.Now()
-		events, err := w.claim(ctx, limit)
+
+		events, err := w.claim(ctx, freeSlots)
 		if err != nil {
 			w.backlog.Store(false)
-			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "failed to claim outbox events", "error", err)
-			}
+			slog.ErrorContext(ctx, "failed to claim outbox events", "error", err)
 			return
 		}
 
@@ -311,31 +313,64 @@ func (w *Worker) drain(ctx context.Context) {
 			return
 		}
 
-		// Release leases if shutdown began while the claim query was in flight.
+		slog.DebugContext(ctx, "claimed outbox events", "count", len(events), "free_slots", freeSlots)
+
+		// Return leases promptly if shutdown started during the claim query.
 		if ctx.Err() != nil {
 			w.releaseUnstarted(ctx, events)
 			return
 		}
 
-		full := len(events) == limit
-		w.backlog.Store(full)
+		slotsFilled := len(events) == freeSlots
+		w.backlog.Store(slotsFilled)
 
 		w.dispatch(ctx, events, claimStart)
 
-		// A partial batch means the queue is currently caught up; wait for next trigger.
-		if !full {
+		// Partial batch indicates the queue is caught up for now.
+		if !slotsFilled {
 			return
 		}
 	}
 }
 
-// claim leases up to limit pending events for this worker's registered event types.
+// claim leases up to limit due events for w.types; detach from ctx cancellation
+// so an in-flight claim can finish and let drain release unstarted leases.
 func (w *Worker) claim(ctx context.Context, limit int) ([]*Event, error) {
-	// Detach from parent cancellation so an in-flight claim can still finish cleanly.
 	claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimTimeout)
 	defer cancel()
 
 	return w.repo.ClaimPending(claimCtx, w.id, w.cfg.LeaseDuration, w.types, limit)
+}
+
+// releaseUnstarted releases leases and restores attempts for claimed events that
+// were not dispatched due to shutdown; on failure, leases simply expire.
+func (w *Worker) releaseUnstarted(ctx context.Context, events []*Event) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer cancel()
+
+	leases := make([]Lease, len(events))
+	for i, e := range events {
+		leases[i] = w.leaseOf(e)
+	}
+
+	n, err := w.repo.ReleaseLeaseBatch(releaseCtx, w.id, leases)
+	if err != nil {
+		slog.ErrorContext(releaseCtx, "failed to release unstarted outbox events; leases will expire",
+			"worker_id", w.id,
+			"count", len(events),
+			"error", err,
+		)
+		return
+	}
+
+	if lost := len(events) - int(n); lost > 0 {
+		slog.WarnContext(releaseCtx, "some unstarted outbox leases were already lost",
+			"worker_id", w.id,
+			"requested", len(events),
+			"released", n,
+			"lost", lost,
+		)
+	}
 }
 
 // dispatch spawns a tracked goroutine per claimed event, bounded by the worker
@@ -349,6 +384,7 @@ func (w *Worker) dispatch(ctx context.Context, events []*Event, claimStart time.
 		go func(e *Event) {
 			defer w.wg.Done()
 			defer func() {
+				// Never blocks: drain sized the batch to the free slots and is the only acquirer.
 				<-w.sem
 				w.signalSlotFreed()
 			}()
@@ -357,17 +393,10 @@ func (w *Worker) dispatch(ctx context.Context, events []*Event, claimStart time.
 	}
 }
 
-func (w *Worker) releaseUnstarted(ctx context.Context, events []*Event) {
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
-	defer cancel()
-
-	for _, e := range events {
-		if err := w.repo.ReleaseLease(releaseCtx, w.leaseOf(e)); err != nil {
-			w.logFinalizeError(releaseCtx, "failed to release unstarted outbox event", e, err)
-		}
-	}
-}
-
+// signalSlotFreed wakes the poller after a slot is released, but only while a
+// backlog is believed to exist. The channel holds one signal, so bursts of
+// completions coalesce into a single extra drain. Callers must release the
+// semaphore slot first, or the woken drain could see no free capacity.
 func (w *Worker) signalSlotFreed() {
 	if !w.backlog.Load() {
 		return
@@ -468,7 +497,7 @@ func (w *Worker) handleFailure(ctx context.Context, event *Event, execErr error,
 	}
 
 	if deadLettered {
-		slog.ErrorContext(finalizeCtx, "outbox event dead-lettered", attrs...)
+		slog.ErrorContext(finalizeCtx, "outbox event dead lettered", attrs...)
 		return
 	}
 
@@ -592,7 +621,9 @@ func (w *Worker) Stop(ctx context.Context) {
 }
 
 func (w *Worker) DrainTimeout() time.Duration {
-	return w.cfg.HandlerTimeout + finalizeTimeout + cancelGrace
+	handlers := w.cfg.HandlerTimeout + finalizeTimeout + cancelGrace
+	poller := claimTimeout + finalizeTimeout
+	return max(handlers, poller)
 }
 
 func (w *Worker) leaseOf(e *Event) Lease {

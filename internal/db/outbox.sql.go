@@ -469,30 +469,40 @@ func (q *Queries) OutboxEventOldestDueLag(ctx context.Context) (float64, error) 
 	return lag_seconds, err
 }
 
-const outboxEventReleaseLease = `-- name: OutboxEventReleaseLease :execrows
+const outboxEventReleaseLeaseBatch = `-- name: OutboxEventReleaseLeaseBatch :execrows
 UPDATE
-    outbox_events
+    outbox_events o
 SET
-    attempts = GREATEST(attempts - 1, 0),
+    attempts = GREATEST(o.attempts - 1, 0),
     next_attempt_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
+FROM (
+    SELECT
+        i.id,
+        a.attempt
+    FROM
+        unnest($2::uuid[])
+        WITH ORDINALITY AS i(id, n)
+        JOIN unnest($3::int[])
+        WITH ORDINALITY AS a(attempt, n)
+        USING (n)) AS l
 WHERE
-    id = $1::uuid
-    AND locked_by = $2::uuid
-    AND attempts = $3::int
-    AND processed_at IS NULL
+    o.id = l.id
+    AND o.locked_by = $1::uuid
+    AND o.attempts = l.attempt
+    AND o.processed_at IS NULL
 `
 
-type OutboxEventReleaseLeaseParams struct {
-	ID       uuid.UUID `json:"id"`
-	WorkerID uuid.UUID `json:"worker_id"`
-	Attempt  int32     `json:"attempt"`
+type OutboxEventReleaseLeaseBatchParams struct {
+	WorkerID uuid.UUID   `json:"worker_id"`
+	Ids      []uuid.UUID `json:"ids"`
+	Attempts []int32     `json:"attempts"`
 }
 
-func (q *Queries) OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventReleaseLease, arg.ID, arg.WorkerID, arg.Attempt)
+func (q *Queries) OutboxEventReleaseLeaseBatch(ctx context.Context, arg OutboxEventReleaseLeaseBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventReleaseLeaseBatch, arg.WorkerID, arg.Ids, arg.Attempts)
 	if err != nil {
 		return 0, err
 	}

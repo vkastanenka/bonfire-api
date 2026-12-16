@@ -21,10 +21,13 @@ var (
 	errPingPool         = errors.New("db: ping")
 )
 
-const pingTimeout = 5 * time.Second
+// defaultPingTimeout bounds the startup connectivity check when
+// PoolConfig.PingTimeout is zero.
+const defaultPingTimeout = 5 * time.Second
 
 // PoolConfig configures the PostgreSQL connection pool.
-// Zero-valued limits and durations keep the connection string's or pgx's defaults.
+// Zero-valued limits and durations keep the connection string's or pgx's
+// defaults; a zero PingTimeout uses defaultPingTimeout.
 type PoolConfig struct {
 	ConnString        string
 	MaxConns          int32
@@ -32,6 +35,10 @@ type PoolConfig struct {
 	MaxConnLifetime   time.Duration
 	MaxConnIdleTime   time.Duration
 	HealthCheckPeriod time.Duration
+
+	// PingTimeout bounds the connectivity check NewPool performs before
+	// returning. The caller's context deadline still applies if it is shorter.
+	PingTimeout time.Duration
 }
 
 // NewPool validates cfg, constructs a pgx connection pool, and verifies
@@ -69,7 +76,7 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("%w: %w", errCreatePool, err)
 	}
 
-	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+	pingCtx, cancel := context.WithTimeout(ctx, cfg.pingTimeout())
 	defer cancel()
 
 	// Close the pool on ping failure so background connections and health
@@ -95,10 +102,19 @@ func (c PoolConfig) validate() error {
 	if c.MaxConns < 0 || c.MinConns < 0 {
 		return errNegativeLimit
 	}
-	if c.MaxConnLifetime < 0 || c.MaxConnIdleTime < 0 || c.HealthCheckPeriod < 0 {
+	if c.MaxConnLifetime < 0 || c.MaxConnIdleTime < 0 ||
+		c.HealthCheckPeriod < 0 || c.PingTimeout < 0 {
 		return errNegativeDuration
 	}
 	return nil
+}
+
+// pingTimeout returns the configured ping timeout or the default when unset.
+func (c PoolConfig) pingTimeout() time.Duration {
+	if c.PingTimeout > 0 {
+		return c.PingTimeout
+	}
+	return defaultPingTimeout
 }
 
 // apply copies non zero fields from c onto config so explicit settings

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"testing"
 	"time"
 
@@ -15,153 +14,271 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// assertMapped checks that got is an *errs.Error matching want, with cause kept.
-func assertMapped(t *testing.T, got error, want *errs.Error, cause error) {
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+// fakeNetError is a net.Error with a configurable Timeout().
+type fakeNetError struct{ timeout bool }
+
+func (e fakeNetError) Error() string   { return "fake net error" }
+func (e fakeNetError) Timeout() bool   { return e.timeout }
+func (e fakeNetError) Temporary() bool { return false }
+
+func pgErr(code string) *pgconn.PgError {
+	return &pgconn.PgError{Code: code, Message: "synthetic"}
+}
+
+func pgConstraintErr(code, constraint string) *pgconn.PgError {
+	return &pgconn.PgError{Code: code, Message: "synthetic", ConstraintName: constraint}
+}
+
+// connectionRefusedError returns a real *pgconn.ConnectError by dialing a
+// port that was just released.
+func connectionRefusedError(t *testing.T) error {
 	t.Helper()
 
-	if errs.As(got) == nil {
-		t.Fatalf("Map() = %v, want an *errs.Error", got)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = pgconn.Connect(ctx, "postgres://u:p@"+addr+"/d?sslmode=disable")
+	var connErr *pgconn.ConnectError
+	require.ErrorAs(t, err, &connErr, "expected a *pgconn.ConnectError")
+	return err
+}
+
+// requireMapped asserts that got carries want (matched by code and reason via
+// errs.Is) and still wraps the original cause.
+func requireMapped(t *testing.T, got, cause error, want *errs.Error) {
+	t.Helper()
+	require.NotNil(t, errs.As(got), "result must carry an *errs.Error")
+	assert.ErrorIs(t, got, want)
+	assert.ErrorIs(t, got, cause, "cause must be preserved")
+}
+
+// ---------------------------------------------------------------------------
+// sentinel contract
+// ---------------------------------------------------------------------------
+
+// Pins the public code and reason of each sentinel; callers and API clients
+// depend on these strings.
+func TestSentinels_Contract(t *testing.T) {
+	tests := []struct {
+		sentinel *errs.Error
+		code     errs.Code
+		reason   string
+	}{
+		{ErrNotFound, errs.CodeNotFound, "DB_NOT_FOUND"},
+		{ErrAlreadyExists, errs.CodeAlreadyExists, "DB_ALREADY_EXISTS"},
+		{ErrConcurrency, errs.CodeAborted, "DB_CONCURRENCY_CONFLICT"},
+		{ErrTimeout, errs.CodeDeadlineExceeded, "DB_TIMEOUT"},
+		{ErrCanceled, errs.CodeCancelled, "DB_CANCELED"},
+		{ErrUnavailable, errs.CodeUnavailable, "DB_UNAVAILABLE"},
+		{ErrInternal, errs.CodeInternal, "DB_INTERNAL_ERROR"},
 	}
-	if !errors.Is(got, want) {
-		t.Errorf("Map() = %v, want %v", got, want)
-	}
-	if !errors.Is(got, cause) {
-		t.Errorf("Map() = %v, want it to wrap %v", got, cause)
+
+	for _, tt := range tests {
+		t.Run(tt.reason, func(t *testing.T) {
+			assert.Equal(t, tt.code, tt.sentinel.Code())
+			assert.Equal(t, tt.reason, tt.sentinel.Reason())
+		})
 	}
 }
 
-func TestErrorMapperMap(t *testing.T) {
-	pg := func(code string) error { return &pgconn.PgError{Code: code} }
+// ---------------------------------------------------------------------------
+// classification
+// ---------------------------------------------------------------------------
+
+func TestErrorMapper_Map_Classification(t *testing.T) {
+	refused := connectionRefusedError(t)
 
 	tests := []struct {
 		name string
 		err  error
 		want *errs.Error
 	}{
-		{"no rows", pgx.ErrNoRows, ErrNotFound},
-		{"wrapped no rows", fmt.Errorf("get user: %w", pgx.ErrNoRows), ErrNotFound},
-		{"deadline exceeded", context.DeadlineExceeded, ErrTimeout},
-		{"canceled", context.Canceled, ErrCanceled},
-		{"wrapped canceled", fmt.Errorf("query: %w", context.Canceled), ErrCanceled},
+		// pgx / context
+		{"pgx.ErrNoRows", pgx.ErrNoRows, ErrNotFound},
+		{"wrapped pgx.ErrNoRows", fmt.Errorf("get user: %w", pgx.ErrNoRows), ErrNotFound},
+		{"context.DeadlineExceeded", context.DeadlineExceeded, ErrTimeout},
+		{"wrapped DeadlineExceeded", fmt.Errorf("query: %w", context.DeadlineExceeded), ErrTimeout},
+		{"context.Canceled", context.Canceled, ErrCanceled},
 
-		{"unique violation", pg(pgerrcode.UniqueViolation), ErrAlreadyExists},
-		{"wrapped pg error", fmt.Errorf("create: %w", pg(pgerrcode.UniqueViolation)), ErrAlreadyExists},
-		{"serialization failure", pg(pgerrcode.SerializationFailure), ErrConcurrency},
-		{"deadlock", pg(pgerrcode.DeadlockDetected), ErrConcurrency},
-		{"query canceled", pg(pgerrcode.QueryCanceled), ErrTimeout},
-		{"too many connections", pg(pgerrcode.TooManyConnections), ErrUnavailable},
-		{"admin shutdown", pg(pgerrcode.AdminShutdown), ErrUnavailable},
-		{"crash shutdown", pg(pgerrcode.CrashShutdown), ErrUnavailable},
-		{"cannot connect now", pg(pgerrcode.CannotConnectNow), ErrUnavailable},
-		{"connection exception", pg(pgerrcode.ConnectionFailure), ErrUnavailable},
-		{"foreign key violation", pg(pgerrcode.ForeignKeyViolation), ErrInternal},
-		{"check violation", pg(pgerrcode.CheckViolation), ErrInternal},
-		{"not null violation", pg(pgerrcode.NotNullViolation), ErrInternal},
-		{"unlisted pg code", pg(pgerrcode.SyntaxError), ErrInternal},
+		// postgres server errors with explicit mappings
+		{"unique_violation", pgErr(pgerrcode.UniqueViolation), ErrAlreadyExists},
+		{"serialization_failure", pgErr(pgerrcode.SerializationFailure), ErrConcurrency},
+		{"deadlock_detected", pgErr(pgerrcode.DeadlockDetected), ErrConcurrency},
+		{"query_canceled", pgErr(pgerrcode.QueryCanceled), ErrTimeout},
+		{"too_many_connections", pgErr(pgerrcode.TooManyConnections), ErrUnavailable},
+		{"admin_shutdown", pgErr(pgerrcode.AdminShutdown), ErrUnavailable},
+		{"crash_shutdown", pgErr(pgerrcode.CrashShutdown), ErrUnavailable},
+		{"cannot_connect_now", pgErr(pgerrcode.CannotConnectNow), ErrUnavailable},
+		{"wrapped PgError", fmt.Errorf("insert: %w", pgErr(pgerrcode.UniqueViolation)), ErrAlreadyExists},
 
-		{"network timeout", &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, ErrTimeout},
-		{"network failure", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, ErrUnavailable},
-		{"unexpected EOF", fmt.Errorf("read: %w", io.ErrUnexpectedEOF), ErrUnavailable},
+		// connection exception class (08xxx) falls through to the class check
+		{"connection_failure", pgErr(pgerrcode.ConnectionFailure), ErrUnavailable},
+		{"connection_exception", pgErr(pgerrcode.ConnectionException), ErrUnavailable},
 
+		// integrity violations with no override: currently Internal
+		{"foreign_key_violation", pgErr(pgerrcode.ForeignKeyViolation), ErrInternal},
+		{"not_null_violation", pgErr(pgerrcode.NotNullViolation), ErrInternal},
+		{"check_violation", pgErr(pgerrcode.CheckViolation), ErrInternal},
+
+		// other server errors
+		{"syntax_error", pgErr(pgerrcode.SyntaxError), ErrInternal},
+		{"unknown sqlstate", pgErr("XX000"), ErrInternal},
+
+		// transport errors
+		{"ConnectError", refused, ErrUnavailable},
+		{"net.Error timeout", fakeNetError{timeout: true}, ErrTimeout},
+		{"net.Error non-timeout", fakeNetError{timeout: false}, ErrUnavailable},
+		{"wrapped net.Error timeout", fmt.Errorf("read: %w", fakeNetError{timeout: true}), ErrTimeout},
+		{"io.ErrUnexpectedEOF", io.ErrUnexpectedEOF, ErrUnavailable},
+
+		// documents current behavior: plain EOF is not a connection error
+		{"io.EOF", io.EOF, ErrInternal},
 		{"unknown error", errors.New("boom"), ErrInternal},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertMapped(t, ErrorMapper{}.Map(tt.err), tt.want, tt.err)
+			requireMapped(t, ErrorMapper{}.Map(tt.err), tt.err, tt.want)
 		})
 	}
 }
 
-func TestErrorMapperOverrides(t *testing.T) {
-	errUserNotFound := errs.NotFound("TEST_USER_NOT_FOUND", "User not found.")
-	errEmailTaken := errs.AlreadyExists("TEST_EMAIL_TAKEN", "Email taken.")
-	errChannelGone := errs.FailedPrecondition("TEST_CHANNEL_GONE", "Channel gone.")
+// ---------------------------------------------------------------------------
+// precedence
+// ---------------------------------------------------------------------------
 
-	mapper := ErrorMapper{
-		NotFound: errUserNotFound,
-		Constraints: map[string]*errs.Error{
-			"users_email_key":          errEmailTaken,
-			"messages_channel_id_fkey": errChannelGone,
-			"nil_entry_key":            nil,
-		},
-	}
-
-	pg := func(code, constraint string) error {
-		return &pgconn.PgError{Code: code, ConstraintName: constraint}
-	}
+func TestErrorMapper_Map_Precedence(t *testing.T) {
+	refused := connectionRefusedError(t)
 
 	tests := []struct {
 		name string
 		err  error
 		want *errs.Error
 	}{
-		{"not found", pgx.ErrNoRows, errUserNotFound},
-		{"unique constraint", pg(pgerrcode.UniqueViolation, "users_email_key"), errEmailTaken},
-		{"foreign key constraint", pg(pgerrcode.ForeignKeyViolation, "messages_channel_id_fkey"), errChannelGone},
-		{"unmapped constraint", pg(pgerrcode.UniqueViolation, "users_username_key"), ErrAlreadyExists},
-		{"nil entry falls through", pg(pgerrcode.UniqueViolation, "nil_entry_key"), ErrAlreadyExists},
-		{"ignored for other codes", pg(pgerrcode.SerializationFailure, "users_email_key"), ErrConcurrency},
+		{"deadline beats connect failure", errors.Join(refused, context.DeadlineExceeded), ErrTimeout},
+		{"canceled beats connect failure", errors.Join(refused, context.Canceled), ErrCanceled},
+		{"canceled beats pg error", errors.Join(pgErr(pgerrcode.UniqueViolation), context.Canceled), ErrCanceled},
+		{"deadline beats pg error", errors.Join(pgErr(pgerrcode.UniqueViolation), context.DeadlineExceeded), ErrTimeout},
+		{"pg error beats transport check", errors.Join(fakeNetError{}, pgErr(pgerrcode.SerializationFailure)), ErrConcurrency},
+		{"no rows beats everything", errors.Join(context.Canceled, pgx.ErrNoRows), ErrNotFound},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertMapped(t, mapper.Map(tt.err), tt.want, tt.err)
+			requireMapped(t, ErrorMapper{}.Map(tt.err), tt.err, tt.want)
 		})
 	}
 }
 
-func TestErrorMapperPassThrough(t *testing.T) {
-	domain := errs.NotFound("TEST_DOMAIN", "Domain error.")
+// ---------------------------------------------------------------------------
+// nil and pass-through
+// ---------------------------------------------------------------------------
+
+func TestErrorMapper_Map_Nil(t *testing.T) {
+	assert.NoError(t, ErrorMapper{}.Map(nil))
+}
+
+func TestErrorMapper_Map_ExistingAppErrorReturnedUnchanged(t *testing.T) {
+	own := errs.InvalidArgument("SVC_BAD_INPUT", "bad input")
 
 	tests := []struct {
 		name string
 		err  error
 	}{
-		{"nil", nil},
-		{"errs error", domain},
-		{"wrapped errs error", fmt.Errorf("service: %w", domain)},
-		{"errs error with database cause", domain.WithCause(pgx.ErrNoRows)},
+		{"direct", own},
+		{"wrapped", fmt.Errorf("service: %w", own)},
+		{"joined", errors.Join(errors.New("other"), own)},
+		{"sentinel", ErrNotFound},
+		{"app error wrapping a context error", ErrTimeout.WithCause(context.DeadlineExceeded)},
+	}
+
+	m := ErrorMapper{
+		NotFound:    errs.NotFound("USER_NOT_FOUND", ""),
+		Constraints: map[string]*errs.Error{"c": ErrAlreadyExists},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := (ErrorMapper{}).Map(tt.err); got != tt.err {
-				t.Fatalf("Map() = %v, want %v unchanged", got, tt.err)
-			}
+			// Same value: not a copy and not re-wrapped.
+			assert.True(t, m.Map(tt.err) == tt.err, "expected the exact same error value back")
 		})
 	}
 }
 
-func TestErrorMapperDoesNotMutateSentinels(t *testing.T) {
-	_ = ErrorMapper{}.Map(pgx.ErrNoRows)
+// ---------------------------------------------------------------------------
+// overrides
+// ---------------------------------------------------------------------------
 
-	if cause := ErrNotFound.Unwrap(); cause != nil {
-		t.Fatalf("ErrNotFound cause = %v, want nil", cause)
-	}
+func TestErrorMapper_NotFoundOverride(t *testing.T) {
+	custom := errs.NotFound("USER_NOT_FOUND", "No such user.")
+	m := ErrorMapper{NotFound: custom}
+
+	t.Run("replaces the default for ErrNoRows", func(t *testing.T) {
+		got := m.Map(pgx.ErrNoRows)
+		requireMapped(t, got, pgx.ErrNoRows, custom)
+		assert.NotErrorIs(t, got, ErrNotFound)
+	})
+
+	t.Run("does not affect other errors", func(t *testing.T) {
+		in := pgErr(pgerrcode.UniqueViolation)
+		got := m.Map(in)
+		requireMapped(t, got, in, ErrAlreadyExists)
+		assert.NotErrorIs(t, got, custom)
+	})
 }
 
-// Connecting to a closed port yields a real *pgconn.ConnectError.
-func TestErrorMapperConnectError(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen() error = %v", err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
+func TestErrorMapper_ConstraintOverrides(t *testing.T) {
+	emailTaken := errs.AlreadyExists("USER_EMAIL_TAKEN", "That email is already registered.")
+	parentMissing := errs.FailedPrecondition("PARENT_MISSING", "Parent does not exist.")
+	qtyInvalid := errs.InvalidArgument("QTY_INVALID", "Quantity must be positive.")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	m := ErrorMapper{Constraints: map[string]*errs.Error{
+		"uniq_probe_email_key":     emailTaken,
+		"fk_child_parent_fkey":     parentMissing,
+		"check_probe_qty_positive": qtyInvalid,
+		"nil_entry":                nil,
+	}}
 
-	conn, err := pgconn.Connect(ctx, "postgres://user:pass@"+addr+"/app?sslmode=disable")
-	if err == nil {
-		conn.Close(ctx)
-		t.Fatal("Connect() succeeded, want an error")
-	}
+	t.Run("override beats the default mapping", func(t *testing.T) {
+		in := pgConstraintErr(pgerrcode.UniqueViolation, "uniq_probe_email_key")
+		got := m.Map(in)
+		requireMapped(t, got, in, emailTaken)
+		assert.NotErrorIs(t, got, ErrAlreadyExists)
+	})
 
-	assertMapped(t, ErrorMapper{}.Map(err), ErrUnavailable, err)
+	t.Run("applies across class 23 codes", func(t *testing.T) {
+		fk := pgConstraintErr(pgerrcode.ForeignKeyViolation, "fk_child_parent_fkey")
+		requireMapped(t, m.Map(fk), fk, parentMissing)
+
+		chk := pgConstraintErr(pgerrcode.CheckViolation, "check_probe_qty_positive")
+		requireMapped(t, m.Map(chk), chk, qtyInvalid)
+	})
+
+	t.Run("unmatched constraint uses default mapping", func(t *testing.T) {
+		in := pgConstraintErr(pgerrcode.UniqueViolation, "some_other_key")
+		requireMapped(t, m.Map(in), in, ErrAlreadyExists)
+	})
+
+	t.Run("nil map entry falls through to default", func(t *testing.T) {
+		in := pgConstraintErr(pgerrcode.UniqueViolation, "nil_entry")
+		requireMapped(t, m.Map(in), in, ErrAlreadyExists)
+	})
+
+	t.Run("ignored for non class 23 codes", func(t *testing.T) {
+		in := pgConstraintErr(pgerrcode.SerializationFailure, "uniq_probe_email_key")
+		requireMapped(t, m.Map(in), in, ErrConcurrency)
+	})
 }

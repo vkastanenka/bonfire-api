@@ -58,6 +58,7 @@ type OutboxEvent struct {
 	MaxAttempts    int32      `json:"max_attempts"`
 	Type           string     `json:"type"`
 	LastError      *string    `json:"last_error"`
+	TraceID        *string    `json:"trace_id"`
 	Payload        []byte     `json:"payload"`
 }
 

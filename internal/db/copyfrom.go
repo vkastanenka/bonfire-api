@@ -70,9 +70,10 @@ func (r *iteratorForOutboxEventCreateBatch) Next() bool {
 func (r iteratorForOutboxEventCreateBatch) Values() ([]interface{}, error) {
 	return []interface{}{
 		r.rows[0].ID,
-		r.rows[0].Type,
-		r.rows[0].Payload,
 		r.rows[0].MaxAttempts,
+		r.rows[0].Type,
+		r.rows[0].TraceID,
+		r.rows[0].Payload,
 	}, nil
 }
 
@@ -80,6 +81,8 @@ func (r iteratorForOutboxEventCreateBatch) Err() error {
 	return nil
 }
 
+// Inserts many pending events in one COPY round trip. All rows succeed or fail
+// together; a duplicate id or CHECK violation aborts the whole batch.
 func (q *Queries) OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"outbox_events"}, []string{"id", "type", "payload", "max_attempts"}, &iteratorForOutboxEventCreateBatch{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"outbox_events"}, []string{"id", "max_attempts", "type", "trace_id", "payload"}, &iteratorForOutboxEventCreateBatch{rows: arg})
 }

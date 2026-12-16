@@ -66,6 +66,7 @@ CREATE TABLE outbox_events(
     max_attempts integer NOT NULL CHECK (max_attempts > 0),
     type text NOT NULL CHECK (type ~ '\S' AND char_length(type) <= 100),
     last_error text CHECK (last_error ~ '\S' AND char_length(last_error) <= 4096),
+    trace_id text CHECK (trace_id ~ '\S' AND char_length(trace_id) <= 128),
     payload jsonb NOT NULL CHECK (payload NOT IN ('{}'::jsonb, '[]'::jsonb) AND octet_length(payload::text) < 102400),
     CHECK (attempts <= max_attempts),
     CHECK ((locked_by IS NULL) =(lease_expires_at IS NULL)),

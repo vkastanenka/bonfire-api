@@ -1,13 +1,13 @@
 -- name: OutboxEventCreate :exec
 -- Inserts one pending event, due immediately (next_attempt_at defaults to now).
-INSERT INTO outbox_events(id, type, payload, max_attempts)
-    VALUES (@id::uuid, @type::text, @payload::jsonb, @max_attempts::int);
+INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
+    VALUES (@id::uuid, @max_attempts::int, @type::text, sqlc.narg('trace_id')::text, @payload::jsonb);
 
 -- name: OutboxEventCreateBatch :copyfrom
 -- Inserts many pending events in one COPY round trip. All rows succeed or fail
 -- together; a duplicate id or CHECK violation aborts the whole batch.
-INSERT INTO outbox_events(id, type, payload, max_attempts)
-    VALUES ($1, $2, $3, $4);
+INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
+    VALUES ($1, $2, $3, $4, $5);
 
 -- name: OutboxEventDeadLetterExhausted :many
 -- Dead letters up to limit_val events that used their final attempt but were
@@ -50,6 +50,7 @@ WHERE
 RETURNING
     o.id,
     o.type,
+    o.trace_id,
     o.attempts,
     o.max_attempts,
     o.last_error,
@@ -255,6 +256,7 @@ WHERE
 SELECT
     id,
     type,
+    trace_id,
     attempts,
     max_attempts,
     last_error,

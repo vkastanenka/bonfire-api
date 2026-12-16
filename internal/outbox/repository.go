@@ -28,6 +28,7 @@ func (r *Repository) Create(ctx context.Context, e *Event) error {
 	err := r.store.OutboxEventCreate(ctx, db.OutboxEventCreateParams{
 		ID:          e.ID,
 		Type:        e.Type,
+		TraceID:     e.TraceID,
 		Payload:     e.Payload,
 		MaxAttempts: int32(e.MaxAttempts),
 	})
@@ -51,6 +52,7 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 		params[i] = db.OutboxEventCreateBatchParams{
 			ID:          e.ID,
 			Type:        e.Type,
+			TraceID:     e.TraceID,
 			Payload:     e.Payload,
 			MaxAttempts: int32(e.MaxAttempts),
 		}

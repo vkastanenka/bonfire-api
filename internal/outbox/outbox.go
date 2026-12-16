@@ -19,26 +19,10 @@ const (
 	maxLastErrorLen    = 4096
 )
 
-type Metadata struct {
-	TraceID string     `json:"traceId"`
-	UserID  *uuid.UUID `json:"userId,omitempty"`
-}
-
-func NewMetadata(traceID string, userID *uuid.UUID) Metadata {
-	return Metadata{
-		TraceID: traceID,
-		UserID:  userID,
-	}
-}
-
-type Envelope[T any] struct {
-	Metadata Metadata `json:"metadata"`
-	Payload  T        `json:"payload"`
-}
-
 type Event struct {
 	ID             uuid.UUID
 	Type           string
+	TraceID        *string
 	Payload        []byte
 	ProcessedAt    *time.Time
 	DeadLetteredAt *time.Time
@@ -52,7 +36,7 @@ type Event struct {
 	UpdatedAt      time.Time
 }
 
-func New[T any](eventType string, metadata Metadata, data T) (*Event, error) {
+func New[T any](eventType string, traceID string, data T) (*Event, error) {
 	errMetadata := map[string]string{"event_type": eventType}
 
 	id, err := uuid.NewV7()
@@ -61,7 +45,13 @@ func New[T any](eventType string, metadata Metadata, data T) (*Event, error) {
 			With(errs.Config{Metadata: errMetadata, Cause: err})
 	}
 
-	envBytes, err := json.Marshal(Envelope[T]{Metadata: metadata, Payload: data})
+	var tracePtr *string
+	if traceID != "" {
+		v := traceID
+		tracePtr = &v
+	}
+
+	envBytes, err := json.Marshal(data)
 	if err != nil {
 		return nil, ErrJSONMarshalFailed.
 			With(errs.Config{Metadata: errMetadata, Cause: err})
@@ -80,6 +70,7 @@ func New[T any](eventType string, metadata Metadata, data T) (*Event, error) {
 	return &Event{
 		ID:          id,
 		Type:        eventType,
+		TraceID:     tracePtr,
 		Payload:     envBytes,
 		MaxAttempts: defaultMaxAttempts,
 	}, nil
@@ -103,6 +94,7 @@ type Failure struct {
 type ExhaustedEvent struct {
 	ID          uuid.UUID
 	Type        string
+	TraceID     *string
 	Attempts    int
 	MaxAttempts int
 	// LastError is the stored reason after the update: "lease expired on final
@@ -116,6 +108,7 @@ type ExhaustedEvent struct {
 type DeadLetter struct {
 	ID             uuid.UUID
 	Type           string
+	TraceID        *string
 	Attempts       int
 	MaxAttempts    int
 	LastError      *string
@@ -128,6 +121,7 @@ type EventInfo struct {
 	ID      uuid.UUID
 	Type    string
 	Attempt int
+	TraceID *string
 }
 
 func withEventInfo(ctx context.Context, info EventInfo) context.Context {

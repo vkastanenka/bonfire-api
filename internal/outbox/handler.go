@@ -5,29 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"bonfire-api/internal/appctx"
 )
 
 var (
 	ErrInvalidPayload = errors.New("outbox: invalid payload")
 )
 
-type Handler func(ctx context.Context, rawEnvelope []byte) error
+type Handler func(ctx context.Context, rawPayload []byte) error
 
-type TypedHandler[T any] func(ctx context.Context, meta Metadata, payload T) error
+type TypedHandler[T any] func(ctx context.Context, payload T) error
 
 func BindHandler[T any](fn TypedHandler[T]) Handler {
 	return func(ctx context.Context, rawEnvelope []byte) error {
-		var env Envelope[T]
-		if err := json.Unmarshal(rawEnvelope, &env); err != nil {
+		var p T
+		if err := json.Unmarshal(rawEnvelope, &p); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidPayload, err)
 		}
-
-		if env.Metadata.TraceID != "" {
-			ctx = appctx.WithTraceID(ctx, env.Metadata.TraceID)
-		}
-
-		return fn(ctx, env.Metadata, env.Payload)
+		return fn(ctx, p)
 	}
 }

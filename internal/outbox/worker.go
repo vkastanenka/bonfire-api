@@ -437,7 +437,7 @@ func (w *Worker) executeEvent(ctx context.Context, event *Event, claimStart time
 	// Detach from root cancellation so in-flight handlers can finish or time out
 	// cleanly during worker shutdown rather than aborting mid-side-effect.
 	handlerCtx := withEventInfo(context.WithoutCancel(ctx), EventInfo{
-		ID: event.ID, Type: event.Type, Attempt: event.Attempts,
+		ID: event.ID, Type: event.Type, TraceID: event.TraceID, Attempt: event.Attempts,
 	})
 	timeoutCtx, cancelTimeout := context.WithTimeout(handlerCtx, w.cfg.HandlerTimeout)
 	defer cancelTimeout()

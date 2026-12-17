@@ -106,8 +106,8 @@ func (c Config) withDefaults() Config {
 
 // Worker claims, executes, and finalizes outbox events across a pool of goroutines.
 type Worker struct {
-	repo *Repository // Backing store for claiming, renewing, completing, and failing events.
-	cfg  Config      // Normalized configuration used across polling and execution.
+	repo eventStore // Backing store for claiming, renewing, completing, and failing events.
+	cfg  Config     // Normalized configuration used across polling and execution.
 
 	id      uuid.UUID          // Unique worker identifier used as the lease owner (locked_by) and in logs.
 	sem     chan struct{}      // Counting semaphore bounding concurrent event executions to Concurrency.

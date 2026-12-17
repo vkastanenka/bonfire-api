@@ -27,3 +27,11 @@ func ConfigWithBackoff(c Config, fn func(attempt int) time.Duration) Config {
 
 // SetAfterClaim installs the post-claim hook. Call it before Start.
 func (w *Worker) SetAfterClaim(fn func()) { w.afterClaim = fn }
+
+// NewWorkerWithStore builds a Worker on any implementation of the worker's
+// store interface, so tests can inject database faults.
+func NewWorkerWithStore(s eventStore, cfg Config) *Worker {
+	w := NewWorker(nil, cfg)
+	w.repo = s
+	return w
+}

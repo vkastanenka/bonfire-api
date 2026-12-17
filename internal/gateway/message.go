@@ -4,45 +4,59 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
+
+	"bonfire-api/internal/errs"
 
 	"github.com/google/uuid"
 )
 
-// ClientContext contains metadata about the client connection sending the frame.
+// ClientContext contains metadata about the frame and the connection that sent it.
 type ClientContext struct {
 	UserID    uuid.UUID
 	SessionID uuid.UUID
+	RequestID string
 }
 
 // Message defines the JSON wire format for incoming and outgoing gateway frames.
 type Message struct {
-	Type string          `json:"t"`
-	Data json.RawMessage `json:"d,omitempty"`
+	Type      string          `json:"t"`
+	Data      json.RawMessage `json:"d,omitempty"`
+	RequestID string          `json:"id,omitempty"`
 }
 
 // MessageHandler is the raw frame handler stored in Hub.handlers.
-type MessageHandler func(ctx context.Context, client *Client, data json.RawMessage) error
+type MessageHandler func(ctx context.Context, client *Client, msg Message) error
 
 // TypedMessageHandler processes strongly typed gateway payloads with client context.
 type TypedMessageHandler[T any] func(ctx context.Context, client ClientContext, payload T) error
 
-// BindMessageHandler adapts a TypedMessageHandler into a standard gateway MessageHandler,
-// handling JSON payload unmarshaling and extracting ClientContext.
+// BindMessageHandler adapts a TypedMessageHandler into a MessageHandler.
 func BindMessageHandler[T any](fn TypedMessageHandler[T]) MessageHandler {
-	return func(ctx context.Context, client *Client, data json.RawMessage) error {
+	return func(ctx context.Context, client *Client, msg Message) error {
 		var payload T
-		if len(data) > 0 && !bytes.Equal(data, []byte("null")) {
-			if err := json.Unmarshal(data, &payload); err != nil {
-				return fmt.Errorf("failed to unmarshal gateway message: %w", err)
+		if len(msg.Data) > 0 && !bytes.Equal(msg.Data, []byte("null")) {
+			if err := json.Unmarshal(msg.Data, &payload); err != nil {
+				return invalidPayload(err)
 			}
 		}
 
-		clientCtx := ClientContext{
+		return fn(ctx, ClientContext{
 			UserID:    client.UserID,
 			SessionID: client.SessionID,
-		}
-
-		return fn(ctx, clientCtx, payload)
+			RequestID: msg.RequestID,
+		}, payload)
 	}
+}
+
+func invalidPayload(err error) error {
+	appErr := ErrInvalidPayload.WithCause(err)
+
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) && typeErr.Field != "" {
+		appErr = appErr.WithDetails(errs.NewBadRequest(
+			errs.NewFieldViolation(typeErr.Field, "Wrong JSON type.", "INVALID_TYPE"),
+		))
+	}
+	return appErr
 }

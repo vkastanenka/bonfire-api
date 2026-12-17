@@ -21,6 +21,10 @@ func TicketCacheKey(ticketID uuid.UUID) string {
 	return "gateway:ticket:" + ticketID.String()
 }
 
+/*
+TODO: Review user cache key implementation
+*/
+
 func UserCacheKey(id uuid.UUID) string {
 	return "gateway:user:" + "{" + id.String() + "}"
 }

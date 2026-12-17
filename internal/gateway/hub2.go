@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -20,10 +21,6 @@ import (
 // that is disconnected, or a hub that is between subscriptions, misses events.
 // Clients must treat a (re)connect as a fresh start and refetch state through
 // the bootstrap endpoint rather than expecting replay.
-
-// closeCodeSessionReplaced is an application close code (4000-4999 range)
-// sent to a connection superseded by a newer one for the same session.
-const closeCodeSessionReplaced = 4001
 
 const (
 	// registrationBufferLength is the capacity of the register/unregister queues.
@@ -39,6 +36,10 @@ const (
 	// before cleaning the cache anyway.
 	clientWaitTimeout = 2 * time.Second
 
+	// closeCodeSessionReplaced is an application close code (4000-4999 range)
+	// sent to a connection superseded by a newer one for the same session.
+	closeCodeSessionReplaced = 4001
+
 	resubscribeBase = 500 * time.Millisecond
 	resubscribeMax  = 30 * time.Second
 )
@@ -46,7 +47,7 @@ const (
 // ErrHubClosed is returned when a client is offered to a hub that has stopped.
 var ErrHubClosed = errors.New("gateway: hub is closed")
 
-type ClientRegistration struct {
+type clientRegistration struct {
 	Client   *Client
 	Presence Presence
 }
@@ -70,20 +71,15 @@ type Event struct {
 type Hub struct {
 	id uuid.UUID
 
-	registerCh   chan ClientRegistration
+	registerCh   chan clientRegistration
 	unregisterCh chan *Client
 
-	// done is closed when Run begins shutting down. Everything that would
-	// otherwise block on the register/unregister queues selects on it.
-	done chan struct{}
-	// subDone is closed when the subscription loop exits.
+	done    chan struct{}
 	subDone chan struct{}
 	started atomic.Bool
 
-	// lifeCtx is the parent of every client context. It is canceled when the
-	// hub shuts down, as a backstop to the explicit client closes.
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
+	hubCtx    context.Context
+	hubCancel context.CancelFunc
 
 	clients  map[uuid.UUID]*Client
 	handlers map[string]MessageHandler
@@ -94,35 +90,25 @@ type Hub struct {
 }
 
 func NewHub(service *Service) *Hub {
-	lifeCtx, lifeCancel := context.WithCancel(context.Background())
-
+	hubCtx, hubCancel := context.WithCancel(context.Background())
 	return &Hub{
 		id:           uuid.New(),
-		registerCh:   make(chan ClientRegistration, registrationBufferLength),
+		registerCh:   make(chan clientRegistration, registrationBufferLength),
 		unregisterCh: make(chan *Client, registrationBufferLength),
 		done:         make(chan struct{}),
 		subDone:      make(chan struct{}),
-		lifeCtx:      lifeCtx,
-		lifeCancel:   lifeCancel,
+		hubCtx:       hubCtx,
+		hubCancel:    hubCancel,
 		clients:      make(map[uuid.UUID]*Client),
 		handlers:     make(map[string]MessageHandler),
 		service:      service,
 	}
 }
 
-func (h *Hub) ID() uuid.UUID {
-	return h.id
-}
-
-// Done is closed once the hub has begun shutting down.
-func (h *Hub) Done() <-chan struct{} {
-	return h.done
-}
-
-// NewClient builds a Client whose lifetime is tied to the hub rather than to
+// NewClient builds a Client whose lifetime is tied to the hub, not
 // the HTTP request that upgraded the connection.
 func (h *Hub) NewClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *Client {
-	return NewClient(h.lifeCtx, userID, sessionID, h, conn)
+	return newClient(h.hubCtx, userID, sessionID, h, conn)
 }
 
 // RegisterClient queues client for registration. If the hub has stopped, the
@@ -137,7 +123,7 @@ func (h *Hub) RegisterClient(client *Client, presence Presence) error {
 	}
 
 	select {
-	case h.registerCh <- ClientRegistration{Client: client, Presence: presence}:
+	case h.registerCh <- clientRegistration{Client: client, Presence: presence}:
 		return nil
 	case <-h.done:
 		client.CloseWith(websocket.CloseGoingAway, "server shutting down")
@@ -154,18 +140,25 @@ func (h *Hub) UnregisterClient(client *Client) {
 	}
 }
 
+// RegisterHandler must be called before Run. It panics on late or duplicate registration.
 func (h *Hub) RegisterHandler(msgType string, handler MessageHandler) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	if h.started.Load() {
+		panic("gateway hub: RegisterHandler called after Run")
+	}
+	if _, exists := h.handlers[msgType]; exists {
+		panic(fmt.Sprintf("gateway hub: handler for %q already registered", msgType))
+	}
 	h.handlers[msgType] = handler
 }
 
 func (h *Hub) GetHandler(msgType string) (MessageHandler, bool) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	handler, exists := h.handlers[msgType]
-	return handler, exists
+	handler, ok := h.handlers[msgType]
+	return handler, ok
 }
+
+/*
+TODO: Figure out heartbeat logic / cache
+*/
 
 // heartbeat refreshes a client's registration in the shared cache.
 func (h *Hub) heartbeat(ctx context.Context, c *Client) error {
@@ -456,7 +449,7 @@ func (h *Hub) shutdown() {
 
 	h.clearCache(ctx, clients)
 
-	h.lifeCancel()
+	h.hubCancel()
 }
 
 // drainPending removes clients that were queued for registration but never

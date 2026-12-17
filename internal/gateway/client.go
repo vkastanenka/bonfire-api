@@ -113,7 +113,7 @@ var (
 //
 // The outbound queue (send) is never closed. Producers use Enqueue.
 type Client struct {
-	ID        uuid.UUID // Uniquely identifies this connection instance.
+	ID        uuid.UUID // Uniquely identifies this connection instance. (TODO: Necessary? Doesn't userID + sessionID already identify?)
 	UserID    uuid.UUID // Identifies the authenticated user owning the connection.
 	SessionID uuid.UUID // Identifies the user session associated with the connection.
 
@@ -159,9 +159,9 @@ type ErrorBody struct {
 // Constructor & exported lifecycle
 // ---------------------------------------------------------------------------
 
-// NewClient initializes a Client with its own cancellation context. ctx should
+// newClient initializes a Client with its own cancellation context. ctx should
 // be tied to the lifetime of the gateway.
-func NewClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *Client {
+func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *Client {
 	clientCtx, cancel := context.WithCancel(ctx)
 	return &Client{
 		ID:            uuid.New(),

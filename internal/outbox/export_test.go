@@ -35,3 +35,9 @@ func NewWorkerWithStore(s eventStore, cfg Config) *Worker {
 	w.repo = s
 	return w
 }
+
+// ConfigWithGate overrides the claim gate's tuning so tests can use short pauses.
+func ConfigWithGate(c Config, threshold int, base, maxPause time.Duration) Config {
+	c.gateThreshold, c.gateBase, c.gateMax = threshold, base, maxPause
+	return c
+}

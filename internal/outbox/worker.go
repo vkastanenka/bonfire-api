@@ -70,6 +70,10 @@ type Config struct {
 	// backoff overrides the retry delay so tests can reach exhaustion in
 	// milliseconds instead of waiting out the real schedule.
 	backoff func(attempt int) time.Duration
+	// gateThreshold, gateBase and gateMax tune the claim gate.
+	gateThreshold int
+	gateBase      time.Duration
+	gateMax       time.Duration
 }
 
 // withDefaults returns a copy of c with zero or negative fields replaced by
@@ -101,6 +105,15 @@ func (c Config) withDefaults() Config {
 	if c.backoff == nil {
 		c.backoff = backoff
 	}
+	if c.gateThreshold <= 0 {
+		c.gateThreshold = defaultGateThreshold
+	}
+	if c.gateBase <= 0 {
+		c.gateBase = defaultGateBase
+	}
+	if c.gateMax <= 0 {
+		c.gateMax = defaultGateMax
+	}
 	return c
 }
 
@@ -116,6 +129,7 @@ type Worker struct {
 	started atomic.Bool        // Guard ensuring RegisterHandler precedes Start and Start runs once.
 	wake    chan struct{}      // Buffered (size 1) signal to drain more events immediately when a slot frees.
 	backlog atomic.Bool        // True when the last claim filled its batch limit, signaling more work may exist.
+	gate    *claimGate
 
 	// afterClaim, when set, runs after a claim returns events and before they
 	// are dispatched. Tests use it to inject shutdown at that exact point.
@@ -135,6 +149,7 @@ func NewWorker(repo *Repository, cfg Config) *Worker {
 		id:       uuid.New(),
 		sem:      make(chan struct{}, cfg.Concurrency),
 		wake:     make(chan struct{}, 1),
+		gate:     newClaimGate(cfg.gateThreshold, cfg.gateBase, cfg.gateMax),
 		handlers: make(map[string]Handler),
 	}
 }
@@ -259,12 +274,25 @@ func (w *Worker) run(ctx context.Context) {
 // scenario.
 func (w *Worker) drain(ctx context.Context) {
 	for ctx.Err() == nil {
+		paused, probe := w.gate.check()
+		if paused {
+			return
+		}
+		// Half open: one probe at a time, and only once nothing else is in
+		// flight, so its outcome is not mixed with older events' results.
+		if probe && len(w.sem) > 0 {
+			return
+		}
+
 		// Safe because drain runs solely on the poller goroutine; len(w.sem) only
 		// shrinks asynchronously as event goroutines release their slots.
 		freeSlots := cap(w.sem) - len(w.sem)
 		if freeSlots <= 0 {
 			// Keep backlog unchanged so releasing a slot can still wake the poller.
 			return
+		}
+		if probe {
+			freeSlots = 1
 		}
 
 		// Capture start before claiming so lease deadlines match lock acquisition.
@@ -297,12 +325,12 @@ func (w *Worker) drain(ctx context.Context) {
 		// A full batch hints that more due rows may exist beyond freeSlots, enabling
 		// slot-release wakeups in signalSlotFreed.
 		slotsFilled := len(events) == freeSlots
-		w.backlog.Store(slotsFilled)
+		w.backlog.Store(slotsFilled && !probe)
 
 		w.dispatch(ctx, events, claimStart)
 
-		// Partial batch indicates the queue is caught up for now.
-		if !slotsFilled {
+		// A probe is a single event: wait for its outcome before claiming more.
+		if probe || !slotsFilled {
 			return
 		}
 	}
@@ -517,6 +545,7 @@ func (w *Worker) startHeartbeat(
 			renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewTimeout)
 			err := w.repo.RenewLease(renewCtx, lease, w.cfg.LeaseDuration)
 			cancel()
+			w.noteStore(ctx, err)
 
 			switch {
 			case err == nil:
@@ -573,6 +602,7 @@ func (w *Worker) handleSuccess(ctx context.Context, event *Event) {
 	// Fence the completion update by event ID, worker ID, and attempt so a
 	// stale worker whose lease was lost and reclaimed cannot overwrite newer state.
 	latency, err := w.repo.MarkProcessed(finalizeCtx, w.leaseOf(event))
+	w.noteStore(finalizeCtx, err)
 	if err != nil {
 		w.logFinalizeError(finalizeCtx, "failed to mark outbox event as processed", event, err)
 		return
@@ -602,6 +632,7 @@ func (w *Worker) handleFailure(ctx context.Context, event *Event, execErr error,
 		Permanent:  permanent,
 		RetryDelay: retryDelay,
 	})
+	w.noteStore(finalizeCtx, err)
 	if err != nil {
 		w.logFinalizeError(finalizeCtx, "failed to record outbox failure state", event, err,
 			"handler_error", execErr,
@@ -690,6 +721,22 @@ func (w *Worker) sweepOnce(ctx context.Context) int {
 	}
 
 	return len(events)
+}
+
+// noteStore feeds the outcome of a database write into the claim gate.
+// ErrLeaseLost is neutral: the database answered, the event simply moved on.
+func (w *Worker) noteStore(ctx context.Context, err error) {
+	switch {
+	case err == nil:
+		w.gate.success()
+	case errors.Is(err, ErrLeaseLost):
+	default:
+		if tripped, pause, n := w.gate.failure(); tripped {
+			slog.WarnContext(ctx, "outbox worker paused claiming after repeated database failures",
+				"worker_id", w.id, "consecutive_failures", n,
+				"pause", pause.Round(time.Millisecond), "error", err)
+		}
+	}
 }
 
 // supervised runs loop under supervise and releases the worker's WaitGroup

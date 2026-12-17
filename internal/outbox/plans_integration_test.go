@@ -47,12 +47,17 @@ func (d planDoc) summary() string {
 	var b strings.Builder
 	var rec func(n planNode, depth int)
 	rec = func(n planNode, depth int) {
-		b.WriteString(strings.Repeat("  ", depth) + n.NodeType)
+		if depth > 0 {
+			b.WriteString(strings.Repeat("  ", depth))
+		}
+		b.WriteString(n.NodeType)
 		if n.Index != "" {
-			b.WriteString(" using " + n.Index)
+			b.WriteString(" using ")
+			b.WriteString(n.Index)
 		}
 		if n.Relation != "" {
-			b.WriteString(" on " + n.Relation)
+			b.WriteString(" on ")
+			b.WriteString(n.Relation)
 		}
 		fmt.Fprintf(&b, " (rows=%.0f", n.ActualRows)
 		if n.RemovedByFilter > 0 {

@@ -122,7 +122,7 @@ func Backoff(attempt int, base, maxDelay time.Duration) time.Duration {
 	shift := min(max(attempt, 1)-1, 30)
 	var capped time.Duration
 	if base > math.MaxInt64>>shift {
-		capped = base
+		capped = math.MaxInt64
 	} else {
 		capped = base << shift
 	}

@@ -27,7 +27,7 @@ import (
 const (
 	// DefaultImage should match the Postgres major version used in production.
 	// Override with TEST_POSTGRES_IMAGE.
-	DefaultImage = "postgres:17"
+	DefaultImage = "postgres:18-alpine"
 
 	// DSNEnv attaches the tests to an already-running server (URL-form DSN)
 	// instead of starting a container. Needed for go test -fuzz, whose worker

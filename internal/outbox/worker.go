@@ -249,6 +249,14 @@ func (w *Worker) run(ctx context.Context) {
 // batches fill available slots, stopping when idle, at capacity, or canceled.
 // Must only run on the poller goroutine so semaphore sends in dispatch stay
 // non blocking and backlog has a single writer.
+//
+// Known limit: claimed events are leased before they are dispatched. If this
+// goroutine ever panicked between the two (nothing in the current code path is
+// expected to), the supervisor restarts the poller, but the claimed events stay
+// leased until their lease lapses and then cost one attempt each. Refunding them
+// would need a recover path that releases only the not-yet-dispatched events;
+// that complexity is not worth one attempt out of max_attempts for a bug-only
+// scenario.
 func (w *Worker) drain(ctx context.Context) {
 	for ctx.Err() == nil {
 		// Safe because drain runs solely on the poller goroutine; len(w.sem) only

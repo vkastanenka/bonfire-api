@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"bonfire-api/internal/db"
 	"bonfire-api/internal/outbox"
 
 	"github.com/google/uuid"
@@ -521,4 +522,100 @@ func TestConcurrency_LockedRowsAreSkippedNotWaitedOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("after unlock", 1)
+}
+
+// The exhaustion sweep must skip rows another transaction has locked, so
+// overlapping sweeps (and a worker finalizing a row) never block each other.
+func TestConcurrency_SweepSkipsLockedRows(t *testing.T) {
+	ctx := context.Background()
+	repo, _, pool := newRepo(t)
+
+	locked := seed(t, pool, stateFinalExpired)
+	free := seed(t, pool, stateFinalExpired)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM outbox_events WHERE id = $1 FOR UPDATE`, locked.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	evs, err := repo.DeadLetterExhausted(cctx, 10)
+	if err != nil {
+		t.Fatalf("sweep: %v (blocked on a locked row?)", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("sweep took %v; it should skip locked rows immediately", time.Since(start))
+	}
+	if len(evs) != 1 || evs[0].ID != free.ID {
+		t.Fatalf("swept %d events, want exactly the unlocked one", len(evs))
+	}
+	if r := getRow(t, pool, locked.ID); r.DeadLetteredAt != nil {
+		t.Errorf("the locked row was swept: %+v", r)
+	}
+
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	evs, err = repo.DeadLetterExhausted(ctx, 10)
+	if err != nil || len(evs) != 1 || evs[0].ID != locked.ID {
+		t.Fatalf("after unlock: swept %d events (err %v), want the previously locked one", len(evs), err)
+	}
+}
+
+// Claims must take the longest-overdue event first. This pins the ordering
+// itself, so it cannot depend on the query plan happening to produce it.
+func TestClaim_TakesOldestDueFirst(t *testing.T) {
+	ctx := context.Background()
+	repo, _, pool := newRepo(t)
+
+	ids := make([]uuid.UUID, 5)
+	for i := range ids {
+		ids[i] = seed(t, pool, statePending).ID
+	}
+	// Seeded in a fixed order, due in the reverse order: ids[4] is the most overdue.
+	for i, id := range ids {
+		mustExec(t, pool, `UPDATE outbox_events SET next_attempt_at = now() - make_interval(mins => $2::int) WHERE id = $1`,
+			id, i+1)
+	}
+
+	worker := uuid.New()
+	for want := 4; want >= 0; want-- {
+		evs, err := repo.ClaimPending(ctx, worker, time.Minute, []string{testType}, 1)
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("claim: %d events, err %v", len(evs), err)
+		}
+		if evs[0].ID != ids[want] {
+			t.Fatalf("claimed event %s, want the most overdue (index %d)", evs[0].ID, want)
+		}
+	}
+}
+
+// newSeqScanRepo returns a repository whose connections cannot use index scans,
+// so the planner must sort explicitly. A claim query without ORDER BY then
+// returns rows in heap order, which is exactly what FIFO tests need to catch.
+func newSeqScanRepo(t testing.TB, pool *pgxpool.Pool) *outbox.Repository {
+	t.Helper()
+
+	cfg := pool.Config().Copy()
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	for _, p := range []string{"enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan"} {
+		cfg.ConnConfig.RuntimeParams[p] = "off"
+	}
+
+	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close) // runs before newRepo's cleanup, which drops the database
+
+	return outbox.NewRepository(db.NewStore(p))
 }

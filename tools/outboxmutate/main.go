@@ -64,7 +64,7 @@ var mutants = []mutant{
 	{"M16", "OutboxEventClaimPending", "claim ignores the event-type filter",
 		`AND type = ANY \(\s*@types::text\[\]\s*\)`, `AND (TRUE OR type = ANY (@types::text[]))`},
 	{"M17", "OutboxEventClaimPending", "claim waits on locked rows (no SKIP LOCKED)",
-		`SKIP LOCKED\)`, `)`},
+		`(?m)^(\s+)SKIP LOCKED\)`, `$1)`},
 	{"M18", "OutboxEventClaimPending", "claim drops the FIFO ordering",
 		`ORDER BY\s+next_attempt_at,\s+id\s+LIMIT`, `LIMIT`},
 	{"M19", "OutboxEventDeadLetterExpiredExhausted", "sweep also takes live final attempts",
@@ -104,7 +104,7 @@ func (m mutant) apply(src []byte) ([]byte, error) {
 		}
 
 		out := append([]byte{}, src[:start]...)
-		out = append(out, re.ReplaceAllLiteral(block, []byte(m.repl))...)
+		out = append(out, re.ReplaceAll(block, []byte(m.repl))...)
 		return append(out, src[end:]...), nil
 	}
 	return nil, fmt.Errorf("query %s not found", m.query)

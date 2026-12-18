@@ -82,12 +82,19 @@ type chaosEnv struct {
 }
 
 func (c *chaosEnv) handle(ctx context.Context, raw []byte) error {
-	c.led.record(ctx)
+	info := c.led.record(ctx)
+	err := c.run(ctx, info, raw) // a panic leaves this call before the mark below
+	if err == nil {
+		c.led.markSucceeded(info.ID, info.Attempt)
+	}
+	return err
+}
+
+func (c *chaosEnv) run(ctx context.Context, info outbox.EventInfo, raw []byte) error {
 	if !c.behave {
 		return nil
 	}
 
-	info, _ := outbox.EventInfoFrom(ctx)
 	var p chaosPayload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return fmt.Errorf("%w: %v", outbox.ErrInvalidHandlerPayload, err)
@@ -335,7 +342,6 @@ func runChaos(t *testing.T, p chaosProfile) *chaosRun {
 				select {
 				case <-stopProd:
 					return
-				// CHANGED: extraPause lets long soaks run at a rate the workers sustain.
 				case <-time.After(time.Duration(20+rng.IntN(60))*time.Millisecond + extraPause):
 				}
 			}
@@ -354,8 +360,6 @@ func runChaos(t *testing.T, p chaosProfile) *chaosRun {
 		t.Fatal("no events were produced")
 	}
 
-	// CHANGED: the drain limit grows with the run, so a long soak that finishes
-	// with some backlog is not failed by a fixed 2-minute cap.
 	waitQuiesce(t, pool, committed, max(2*time.Minute, p.duration/2))
 
 	// Stop everything before reading the ledger so no execution is still in flight.
@@ -395,8 +399,10 @@ FROM outbox_events WHERE id = ANY($1)`, ids).Scan(&open, &leased, &exhausted)
 
 type chaosStats struct {
 	events, processed, dead int
-	executions, duplicates  int
+	executions, duplicates  int // duplicates: executions beyond an event's first, including ordinary retries
 	retries                 int
+	eventsWithSuccess       int       // events where at least one handler run returned success
+	redundantSuccesses      int       // handler runs that returned success for an event that already had one
 	latency                 []float64 // p50, p95, p99 in seconds
 }
 
@@ -415,6 +421,7 @@ func verifyChaos(t *testing.T, r *chaosRun) chaosStats {
 	}
 
 	var st chaosStats
+	successes := r.led.successSnapshot()
 
 	// Ledger-only checks: nothing uncommitted ran, and no attempt ran twice.
 	for id, rs := range runs {
@@ -436,6 +443,11 @@ func verifyChaos(t *testing.T, r *chaosRun) chaosStats {
 		st.executions += len(rs)
 		if len(rs) > 1 {
 			st.duplicates += len(rs) - 1
+		}
+
+		if n := successes[id]; n > 0 {
+			st.eventsWithSuccess++
+			st.redundantSuccesses += n - 1
 		}
 	}
 
@@ -489,8 +501,8 @@ FROM outbox_events`)
 			t.Errorf("event %s is both processed and dead-lettered", id)
 		case processed:
 			st.processed++
-			if len(rs) == 0 {
-				t.Errorf("event %s is processed but no handler ever ran for it", id)
+			if successes[id] == 0 {
+				t.Errorf("event %s is processed but no handler run ever returned success", id)
 			}
 			for _, info := range rs {
 				if info.Attempt > attempts {
@@ -533,13 +545,16 @@ func derefStr(s *string) string {
 func logChaosStats(t *testing.T, name string, st chaosStats) {
 	t.Helper()
 
-	rate := 0.0
-	if st.processed+st.dead > 0 {
-		rate = 100 * float64(st.duplicates) / float64(st.processed+st.dead)
+	redundant := 0.0
+	if st.eventsWithSuccess > 0 {
+		redundant = 100 * float64(st.redundantSuccesses) / float64(st.eventsWithSuccess)
 	}
 	t.Logf("chaos report (%s): events=%d processed=%d dead-lettered=%d executions=%d "+
-		"duplicate-executions=%d (%.1f%% of events) retries=%d",
-		name, st.events, st.processed, st.dead, st.executions, st.duplicates, rate, st.retries)
+		"extra-executions=%d (retries and redeliveries) retries=%d",
+		name, st.events, st.processed, st.dead, st.executions, st.duplicates, st.retries)
+	t.Logf("chaos report (%s): side effects completed more than once: %d redundant runs across %d events "+
+		"(%.1f%% of events that succeeded at least once)",
+		name, st.redundantSuccesses, st.eventsWithSuccess, redundant)
 	if len(st.latency) == 3 {
 		t.Logf("chaos report (%s): created->processed latency p50=%.0fms p95=%.0fms p99=%.0fms",
 			name, st.latency[0]*1000, st.latency[1]*1000, st.latency[2]*1000)
@@ -584,6 +599,9 @@ func TestChaos_NoFaultsMeansNoDuplicates(t *testing.T) {
 	}
 	if st.duplicates != 0 {
 		t.Errorf("%d duplicate executions without any fault", st.duplicates)
+	}
+	if st.redundantSuccesses != 0 {
+		t.Errorf("%d side effects completed twice without any fault", st.redundantSuccesses)
 	}
 	for id, rs := range run.led.snapshot() {
 		if len(rs) != 1 || rs[0].Attempt != 1 {

@@ -65,10 +65,15 @@ type execLedger struct {
 	t    testing.TB
 	mu   sync.Mutex
 	runs map[uuid.UUID][]outbox.EventInfo
+	ok   map[uuid.UUID]map[int32]bool // attempts whose handler returned success
 }
 
 func newExecLedger(t testing.TB) *execLedger {
-	return &execLedger{t: t, runs: map[uuid.UUID][]outbox.EventInfo{}}
+	return &execLedger{
+		t:    t,
+		runs: map[uuid.UUID][]outbox.EventInfo{},
+		ok:   map[uuid.UUID]map[int32]bool{},
+	}
 }
 
 func (l *execLedger) record(ctx context.Context) outbox.EventInfo {
@@ -101,6 +106,29 @@ func (l *execLedger) succeed() outbox.Handler {
 		l.record(ctx)
 		return nil
 	}
+}
+
+// markSucceeded notes that the handler returned nil for this attempt.
+func (l *execLedger) markSucceeded(id uuid.UUID, attempt int32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.ok[id] == nil {
+		l.ok[id] = map[int32]bool{}
+	}
+	l.ok[id][attempt] = true
+}
+
+// successSnapshot returns, per event, how many attempts completed successfully.
+func (l *execLedger) successSnapshot() map[uuid.UUID]int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	out := make(map[uuid.UUID]int, len(l.ok))
+	for id, attempts := range l.ok {
+		out[id] = len(attempts)
+	}
+	return out
 }
 
 // createEvents inserts n pending events of eventType through the real

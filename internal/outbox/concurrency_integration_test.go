@@ -573,7 +573,7 @@ func TestConcurrency_SweepSkipsLockedRows(t *testing.T) {
 // itself, so it cannot depend on the query plan happening to produce it.
 func TestClaim_TakesOldestDueFirst(t *testing.T) {
 	ctx := context.Background()
-	repo, _, pool := newRepo(t)
+	_, _, pool := newRepo(t)
 
 	ids := make([]uuid.UUID, 5)
 	for i := range ids {
@@ -585,9 +585,11 @@ func TestClaim_TakesOldestDueFirst(t *testing.T) {
 			id, i+1)
 	}
 
+	claimRepo := newSeqScanRepo(t, pool)
+
 	worker := uuid.New()
 	for want := 4; want >= 0; want-- {
-		evs, err := repo.ClaimPending(ctx, worker, time.Minute, []string{testType}, 1)
+		evs, err := claimRepo.ClaimPending(ctx, worker, time.Minute, []string{testType}, 1)
 		if err != nil || len(evs) != 1 {
 			t.Fatalf("claim: %d events, err %v", len(evs), err)
 		}

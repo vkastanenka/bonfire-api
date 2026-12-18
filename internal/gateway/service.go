@@ -73,6 +73,14 @@ func (s *Service) RegisterClient(
 		return err
 	}
 
+	// in Service.RegisterClient, after the cache call:
+	if res.Change.Previous.Visible() != res.Change.Current.Visible() {
+		// broadcast res.Change.Current.Visible() to friends
+	}
+	if res.ReplacedHub != uuid.Nil {
+		// publish a close directive (session replaced) to res.ReplacedHub
+	}
+
 	if wasOffline {
 		friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
 		if err != nil {

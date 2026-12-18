@@ -68,6 +68,13 @@ func (p Presence) IsIdle() bool      { return p == PresenceIdle }
 func (p Presence) IsDND() bool       { return p == PresenceDND }
 func (p Presence) IsInvisible() bool { return p == PresenceInvisible }
 
+func (p Presence) Visible() Presence {
+	if p == PresenceInvisible || !p.IsValid() {
+		return PresenceOffline
+	}
+	return p
+}
+
 func (p Presence) MarshalText() ([]byte, error) {
 	return []byte(p.String()), nil
 }

@@ -13,52 +13,55 @@ import (
 )
 
 const (
-	// ticketPayloadSize is the stored ticket layout: userID (16 bytes) followed
-	// by sessionID (16 bytes).
-	uuidSize            = 16
-	ticketPayloadSize   = uuidSize * 2
+	// uuidSize is the byte length of a serialized UUID.
+	uuidSize = 16
+	// ticketPayloadSize is the binary layout of a stored ticket: 16-byte userID
+	// followed by 16-byte sessionID.
+	ticketPayloadSize = uuidSize * 2
+	// presenceGracePeriod buffers offline checks so brief reloads or reconnects
+	// do not cause presence flicker.
 	presenceGracePeriod = 10 * time.Second
 )
 
 const (
 	TicketCacheTTL   = 30 * time.Second
 	ConnCacheTTL     = 90 * time.Second
-	PresenceCacheTTL = 90 * time.Second
+	PresenceCacheTTL = 3 * time.Minute
 )
 
+// TicketCacheKey returns the Redis key for a single-use WebSocket upgrade ticket.
+// Stores: STRING containing a 32-byte binary payload (16-byte userID + 16-byte sessionID).
 func TicketCacheKey(tid uuid.UUID) string {
 	return "gateway:ticket:" + tid.String() + ":v1"
 }
 
+// ConnCacheKey returns the Redis key for a user's active WebSocket routing map.
+// Stores: HASH mapping sessionID -> hubID with a per-field TTL (HEXPIRE).
+// Hash-tagged by userID for Redis Cluster co-location with PresenceCacheKey.
 func ConnCacheKey(uid uuid.UUID) string {
-	return "gateway:conn:{" + uid.String() + "}:v1" // HASH  sessionID -> hubID  (per-field TTL + key TTL)
+	return "gateway:conn:{" + uid.String() + "}:v1"
 }
 
+// PresenceCacheKey returns the Redis key for a user's current presence state.
+// Stores: STRING encoding the presence integer (refreshed on register/heartbeat).
+// Hash-tagged by userID for Redis Cluster co-location with ConnCacheKey.
 func PresenceCacheKey(uid uuid.UUID) string {
-	return "gateway:presence:{" + uid.String() + "}:v1" // STRING  "1"  (TTL, refreshed by heartbeat)
+	return "gateway:presence:{" + uid.String() + "}:v1"
 }
 
+// PresenceDueKey returns the Redis key for the global offline-check schedule.
+// Stores: ZSET mapping userID -> next check timestamp in Unix milliseconds.
 func PresenceDueKey() string {
-	return "gateway:presence-due:v1" // ZSET: userID -> fire time (unix ms)
+	return "gateway:presence-due:v1"
 }
 
-// PresenceChange is a transition of a user's stored presence. An absent key is PresenceOffline.
-type PresenceChange struct {
-	Previous, Current Presence
-}
-
-// RegisterResult describes the effect of registering a client.
-type RegisterResult struct {
-	Change PresenceChange
-	// ReplacedHub is the other hub that previously owned this session, or
-	// uuid.Nil. The caller should tell it to close its connection.
-	ReplacedHub uuid.UUID
-}
-
+// Cache wraps Redis operations for gateway tickets, session routing, and
+// presence state.
 type Cache struct {
 	client redis.Cmdable
 }
 
+// NewCache constructs a Cache backed by client.
 func NewCache(client redis.Cmdable) *Cache {
 	return &Cache{client: client}
 }
@@ -93,77 +96,87 @@ func (c *Cache) PunchTicket(ctx context.Context, id uuid.UUID) (userID, sessionI
 	return userID, sessionID, nil
 }
 
-// registerClientScript maps the session to its hub and settles the user's presence.
-// KEYS: conn, presence. ARGV: hubID, sessionID, requestedPresence, connTTL, presenceTTL (seconds).
+// registerClientScript maps the session to its hub with a per-field TTL and
+// overwrites the user's presence with the caller-settled value.
+// KEYS: connKey, presenceKey.
+// ARGV: hubID, sessionID, presence, connTTL, presenceTTL (seconds).
 // Returns {previousPresence, currentPresence, previousOwner}; absent values are ”.
 var registerClientScript = redis.NewScript(`
-    local conn, presenceKey = KEYS[1], KEYS[2]
-    local field = ARGV[2]
+    local connKey, presenceKey = KEYS[1], KEYS[2]
+    local newHubID, newSessionID, newPresence = ARGV[1], ARGV[2], ARGV[3]
+    local connTTL, presenceTTL = ARGV[4], ARGV[5]
 
-    local prevOwner = redis.call('HGET', conn, field)
+	local prevHubID = redis.call('HGET', connKey, newSessionID)
     local prevPresence = redis.call('GET', presenceKey)
 
-    -- Other live sessions, not counting this session's previous connection.
-    local others = #redis.call('HKEYS', conn)
-    if prevOwner then others = others - 1 end
+    redis.call('HSET', connKey, newSessionID, newHubID)
+    redis.call('HEXPIRE', connKey, connTTL, 'FIELDS', 1, newSessionID)
+    redis.call('SET', presenceKey, newPresence, 'EX', presenceTTL)
 
-    -- With another device live, keep the presence it already has.
-    local current = ARGV[3]
-    if others > 0 and prevPresence then current = prevPresence end
-
-    redis.call('HSET', conn, field, ARGV[1])
-    redis.call('HEXPIRE', conn, ARGV[4], 'FIELDS', 1, field)
-    redis.call('SET', presenceKey, current, 'EX', ARGV[5])
-
-    return { prevPresence or '', current, prevOwner or '' }
+    return { prevPresence or '', newPresence, prevHubID or '' }
 `)
 
-// RegisterClient records the session's hub and settles the user's presence.
-// It never announces anything: the caller compares the returned change's
-// visible values before broadcasting.
+// RegisterClientResult captures the prior and settled state after registering a
+// session. PrevHubID is the previous owner only when another hub held the
+// session (same-hub reconnects are normalized to uuid.Nil by parseRegisterClientResult).
+type RegisterClientResult struct {
+	PrevPresence Presence
+	NewPresence  Presence
+	PrevHubID    uuid.UUID
+}
+
+// Register records the session's routing entry, overwrites the user's
+// presence with the caller-settled value, and schedules a fallback sweeper
+// check.
 func (c *Cache) RegisterClient(
 	ctx context.Context,
 	hubID, userID, sessionID uuid.UUID,
 	p Presence,
-) (RegisterResult, error) {
-	reply, err := registerClientScript.Run(ctx, c.client,
+) (RegisterClientResult, error) {
+	result, err := registerClientScript.Run(ctx, c.client,
 		[]string{ConnCacheKey(userID), PresenceCacheKey(userID)},
 		hubID.String(), sessionID.String(), connectPresence(p).Int(),
 		int(ConnCacheTTL/time.Second), int(PresenceCacheTTL/time.Second),
 	).StringSlice()
 	if err != nil {
-		return RegisterResult{}, redisx.MapError(err)
+		return RegisterClientResult{}, redisx.MapError(err)
 	}
 
-	res, err := parseRegisterReply(reply, hubID)
+	res, err := parseRegisterClientResult(result, hubID)
 	if err != nil {
-		return RegisterResult{}, err
+		return RegisterClientResult{}, err
 	}
 
-	// If this user stops heartbeating (hub crash), the sweeper finds them here.
 	c.scheduleOfflineCheck(ctx, userID, time.Now().Add(ConnCacheTTL+presenceGracePeriod))
 	return res, nil
 }
 
-// unregisterClientScript removes the session only if hubID still owns it.
-// KEYS: conn. ARGV: hubID, sessionID. Returns {removed, lastSession}.
+// unregisterClientScript removes sessionID from connKey only if hubID still
+// owns it, and reports whether the sessionID was removed and if no sessions remain.
+// removed - 0 = sessionID not removed from hash, 1 = sessionID removed from hash
+// lastSession - 0 = sessionID not removed or at least one other sessionID in hash,
+// 1 = hash is now empty
+// KEYS: connKey.
+// ARGV: hubID, sessionID.
+// Returns {removed, lastSession} as 0/1 integers.
 var unregisterClientScript = redis.NewScript(`
-    local owner = redis.call('HGET', KEYS[1], ARGV[2])
-    if not owner or owner ~= ARGV[1] then
+    local connKey = KEYS[1]
+    local hubID, sessionID = ARGV[1], ARGV[2]
+
+    local prevHubID = redis.call('HGET', connKey, sessionID)
+    if not prevHubID or prevHubID ~= hubID then
         return { 0, 0 }
     end
 
-    redis.call('HDEL', KEYS[1], ARGV[2])
-    if #redis.call('HKEYS', KEYS[1]) == 0 then
+    redis.call('HDEL', connKey, sessionID)
+    if redis.call('HLEN', connKey) == 0 then
         return { 1, 1 }
     end
     return { 1, 0 }
 `)
 
-// UnregisterClient removes the session from routing. It does not announce
-// the user as offline: when the last session leaves, an offline check is
-// scheduled presenceGracePeriod ahead, so a refresh or brief network dip
-// never flickers friends' presence.
+// UnregisterClient removes the session from routing. When the last session leaves,
+// an offline check is scheduled presenceGracePeriod ahead.
 func (c *Cache) UnregisterClient(
 	ctx context.Context,
 	hubID, userID, sessionID uuid.UUID,
@@ -208,29 +221,31 @@ func connectPresence(p Presence) Presence {
 	return p
 }
 
-func parseRegisterReply(r []string, hubID uuid.UUID) (RegisterResult, error) {
+// parseRegisterClientResult decodes the Lua tuple from registerClientScript and
+// clears PrevHubID when the previous owner matches newHubID.
+func parseRegisterClientResult(r []string, newHubID uuid.UUID) (RegisterClientResult, error) {
 	if len(r) != 3 {
-		return RegisterResult{}, redisx.ErrCorrupted.WithCause(
+		return RegisterClientResult{}, redisx.ErrCorrupted.WithCause(
 			fmt.Errorf("register reply has %d elements, want 3", len(r)))
 	}
 
-	prev, err := parseStoredPresence(r[0])
+	prevPresence, err := parseStoredPresence(r[0])
 	if err != nil {
-		return RegisterResult{}, err
+		return RegisterClientResult{}, err
 	}
-	curr, err := parseStoredPresence(r[1])
+	newPresence, err := parseStoredPresence(r[1])
 	if err != nil {
-		return RegisterResult{}, err
+		return RegisterClientResult{}, err
 	}
 
-	res := RegisterResult{Change: PresenceChange{Previous: prev, Current: curr}}
+	res := RegisterClientResult{PrevPresence: prevPresence, NewPresence: newPresence}
 	if r[2] != "" {
-		owner, err := uuid.Parse(r[2])
+		prevHubID, err := uuid.Parse(r[2])
 		if err != nil {
-			return RegisterResult{}, redisx.ErrCorrupted.WithCause(err)
+			return RegisterClientResult{}, redisx.ErrCorrupted.WithCause(err)
 		}
-		if owner != hubID {
-			res.ReplacedHub = owner
+		if prevHubID != newHubID {
+			res.PrevHubID = prevHubID
 		}
 	}
 	return res, nil

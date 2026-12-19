@@ -5,6 +5,7 @@ package outbox_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"sync"
 	"testing"
@@ -156,50 +157,101 @@ func BenchmarkLifecycle(b *testing.B) {
 }
 
 // BenchmarkClaim measures claim latency against the size of the due backlog.
-// After each claim the events are released again (untimed) so the backlog stays
-// the size under test. The result therefore includes steady-state churn: the
-// dead index entries and tuple versions that claims and releases leave behind.
+// After each claim the events are released (untimed) so the backlog stays the
+// size under test, so the timed claims run against a table that is rewritten
+// continuously. Every invocation starts from a freshly seeded database, so
+// samples are independent. Run it with a fixed iteration count
+// (BENCHTIME=500x) to bound the churn one sample accumulates.
 func BenchmarkClaim(b *testing.B) {
 	for _, backlog := range []int{1_000, 100_000, 1_000_000} {
-		b.Run(fmt.Sprintf("backlog=%d", backlog), func(b *testing.B) {
-			// The parent of sub-benchmarks runs once, so the table is built once.
-			repo, _, pool := newRepo(b)
-			requireDurable(b, pool)
+		for _, limit := range []int{4, 64} {
+			b.Run(fmt.Sprintf("backlog=%d/limit=%d", backlog, limit), func(b *testing.B) {
+				repo, _, pool := newRepo(b)
+				requireDurable(b, pool)
+				benchAutovacuum(b, pool)
 
-			seedBulk(b, pool, bulk{count: backlog, typ: testType,
-				next: ago("1 hour"), lease: "NULL", processed: "NULL", dead: "NULL"})
-			analyze(b, pool)
+				seedBulk(b, pool, bulk{count: backlog, typ: testType,
+					next: ago("1 hour"), lease: "NULL", processed: "NULL", dead: "NULL"})
+				analyze(b, pool)
 
-			for _, limit := range []int{4, 64} {
-				b.Run(fmt.Sprintf("limit=%d", limit), func(b *testing.B) {
-					ctx := context.Background()
-					worker := uuid.New()
-					types := []string{testType}
-					leases := make([]outbox.Lease, 0, limit)
+				ctx := context.Background()
+				worker := uuid.New()
+				types := []string{testType}
+				leases := make([]outbox.Lease, 0, limit)
 
-					b.ResetTimer()
-					for i := 0; i < b.N; i++ {
-						evs, err := repo.ClaimPending(ctx, worker, time.Minute, types, int32(limit))
-						if err != nil || len(evs) != limit {
-							b.Fatalf("claimed %d of %d events (err %v)", len(evs), limit, err)
-						}
-
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					evs, err := repo.ClaimPending(ctx, worker, time.Minute, types, int32(limit))
+					if err != nil || len(evs) != limit {
 						b.StopTimer()
-						leases = leases[:0]
-						for _, e := range evs {
-							leases = append(leases, outbox.Lease{EventID: e.ID, WorkerID: worker, Attempt: e.Attempts})
-						}
-						if _, err := repo.ReleaseLeaseBatch(ctx, worker, leases); err != nil {
-							b.Fatal(err)
-						}
-						b.StartTimer()
+						claimDiagnostics(b, pool, i)
+						b.Fatalf("iteration %d: claimed %d of %d events (err %v)", i, len(evs), limit, err)
 					}
+
 					b.StopTimer()
-					reportPerEvent(b, limit)
-				})
-			}
-		})
+					leases = leases[:0]
+					for _, e := range evs {
+						leases = append(leases, outbox.Lease{EventID: e.ID, WorkerID: worker, Attempt: e.Attempts})
+					}
+					n, err := repo.ReleaseLeaseBatch(ctx, worker, leases)
+					if err != nil || n != int64(limit) {
+						claimDiagnostics(b, pool, i)
+						b.Fatalf("iteration %d: released %d of %d leases (err %v)", i, n, limit, err)
+					}
+					b.StartTimer()
+				}
+				b.StopTimer()
+				reportPerEvent(b, limit)
+			})
+		}
 	}
+}
+
+// claimDiagnostics logs what the table looks like when a claim comes up short,
+// so a failure says whether rows are stuck leased, pushed into the future, or
+// gone, and whether vacuum is keeping up.
+func claimDiagnostics(b *testing.B, pool *pgxpool.Pool, iteration int) {
+	b.Helper()
+	ctx := context.Background()
+
+	var total, due, leased, future int
+	err := pool.QueryRow(ctx, `
+SELECT count(*),
+       count(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL
+                          AND attempts < max_attempts AND next_attempt_at <= now()),
+       count(*) FILTER (WHERE locked_by IS NOT NULL),
+       count(*) FILTER (WHERE locked_by IS NULL AND next_attempt_at > now())
+FROM outbox_events`).Scan(&total, &due, &leased, &future)
+	if err != nil {
+		b.Logf("diagnostics: %v", err)
+		return
+	}
+
+	var dead int64
+	var vacuumed *time.Time
+	if err := pool.QueryRow(ctx, `
+SELECT n_dead_tup, GREATEST(last_autovacuum, last_vacuum)
+FROM pg_stat_user_tables WHERE relname = 'outbox_events'`).Scan(&dead, &vacuumed); err != nil {
+		b.Logf("diagnostics: no vacuum stats: %v", err)
+	}
+
+	b.Logf("diagnostics at iteration %d: rows=%d due=%d leased=%d waiting-in-future=%d dead-tuples=%d last-vacuum=%v",
+		iteration, total, due, leased, future, dead, vacuumed)
+}
+
+// benchAutovacuum applies the per-table autovacuum settings recommended for a
+// queue table when OUTBOX_BENCH_AUTOVAC_TUNED=1. Otherwise the table keeps
+// PostgreSQL's defaults, so the two configurations can be compared.
+func benchAutovacuum(b *testing.B, pool *pgxpool.Pool) {
+	b.Helper()
+
+	if os.Getenv("OUTBOX_BENCH_AUTOVAC_TUNED") != "1" {
+		return
+	}
+	mustExec(b, pool, `ALTER TABLE outbox_events SET (
+    autovacuum_vacuum_scale_factor  = 0.01,
+    autovacuum_vacuum_threshold     = 1000,
+    autovacuum_analyze_scale_factor = 0.02)`)
 }
 
 // BenchmarkDeleteProcessed measures the janitor's batched purge.
@@ -223,6 +275,34 @@ func BenchmarkDeleteProcessed(b *testing.B) {
 			}
 			b.StopTimer()
 			reportPerEvent(b, batch)
+		})
+	}
+}
+
+// BenchmarkCreateBatchSweep locates where CreateBatch stops beating single
+// inserts, in finer steps than BenchmarkCreate.
+func BenchmarkCreateBatchSweep(b *testing.B) {
+	for _, size := range []int{10, 20, 30, 50, 75, 100, 150, 200, 500} {
+		b.Run(fmt.Sprintf("events=%d", size), func(b *testing.B) {
+			repo, store, pool := newRepo(b)
+			requireDurable(b, pool)
+
+			batches := make([][]*outbox.Event, b.N)
+			for i := range batches {
+				batches[i] = benchEvents(b, size)
+			}
+
+			ctx := context.Background()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := store.ExecTx(ctx, func(ctx context.Context) error {
+					return repo.CreateBatch(ctx, batches[i])
+				}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			reportPerEvent(b, size)
 		})
 	}
 }

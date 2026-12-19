@@ -1,0 +1,62 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+BenchmarkCreateBatchSweep/events=10-32         	    1488	   1578532 ns/op	      6335 events/s	    157853 ns/event	   14085 B/op	     279 allocs/op
+--- BENCH: BenchmarkCreateBatchSweep/events=10-32
+    bench_integration_test.go:45: postgres 18.4, shared_buffers=256MB, max_connections=200; go go1.26.4, GOMAXPROCS=32
+BenchmarkCreateBatchSweep/events=10-32         	    1320	   1538545 ns/op	      6500 events/s	    153854 ns/event	   13978 B/op	     279 allocs/op
+BenchmarkCreateBatchSweep/events=10-32         	    1646	   1512568 ns/op	      6611 events/s	    151257 ns/event	   14089 B/op	     279 allocs/op
+BenchmarkCreateBatchSweep/events=10-32         	    1357	   1608691 ns/op	      6216 events/s	    160869 ns/event	   13963 B/op	     279 allocs/op
+BenchmarkCreateBatchSweep/events=10-32         	    1959	   1438253 ns/op	      6953 events/s	    143825 ns/event	   13876 B/op	     279 allocs/op
+BenchmarkCreateBatchSweep/events=10-32         	    1506	   1545705 ns/op	      6470 events/s	    154570 ns/event	   13903 B/op	     279 allocs/op
+BenchmarkCreateBatchSweep/events=20-32         	    1196	   2316511 ns/op	      8634 events/s	    115826 ns/event	   29014 B/op	     521 allocs/op
+BenchmarkCreateBatchSweep/events=20-32         	    1098	   1844066 ns/op	     10846 events/s	     92203 ns/event	   29179 B/op	     521 allocs/op
+BenchmarkCreateBatchSweep/events=20-32         	    1106	   2246853 ns/op	      8901 events/s	    112343 ns/event	   29233 B/op	     521 allocs/op
+BenchmarkCreateBatchSweep/events=20-32         	    1158	   1906585 ns/op	     10490 events/s	     95329 ns/event	   29078 B/op	     521 allocs/op
+BenchmarkCreateBatchSweep/events=20-32         	    1347	   1914176 ns/op	     10448 events/s	     95709 ns/event	   29045 B/op	     521 allocs/op
+BenchmarkCreateBatchSweep/events=20-32         	    1353	   2376094 ns/op	      8417 events/s	    118805 ns/event	   29001 B/op	     521 allocs/op
+BenchmarkCreateBatchSweep/events=30-32         	     897	   3103384 ns/op	      9667 events/s	    103446 ns/event	   42364 B/op	     762 allocs/op
+BenchmarkCreateBatchSweep/events=30-32         	    1315	   2957010 ns/op	     10145 events/s	     98567 ns/event	   42269 B/op	     762 allocs/op
+BenchmarkCreateBatchSweep/events=30-32         	     902	   2722033 ns/op	     11021 events/s	     90734 ns/event	   42426 B/op	     762 allocs/op
+BenchmarkCreateBatchSweep/events=30-32         	     758	   2884016 ns/op	     10402 events/s	     96134 ns/event	   42346 B/op	     762 allocs/op
+BenchmarkCreateBatchSweep/events=30-32         	    1081	   2665981 ns/op	     11253 events/s	     88866 ns/event	   42356 B/op	     762 allocs/op
+BenchmarkCreateBatchSweep/events=30-32         	     969	   2076381 ns/op	     14448 events/s	     69213 ns/event	   42261 B/op	     762 allocs/op
+BenchmarkCreateBatchSweep/events=50-32         	     645	   6800901 ns/op	      7352 events/s	    136018 ns/event	   75199 B/op	    1244 allocs/op
+BenchmarkCreateBatchSweep/events=50-32         	     364	   8158830 ns/op	      6128 events/s	    163177 ns/event	   75573 B/op	    1244 allocs/op
+BenchmarkCreateBatchSweep/events=50-32         	     351	   9113179 ns/op	      5487 events/s	    182264 ns/event	   75438 B/op	    1244 allocs/op
+BenchmarkCreateBatchSweep/events=50-32         	     300	   9547906 ns/op	      5237 events/s	    190958 ns/event	   75413 B/op	    1244 allocs/op
+BenchmarkCreateBatchSweep/events=50-32         	     348	   7071635 ns/op	      7071 events/s	    141433 ns/event	   75251 B/op	    1244 allocs/op
+BenchmarkCreateBatchSweep/events=50-32         	     391	  10031083 ns/op	      4985 events/s	    200622 ns/event	   75486 B/op	    1244 allocs/op
+BenchmarkCreateBatchSweep/events=75-32         	     100	  27535897 ns/op	      2724 events/s	    367145 ns/event	  111600 B/op	    1847 allocs/op
+BenchmarkCreateBatchSweep/events=75-32         	     100	  25306316 ns/op	      2964 events/s	    337418 ns/event	  110963 B/op	    1847 allocs/op
+BenchmarkCreateBatchSweep/events=75-32         	     100	  23179042 ns/op	      3236 events/s	    309054 ns/event	  109644 B/op	    1847 allocs/op
+BenchmarkCreateBatchSweep/events=75-32         	     100	  25387839 ns/op	      2954 events/s	    338505 ns/event	  108975 B/op	    1847 allocs/op
+BenchmarkCreateBatchSweep/events=75-32         	     100	  27498242 ns/op	      2727 events/s	    366643 ns/event	  109625 B/op	    1847 allocs/op
+BenchmarkCreateBatchSweep/events=75-32         	     100	  24020759 ns/op	      3122 events/s	    320277 ns/event	  110284 B/op	    1847 allocs/op
+BenchmarkCreateBatchSweep/events=100-32        	     100	  32823080 ns/op	      3047 events/s	    328231 ns/event	  145939 B/op	    2448 allocs/op
+BenchmarkCreateBatchSweep/events=100-32        	     100	  34239106 ns/op	      2921 events/s	    342391 ns/event	  147061 B/op	    2448 allocs/op
+BenchmarkCreateBatchSweep/events=100-32        	     100	  28077319 ns/op	      3562 events/s	    280773 ns/event	  146566 B/op	    2448 allocs/op
+BenchmarkCreateBatchSweep/events=100-32        	     100	  36006550 ns/op	      2777 events/s	    360066 ns/event	  145772 B/op	    2448 allocs/op
+BenchmarkCreateBatchSweep/events=100-32        	     100	  38274047 ns/op	      2613 events/s	    382740 ns/event	  145776 B/op	    2448 allocs/op
+BenchmarkCreateBatchSweep/events=100-32        	     100	  35509093 ns/op	      2816 events/s	    355091 ns/event	  145262 B/op	    2448 allocs/op
+BenchmarkCreateBatchSweep/events=150-32        	     100	  45631571 ns/op	      3287 events/s	    304210 ns/event	  235843 B/op	    3651 allocs/op
+BenchmarkCreateBatchSweep/events=150-32        	      55	  45940251 ns/op	      3265 events/s	    306268 ns/event	  237292 B/op	    3652 allocs/op
+BenchmarkCreateBatchSweep/events=150-32        	     100	  44242810 ns/op	      3390 events/s	    294952 ns/event	  234499 B/op	    3651 allocs/op
+BenchmarkCreateBatchSweep/events=150-32        	     100	  45413968 ns/op	      3303 events/s	    302760 ns/event	  234522 B/op	    3651 allocs/op
+BenchmarkCreateBatchSweep/events=150-32        	     100	  46717994 ns/op	      3211 events/s	    311453 ns/event	  234501 B/op	    3651 allocs/op
+BenchmarkCreateBatchSweep/events=150-32        	     100	  44901454 ns/op	      3341 events/s	    299343 ns/event	  235186 B/op	    3651 allocs/op
+BenchmarkCreateBatchSweep/events=200-32        	     100	  45962761 ns/op	      4351 events/s	    229814 ns/event	  317103 B/op	    4854 allocs/op
+BenchmarkCreateBatchSweep/events=200-32        	     100	  44470488 ns/op	      4497 events/s	    222352 ns/event	  315793 B/op	    4854 allocs/op
+BenchmarkCreateBatchSweep/events=200-32        	     100	  46477472 ns/op	      4303 events/s	    232387 ns/event	  317742 B/op	    4853 allocs/op
+BenchmarkCreateBatchSweep/events=200-32        	      54	  44131891 ns/op	      4532 events/s	    220659 ns/event	  318144 B/op	    4854 allocs/op
+BenchmarkCreateBatchSweep/events=200-32        	     100	  46064996 ns/op	      4342 events/s	    230325 ns/event	  317262 B/op	    4854 allocs/op
+BenchmarkCreateBatchSweep/events=200-32        	      56	  46695730 ns/op	      4283 events/s	    233479 ns/event	  317709 B/op	    4855 allocs/op
+BenchmarkCreateBatchSweep/events=500-32        	      54	  48776039 ns/op	     10251 events/s	     97552 ns/event	  689581 B/op	   12057 allocs/op
+BenchmarkCreateBatchSweep/events=500-32        	      50	  49311688 ns/op	     10140 events/s	     98623 ns/event	  687678 B/op	   12058 allocs/op
+BenchmarkCreateBatchSweep/events=500-32        	      49	  49101027 ns/op	     10183 events/s	     98202 ns/event	  687768 B/op	   12057 allocs/op
+BenchmarkCreateBatchSweep/events=500-32        	     100	  46433831 ns/op	     10768 events/s	     92868 ns/event	  684517 B/op	   12056 allocs/op
+BenchmarkCreateBatchSweep/events=500-32        	      52	  48232194 ns/op	     10367 events/s	     96464 ns/event	  688668 B/op	   12057 allocs/op
+BenchmarkCreateBatchSweep/events=500-32        	      49	  48351143 ns/op	     10341 events/s	     96702 ns/event	  687944 B/op	   12058 allocs/op
+PASS
+ok  	bonfire-api/internal/outbox	202.290s

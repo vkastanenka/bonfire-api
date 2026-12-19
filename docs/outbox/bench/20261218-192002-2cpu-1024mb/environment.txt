@@ -1,0 +1,15 @@
+date:            2026-12-19T00:20:04Z
+commit:          b1533c9 (dirty)
+go:              go version go1.26.4 windows/amd64
+docker engine:   32 CPUs, 16674570240 bytes
+postgres limits: 2 CPUs, 1024 MB
+image id:        sha256:96d56f7f57c6aacd1fcb908bc83b345ec5f83231ee486dd66a1baadce274db88
+postgres:        PostgreSQL 18.4 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+autovacuum tuned: 0
+fsync = on
+synchronous_commit = on
+full_page_writes = on
+wal_sync_method = fdatasync
+shared_buffers = 256MB
+max_connections = 200
+autovacuum = on

@@ -5,6 +5,8 @@
 #   bash scripts/bench.sh                      # 2 CPUs, 1 GiB, full suite
 #   CPUS=1 MEM_MB=512 bash scripts/bench.sh    # a smaller tier
 #   COUNT=3 PATTERN=BenchmarkCreate bash scripts/bench.sh
+#   BENCHTIME=500x PATTERN=BenchmarkClaim bash scripts/bench.sh        # fixed iteration count
+#   OUTBOX_BENCH_AUTOVAC_TUNED=1 PATTERN=BenchmarkClaim bash scripts/bench.sh   # per-table autovacuum settings
 set -euo pipefail
 
 CPUS="${CPUS:-2}"
@@ -16,6 +18,10 @@ IMAGE="${IMAGE:-postgres:18-alpine}"
 PORT="${PORT:-55433}"
 NAME="outbox_bench_pg"
 OUT="docs/outbox/bench/$(date +%Y%m%d-%H%M%S)-${CPUS}cpu-${MEM_MB}mb"
+
+if [ "${OUTBOX_BENCH_AUTOVAC_TUNED:-0}" = "1" ]; then
+  OUT="$OUT-vacuumtuned"
+fi
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
@@ -43,6 +49,7 @@ psql_show() { docker exec "$NAME" psql -U postgres -Atc "show $1"; }
   echo "postgres limits: ${CPUS} CPUs, ${MEM_MB} MB"
   echo "image id:        $(docker image inspect "$IMAGE" --format '{{.Id}}')"
   echo "postgres:        $(docker exec "$NAME" psql -U postgres -Atc 'select version()')"
+  echo "autovacuum tuned: ${OUTBOX_BENCH_AUTOVAC_TUNED:-0}"
   for s in fsync synchronous_commit full_page_writes wal_sync_method shared_buffers max_connections autovacuum; do
     echo "$s = $(psql_show "$s")"
   done
@@ -52,6 +59,11 @@ cat "$OUT/environment.txt"
 TEST_POSTGRES_DSN="postgres://postgres:bench@localhost:${PORT}/postgres?sslmode=disable" \
   go test -tags integration -run '^$' -bench "$PATTERN" -benchmem \
   -benchtime "$BENCHTIME" -count "$COUNT" -timeout 90m ./internal/outbox/ | tee "$OUT/raw.txt"
+
+if grep -q -- '--- FAIL' "$OUT/raw.txt"; then
+  echo "a benchmark failed; see $OUT/raw.txt" >&2
+  exit 1
+fi
 
 if command -v benchstat >/dev/null 2>&1; then
   benchstat "$OUT/raw.txt" | tee "$OUT/summary.txt"

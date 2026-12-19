@@ -1,0 +1,44 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+BenchmarkClaim/backlog=1000/limit=4-32         	     500	    932401 ns/op	      4290 events/s	    233100 ns/event	    6696 B/op	     106 allocs/op
+--- BENCH: BenchmarkClaim/backlog=1000/limit=4-32
+    bench_integration_test.go:45: postgres 18.4, shared_buffers=256MB, max_connections=200; go go1.26.4, GOMAXPROCS=32
+BenchmarkClaim/backlog=1000/limit=4-32         	     500	    931310 ns/op	      4295 events/s	    232827 ns/event	    6693 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000/limit=4-32         	     500	    925730 ns/op	      4321 events/s	    231432 ns/event	    6695 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000/limit=4-32         	     500	    969620 ns/op	      4125 events/s	    242405 ns/event	    6692 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000/limit=4-32         	     500	    930511 ns/op	      4299 events/s	    232628 ns/event	    6693 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000/limit=4-32         	     500	    940871 ns/op	      4251 events/s	    235218 ns/event	    6695 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000/limit=64-32        	     500	   1350729 ns/op	     47382 events/s	     21105 ns/event	   81365 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000/limit=64-32        	     500	   1346745 ns/op	     47522 events/s	     21043 ns/event	   81312 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000/limit=64-32        	     500	   1344189 ns/op	     47612 events/s	     21003 ns/event	   81332 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000/limit=64-32        	     500	   1336025 ns/op	     47903 events/s	     20875 ns/event	   81305 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000/limit=64-32        	     500	   1339821 ns/op	     47768 events/s	     20935 ns/event	   81383 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000/limit=64-32        	     500	   1500610 ns/op	     42649 events/s	     23447 ns/event	   81343 B/op	     890 allocs/op
+BenchmarkClaim/backlog=100000/limit=4-32       	     500	   1019994 ns/op	      3922 events/s	    254998 ns/event	    6694 B/op	     106 allocs/op
+BenchmarkClaim/backlog=100000/limit=4-32       	     500	   1041896 ns/op	      3839 events/s	    260474 ns/event	    6694 B/op	     106 allocs/op
+BenchmarkClaim/backlog=100000/limit=4-32       	     500	   1082747 ns/op	      3694 events/s	    270687 ns/event	    6696 B/op	     106 allocs/op
+BenchmarkClaim/backlog=100000/limit=4-32       	     500	   1107369 ns/op	      3612 events/s	    276842 ns/event	    6693 B/op	     106 allocs/op
+BenchmarkClaim/backlog=100000/limit=4-32       	     500	   1076403 ns/op	      3716 events/s	    269101 ns/event	    6693 B/op	     106 allocs/op
+BenchmarkClaim/backlog=100000/limit=4-32       	     500	   1031038 ns/op	      3880 events/s	    257759 ns/event	    6694 B/op	     106 allocs/op
+BenchmarkClaim/backlog=100000/limit=64-32      	     500	   1609949 ns/op	     39753 events/s	     25155 ns/event	   81294 B/op	     890 allocs/op
+BenchmarkClaim/backlog=100000/limit=64-32      	     500	   1453480 ns/op	     44032 events/s	     22711 ns/event	   81276 B/op	     890 allocs/op
+BenchmarkClaim/backlog=100000/limit=64-32      	     500	   1450917 ns/op	     44110 events/s	     22671 ns/event	   81327 B/op	     890 allocs/op
+BenchmarkClaim/backlog=100000/limit=64-32      	     500	   1468540 ns/op	     43581 events/s	     22946 ns/event	   81309 B/op	     890 allocs/op
+BenchmarkClaim/backlog=100000/limit=64-32      	     500	   1478013 ns/op	     43301 events/s	     23094 ns/event	   81370 B/op	     890 allocs/op
+BenchmarkClaim/backlog=100000/limit=64-32      	     500	   1517160 ns/op	     42184 events/s	     23706 ns/event	   81306 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000000/limit=4-32      	     500	   1128100 ns/op	      3546 events/s	    282025 ns/event	    6693 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000000/limit=4-32      	     500	   1085755 ns/op	      3684 events/s	    271439 ns/event	    6694 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000000/limit=4-32      	     500	   1061587 ns/op	      3768 events/s	    265397 ns/event	    6711 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000000/limit=4-32      	     500	   1068195 ns/op	      3745 events/s	    267049 ns/event	    6692 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000000/limit=4-32      	     500	   1071789 ns/op	      3732 events/s	    267947 ns/event	    6694 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000000/limit=4-32      	     500	   1068207 ns/op	      3745 events/s	    267052 ns/event	    6691 B/op	     106 allocs/op
+BenchmarkClaim/backlog=1000000/limit=64-32     	     500	   1598563 ns/op	     40036 events/s	     24978 ns/event	   81287 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000000/limit=64-32     	     500	   1566420 ns/op	     40858 events/s	     24475 ns/event	   81256 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000000/limit=64-32     	     500	   1525699 ns/op	     41948 events/s	     23839 ns/event	   81306 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000000/limit=64-32     	     500	   1587591 ns/op	     40313 events/s	     24806 ns/event	   81280 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000000/limit=64-32     	     500	   1541356 ns/op	     41522 events/s	     24084 ns/event	   81316 B/op	     890 allocs/op
+BenchmarkClaim/backlog=1000000/limit=64-32     	     500	   1547209 ns/op	     41365 events/s	     24175 ns/event	   81261 B/op	     890 allocs/op
+PASS
+ok  	bonfire-api/internal/outbox	161.135s

@@ -2,12 +2,19 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"bonfire-api/internal/db"
 	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	maxCreateManyItems       = 3
+	maxClaimLimit      int32 = 12
 )
 
 var dbErrors = db.ErrorMapper{}
@@ -20,12 +27,9 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-// Create inserts one pending event. Call it with the transaction context from
-// ExecTx so the event commits or rolls back with the domain write; using the
-// outer context would commit it independently.
-func (r *Repository) Create(ctx context.Context, e *Event) error {
+// Create inserts one pending event.
+func (r *Repository) Create(ctx context.Context, e *NewEvent) error {
 	err := r.store.OutboxEventCreate(ctx, db.OutboxEventCreateParams{
-		ID:          e.ID,
 		Type:        e.Type,
 		TraceID:     e.TraceID,
 		Payload:     e.Payload,
@@ -38,18 +42,18 @@ func (r *Repository) Create(ctx context.Context, e *Event) error {
 	return nil
 }
 
-// CreateBatch inserts several pending events in one COPY round trip, with the
-// same transactional requirement as Create. The batch is all-or-nothing, and an
-// empty slice is a no-op.
-func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
+// CreateMany inserts pending events in one statement.
+func (r *Repository) CreateMany(ctx context.Context, events []*NewEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
+	if len(events) > maxCreateManyItems {
+		return ErrCreateManyItemsTooLarge
+	}
 
-	params := make([]db.OutboxEventCreateBatchParams, len(events))
+	params := make([]db.OutboxEventCreateManyParams, len(events))
 	for i, e := range events {
-		params[i] = db.OutboxEventCreateBatchParams{
-			ID:          e.ID,
+		params[i] = db.OutboxEventCreateManyParams{
 			Type:        e.Type,
 			TraceID:     e.TraceID,
 			Payload:     e.Payload,
@@ -57,17 +61,15 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
 		}
 	}
 
-	if _, err := r.store.OutboxEventCreateBatch(ctx, params); err != nil {
+	if _, err := r.store.OutboxEventCreateMany(ctx, params); err != nil {
 		return dbErrors.Map(err)
 	}
 
 	return nil
 }
 
-// ClaimPending leases up to limit due events of the given types for
-// leaseDuration, returning them with incremented attempts as the lease fencing
-// token. Run outside a transaction so lease timestamps reflect statement start;
-// fewer than limit rows may return under contention or expired-lease reclaim.
+// ClaimPending leases up to limit due events of the given types and increments
+// their attempts. It may return fewer than limit.
 func (r *Repository) ClaimPending(
 	ctx context.Context,
 	workerID uuid.UUID,
@@ -75,6 +77,16 @@ func (r *Repository) ClaimPending(
 	types []string,
 	limit int32,
 ) ([]*Event, error) {
+	if leaseDuration <= 0 {
+		return nil, ErrLeaseDurationInvalid
+	}
+	if limit > maxClaimLimit {
+		return nil, ErrClaimPendingLimitTooLarge
+	}
+	if limit <= 0 || len(types) == 0 {
+		return nil, nil
+	}
+
 	rows, err := r.store.OutboxEventClaimPending(ctx, db.OutboxEventClaimPendingParams{
 		WorkerID:     workerID,
 		LeaseSeconds: leaseDuration.Seconds(),
@@ -88,9 +100,8 @@ func (r *Repository) ClaimPending(
 	return eventsFromRows(rows), nil
 }
 
-// RenewLease extends a held lease by leaseDuration from the database clock. It
-// returns ErrLeaseLost if the lease already expired or another worker or attempt
-// owns the event, so the heartbeat can cancel the handler.
+// RenewLease extends a held lease by leaseDuration. It returns ErrLeaseLost if
+// the lease expired or another worker or attempt owns the event.
 func (r *Repository) RenewLease(ctx context.Context, l Lease, leaseDuration time.Duration) error {
 	n, err := r.store.OutboxEventRenewLease(ctx, db.OutboxEventRenewLeaseParams{
 		ID:           l.EventID,
@@ -109,24 +120,29 @@ func (r *Repository) RenewLease(ctx context.Context, l Lease, leaseDuration time
 	return nil
 }
 
-// ReleaseLeaseBatch hands back leases for events that were claimed but never
-// started, restoring one attempt each so the aborted claim does not burn a
-// retry. Each row is fenced by id, locked_by and attempt, so a lease that was
-// already lost and reclaimed is skipped. It returns how many leases were
-// released; fewer than len(leases) is harmless. All leases must belong to workerID.
-func (r *Repository) ReleaseLeaseBatch(ctx context.Context, workerID uuid.UUID, leases []Lease) (int64, error) {
+// ReleaseMany hands back leases for events that were claimed but never started
+// and restores their attempts. It returns how many were released; leases
+// already lost are skipped. All leases must belong to one worker.
+func (r *Repository) ReleaseMany(ctx context.Context, leases []Lease) (int64, error) {
 	if len(leases) == 0 {
 		return 0, nil
 	}
+	if len(leases) > int(maxClaimLimit) {
+		return 0, ErrReleaseManyTooLarge
+	}
 
+	workerID := leases[0].WorkerID
 	ids := make([]uuid.UUID, len(leases))
 	attempts := make([]int32, len(leases))
 	for i, l := range leases {
+		if l.WorkerID != workerID {
+			return 0, ErrLeaseWorkerMismatch
+		}
 		ids[i] = l.EventID
 		attempts[i] = l.Attempt
 	}
 
-	n, err := r.store.OutboxEventReleaseLeaseBatch(ctx, db.OutboxEventReleaseLeaseBatchParams{
+	n, err := r.store.OutboxEventReleaseMany(ctx, db.OutboxEventReleaseManyParams{
 		WorkerID: workerID,
 		Ids:      ids,
 		Attempts: attempts,
@@ -138,34 +154,30 @@ func (r *Repository) ReleaseLeaseBatch(ctx context.Context, workerID uuid.UUID, 
 	return n, nil
 }
 
-// MarkProcessed records a successful handler run for the leased attempt and
-// returns the event's end-to-end latency (database clock, created_at to
-// processed_at). It returns ErrLeaseLost if the lease was lost to expiry,
-// reclaim or the sweeper, in which case another run may own the event.
+// MarkProcessed marks the leased event processed and returns its end-to-end
+// latency. It returns ErrLeaseLost if the lease was lost.
 func (r *Repository) MarkProcessed(ctx context.Context, l Lease) (time.Duration, error) {
-	rows, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
+	latencySeconds, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
 		ID:       l.EventID,
 		WorkerID: l.WorkerID,
 		Attempt:  l.Attempt,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrLeaseLost
+	}
 	if err != nil {
 		return 0, dbErrors.Map(err)
 	}
 
-	if len(rows) == 0 {
-		return 0, ErrLeaseLost
-	}
-
-	return time.Duration(rows[0] * float64(time.Second)), nil
+	return time.Duration(latencySeconds * float64(time.Second)), nil
 }
 
-// Fail records a failed attempt for the leased event and releases the lease. The
-// event is rescheduled after f.RetryDelay, or dead lettered when f.Permanent is
-// set or attempts are exhausted, and the result reports which. f.Err is
-// sanitized and truncated to fit the last_error constraint. It returns
-// ErrLeaseLost if the lease was lost.
-func (r *Repository) Fail(ctx context.Context, l Lease, f Failure) (deadLettered bool, err error) {
-	rows, err := r.store.OutboxEventRecordFailure(ctx, db.OutboxEventRecordFailureParams{
+// MarkFailed records a failed attempt and releases the lease. The event is retried
+// after f.RetryDelay, or dead lettered if f.Permanent is set or attempts are
+// exhausted; the result reports which. It returns ErrLeaseLost if the lease
+// was lost.
+func (r *Repository) MarkFailed(ctx context.Context, l Lease, f Failure) (bool, error) {
+	deadLettered, err := r.store.OutboxEventMarkFailed(ctx, db.OutboxEventMarkFailedParams{
 		ID:                l.EventID,
 		WorkerID:          l.WorkerID,
 		Attempt:           l.Attempt,
@@ -173,24 +185,28 @@ func (r *Repository) Fail(ctx context.Context, l Lease, f Failure) (deadLettered
 		LastError:         formatLastError(f.Err),
 		Permanent:         f.Permanent,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrLeaseLost
+	}
 	if err != nil {
 		return false, dbErrors.Map(err)
 	}
 
-	if len(rows) == 0 {
-		return false, ErrLeaseLost
-	}
-
-	return rows[0], nil
+	return deadLettered, nil
 }
 
-// DeadLetterExhausted dead-letters up to limit due events at or past
-// max_attempts whose lease expired without finalization (unclaimable by
-// ClaimPending). Clears lock ownership to fence late finalizers with
-// ErrLeaseLost; concurrent sweeps split work via SKIP LOCKED. Returning limit
-// rows means more may remain.
+// DeadLetterExhausted dead letters up to limit events that used their final
+// attempt and whose lease expired without being finalized. A result equal to
+// limit means more may remain.
 func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int32) ([]ExhaustedEvent, error) {
-	rows, err := r.store.OutboxEventDeadLetterExpiredExhausted(ctx, limit)
+	if limit > maxClaimLimit {
+		return nil, ErrDeadLetterLimitTooLarge
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	rows, err := r.store.OutboxEventDeadLetterExhausted(ctx, limit)
 	if err != nil {
 		return nil, dbErrors.Map(err)
 	}

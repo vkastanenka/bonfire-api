@@ -16,17 +16,12 @@ import (
 	"github.com/google/uuid"
 )
 
-var (
-	ErrLeaseLost = errors.New("outbox: lease lost")
-	ErrFatal     = errors.New("outbox: fatal execution error")
-)
-
 const (
 	// Default values used when Config fields are zero or negative.
 	defaultPollInterval   = 5 * time.Second
 	defaultLeaseDuration  = 30 * time.Second
 	defaultHandlerTimeout = 15 * time.Second
-	defaultConcurrency    = 4
+	defaultConcurrency    = 2
 	defaultSweepInterval  = 30 * time.Second
 
 	// Per-operation timeouts for repository calls and shutdown grace period.
@@ -119,8 +114,8 @@ func (c Config) withDefaults() Config {
 
 // Worker claims, executes, and finalizes outbox events across a pool of goroutines.
 type Worker struct {
-	repo eventStore // Backing store for claiming, renewing, completing, and failing events.
-	cfg  Config     // Normalized configuration used across polling and execution.
+	repo *Repository // Backing store for claiming, renewing, completing, and failing events.
+	cfg  Config      // Normalized configuration used across polling and execution.
 
 	id      uuid.UUID          // Unique worker identifier used as the lease owner (locked_by) and in logs.
 	sem     chan struct{}      // Counting semaphore bounding concurrent event executions to Concurrency.

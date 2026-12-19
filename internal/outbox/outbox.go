@@ -6,48 +6,22 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"bonfire-api/internal/errs"
 	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
 
 const (
-	defaultMaxAttempts int32 = 10        // claim budget when none is given; last attempt starts ~4-8.5 min after the first
-	maxAllowedAttempts int32 = 15        // ceiling for per-event overrides; last attempt starts ~1.6-3.1 h after the first
+	maxAttemptsDefault int32 = 10        // claim budget when none is given; last attempt starts ~4-8.5 min after the first
+	maxAttemptsLimit   int32 = 15        // ceiling for per-event overrides; last attempt starts ~1.6-3.1 h after the first
 	maxPayloadBytes          = 16 * 1024 // serialized JSON cap; the table CHECK (100 KiB) is a looser backstop
 	maxLastErrorLen          = 4096      // runes cap; matches the table CHECK
 	maxTypeLen               = 100       // runes cap; matches the table CHECK
 	maxTraceIDLen            = 128       // runes cap; matches the table CHECK
-)
-
-var (
-	// ErrMaxAttemptsInvalid: MaxAttempts was negative or above maxAllowedAttempts.
-	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID",
-		fmt.Sprintf("Max attempts must be between 1 and %d.", maxAllowedAttempts))
-
-	// ErrTypeInvalid: the event type was blank or too long.
-	ErrTypeInvalid = errs.Internal("OUTBOX_EVENT_TYPE_INVALID",
-		fmt.Sprintf("Event type must not be blank and must be at most %d characters.", maxTypeLen))
-
-	// ErrTraceIDInvalid: a non-empty trace ID was too long.
-	ErrTraceIDInvalid = errs.Internal("OUTBOX_EVENT_TRACE_ID_INVALID",
-		fmt.Sprintf("Trace ID must be at most %d characters.", maxTraceIDLen))
-
-	// ErrJSONMarshalFailed: the payload could not be serialized.
-	ErrJSONMarshalFailed = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
-
-	// ErrPayloadEmpty: the payload serialized to {}, [] or null.
-	ErrPayloadEmpty = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY", "Outbox event payload must not be empty.")
-
-	// ErrPayloadTooLarge: the serialized payload exceeded maxPayloadBytes.
-	ErrPayloadTooLarge = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE",
-		fmt.Sprintf("Outbox event payload must be at most %d bytes.", maxPayloadBytes))
 )
 
 // Event is a persisted outbox row. Its state (pending, leased, processed, dead lettered)
@@ -103,9 +77,9 @@ func New[T any](eventType string, data T, options ...NewOptions) (*NewEvent, err
 		traceID = util.ToPtr(opts.TraceID)
 	}
 
-	maxAttempts := defaultMaxAttempts
+	maxAttempts := maxAttemptsDefault
 	if opts.MaxAttempts != 0 {
-		if opts.MaxAttempts < 0 || opts.MaxAttempts > maxAllowedAttempts {
+		if opts.MaxAttempts < 0 || opts.MaxAttempts > maxAttemptsLimit {
 			return nil, ErrMaxAttemptsInvalid
 		}
 		maxAttempts = opts.MaxAttempts
@@ -183,14 +157,15 @@ func EventInfoFrom(ctx context.Context) (EventInfo, bool) {
 }
 
 // formatLastError converts err into the value stored in last_error: invalid
-// UTF-8 is replaced, a blank message becomes "unknown error", and a long one is
-// truncated to maxLastErrorLen runes.
+// UTF-8 is replaced, NUL bytes are removed, a blank message becomes "unknown
+// error", and a long one is truncated to maxLastErrorLen runes.
 func formatLastError(err error) *string {
 	if err == nil {
 		return nil
 	}
 
 	s := strings.ToValidUTF8(err.Error(), "\uFFFD")
+	s = strings.ReplaceAll(s, "\x00", "")
 	if strings.TrimSpace(s) == "" {
 		s = "unknown error"
 	}

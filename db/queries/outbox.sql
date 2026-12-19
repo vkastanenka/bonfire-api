@@ -1,22 +1,15 @@
 -- name: OutboxEventCreate :exec
--- Inserts one pending event, due immediately (next_attempt_at defaults to now).
-INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
-    VALUES (@id::uuid, @max_attempts::int, @type::text, sqlc.narg('trace_id')::text, @payload::jsonb);
+INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
+    VALUES (@max_attempts::int, @type::text, sqlc.narg('trace_id')::text, @payload::jsonb);
 
--- name: OutboxEventCreateBatch :copyfrom
--- Inserts many pending events in one COPY round trip. All rows succeed or fail
--- together; a duplicate id or CHECK violation aborts the whole batch.
-INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
-    VALUES ($1, $2, $3, $4, $5);
+-- name: OutboxEventCreateMany :copyfrom
+INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
+    VALUES ($1, $2, $3, $4);
 
 -- name: OutboxEventClaimPending :many
--- Claims up to limit_val due events matching types for worker_id in FIFO
--- (next_attempt_at, id) order. Active leases push next_attempt_at into the
--- future and skip locked rows (FOR UPDATE SKIP LOCKED); expired leases become
--- due and are reclaimed, fencing out prior owners via locked_by and attempts.
--- MATERIALIZED prevents re-evaluating the locking CTE. Filtering by types
--- avoids dead-lettering unknown event types during rolling deploys.
-WITH target_events AS MATERIALIZED (
+-- Leases due events, oldest first. Expired leases are due again, so they are
+-- reclaimed; the attempts increment fences out the previous owner.
+WITH due AS MATERIALIZED (
     SELECT
         id
     FROM
@@ -45,17 +38,15 @@ SET
     attempts = o.attempts + 1,
     updated_at = now()
 FROM
-    target_events t
+    due d
 WHERE
-    o.id = t.id
+    o.id = d.id
 RETURNING
     o.*;
 
 -- name: OutboxEventRenewLease :execrows
--- Extends a held lease by lease_seconds from now (heartbeat). Moves
--- lease_expires_at and next_attempt_at together, as the table CHECK requires.
--- Fenced like MarkProcessed, and also requires the lease to be unexpired so a
--- lapsed lease cannot be revived. Zero rows affected means the lease was lost.
+-- Extends a lease still held by this worker and attempt. Zero rows means it
+-- was lost.
 UPDATE
     outbox_events
 SET
@@ -69,41 +60,32 @@ WHERE
     AND processed_at IS NULL
     AND lease_expires_at > now();
 
--- name: OutboxEventReleaseLeaseBatch :execrows
--- Hands back leases for events claimed but never started (shutdown during a
--- claim), restoring one attempt each so the aborted claim does not burn a retry.
--- ids and attempts are parallel arrays paired by position. Each row is fenced by
--- id, locked_by and attempt, so a lease already lost and reclaimed is skipped.
--- Returns how many leases were released.
+-- name: OutboxEventReleaseMany :execrows
+-- Releases unstarted leases and restores one attempt each. Rows are fenced by
+-- id, locked_by and attempt, so leases already lost are skipped. ids and
+-- attempts are paired by position.
 UPDATE
     outbox_events o
 SET
-    attempts = GREATEST(o.attempts - 1, 0),
+    attempts = o.attempts - 1,
     next_attempt_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
 FROM (
     SELECT
-        i.id,
-        a.attempt
-    FROM
-        unnest(@ids::uuid[])
-        WITH ORDINALITY AS i(id, n)
-        JOIN unnest(@attempts::int[])
-        WITH ORDINALITY AS a(attempt, n)
-        USING (n)) AS l
+        unnest(@ids::uuid[]) AS id,
+        unnest(@attempts::int[]) AS attempt) AS l
 WHERE
     o.id = l.id
     AND o.locked_by = @worker_id::uuid
     AND o.attempts = l.attempt
     AND o.processed_at IS NULL;
 
--- name: OutboxEventMarkProcessed :many
--- Marks a claimed event processed and returns its end-to-end latency in seconds
--- (processed_at - created_at). Fenced by id, locked_by and attempts, so only the
--- current lease holder at the claimed attempt can finish it. Zero rows means the
--- lease was lost.
+-- name: OutboxEventMarkProcessed :one
+-- Marks a leased event processed and returns its latency in seconds. Fenced by
+-- id, locked_by and attempts; an expired lease still counts if no one has
+-- reclaimed the event. No row means the lease was lost.
 UPDATE
     outbox_events
 SET
@@ -119,11 +101,11 @@ WHERE
 RETURNING
     EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds;
 
--- name: OutboxEventRecordFailure :many
--- Records a failed attempt and releases the lease. The event is retried at
--- now() + retry_delay_seconds, unless the failure is permanent or attempts has
--- reached max_attempts, in which case it is dead lettered. last_error is
--- overwritten with the latest error. Returns whether the event was dead lettered.
+-- name: OutboxEventMarkFailed :one
+-- Records a failed attempt and releases the lease. Retries after
+-- retry_delay_seconds, or dead letters the event if the failure is permanent or
+-- attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
+-- it was dead lettered; no row means the lease was lost.
 UPDATE
     outbox_events
 SET
@@ -145,12 +127,10 @@ WHERE
     AND processed_at IS NULL
 RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered;
 
--- name: OutboxEventDeadLetterExpiredExhausted :many
--- Dead letters up to limit_val events that used their final attempt but were
--- never finalized. Claims require attempts < max_attempts, so these rows can
--- never be claimed again. Only expired leases match, so a live final attempt
--- is never touched. Clearing locked_by fences out any late finalize from the
--- original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
+-- name: OutboxEventDeadLetterExhausted :many
+-- Dead letters events that used their final attempt and were never finalized.
+-- Claims require attempts < max_attempts, so these can never run again. Only
+-- expired leases match. Clearing locked_by fences out late finalizers.
 WITH targets AS (
     SELECT
         id

@@ -12,7 +12,7 @@ import (
 )
 
 const outboxEventClaimPending = `-- name: OutboxEventClaimPending :many
-WITH target_events AS MATERIALIZED (
+WITH due AS MATERIALIZED (
     SELECT
         id
     FROM
@@ -41,9 +41,9 @@ SET
     attempts = o.attempts + 1,
     updated_at = now()
 FROM
-    target_events t
+    due d
 WHERE
-    o.id = t.id
+    o.id = d.id
 RETURNING
     o.id, o.locked_by, o.created_at, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.trace_id, o.payload
 `
@@ -55,12 +55,8 @@ type OutboxEventClaimPendingParams struct {
 	LimitVal     int32     `json:"limit_val"`
 }
 
-// Claims up to limit_val due events matching types for worker_id in FIFO
-// (next_attempt_at, id) order. Active leases push next_attempt_at into the
-// future and skip locked rows (FOR UPDATE SKIP LOCKED); expired leases become
-// due and are reclaimed, fencing out prior owners via locked_by and attempts.
-// MATERIALIZED prevents re-evaluating the locking CTE. Filtering by types
-// avoids dead-lettering unknown event types during rolling deploys.
+// Leases due events, oldest first. Expired leases are due again, so they are
+// reclaimed; the attempts increment fences out the previous owner.
 func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error) {
 	rows, err := q.db.Query(ctx, outboxEventClaimPending,
 		arg.WorkerID,
@@ -102,22 +98,19 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 }
 
 const outboxEventCreate = `-- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, max_attempts, type, trace_id, payload)
-    VALUES ($1::uuid, $2::int, $3::text, $4::text, $5::jsonb)
+INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
+    VALUES ($1::int, $2::text, $3::text, $4::jsonb)
 `
 
 type OutboxEventCreateParams struct {
-	ID          uuid.UUID `json:"id"`
-	MaxAttempts int32     `json:"max_attempts"`
-	Type        string    `json:"type"`
-	TraceID     *string   `json:"trace_id"`
-	Payload     []byte    `json:"payload"`
+	MaxAttempts int32   `json:"max_attempts"`
+	Type        string  `json:"type"`
+	TraceID     *string `json:"trace_id"`
+	Payload     []byte  `json:"payload"`
 }
 
-// Inserts one pending event, due immediately (next_attempt_at defaults to now).
 func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error {
 	_, err := q.db.Exec(ctx, outboxEventCreate,
-		arg.ID,
 		arg.MaxAttempts,
 		arg.Type,
 		arg.TraceID,
@@ -126,15 +119,14 @@ func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreatePa
 	return err
 }
 
-type OutboxEventCreateBatchParams struct {
-	ID          uuid.UUID `json:"id"`
-	MaxAttempts int32     `json:"max_attempts"`
-	Type        string    `json:"type"`
-	TraceID     *string   `json:"trace_id"`
-	Payload     []byte    `json:"payload"`
+type OutboxEventCreateManyParams struct {
+	MaxAttempts int32   `json:"max_attempts"`
+	Type        string  `json:"type"`
+	TraceID     *string `json:"trace_id"`
+	Payload     []byte  `json:"payload"`
 }
 
-const outboxEventDeadLetterExpiredExhausted = `-- name: OutboxEventDeadLetterExpiredExhausted :many
+const outboxEventDeadLetterExhausted = `-- name: OutboxEventDeadLetterExhausted :many
 WITH targets AS (
     SELECT
         id
@@ -177,7 +169,7 @@ RETURNING
     EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds
 `
 
-type OutboxEventDeadLetterExpiredExhaustedRow struct {
+type OutboxEventDeadLetterExhaustedRow struct {
 	ID          uuid.UUID `json:"id"`
 	Type        string    `json:"type"`
 	TraceID     *string   `json:"trace_id"`
@@ -187,20 +179,18 @@ type OutboxEventDeadLetterExpiredExhaustedRow struct {
 	AgeSeconds  float64   `json:"age_seconds"`
 }
 
-// Dead letters up to limit_val events that used their final attempt but were
-// never finalized. Claims require attempts < max_attempts, so these rows can
-// never be claimed again. Only expired leases match, so a live final attempt
-// is never touched. Clearing locked_by fences out any late finalize from the
-// original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
-func (q *Queries) OutboxEventDeadLetterExpiredExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExpiredExhaustedRow, error) {
-	rows, err := q.db.Query(ctx, outboxEventDeadLetterExpiredExhausted, limitVal)
+// Dead letters events that used their final attempt and were never finalized.
+// Claims require attempts < max_attempts, so these can never run again. Only
+// expired leases match. Clearing locked_by fences out late finalizers.
+func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error) {
+	rows, err := q.db.Query(ctx, outboxEventDeadLetterExhausted, limitVal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []OutboxEventDeadLetterExpiredExhaustedRow
+	var items []OutboxEventDeadLetterExhaustedRow
 	for rows.Next() {
-		var i OutboxEventDeadLetterExpiredExhaustedRow
+		var i OutboxEventDeadLetterExhaustedRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Type,
@@ -290,7 +280,57 @@ func (q *Queries) OutboxEventDeleteProcessedBatch(ctx context.Context, arg Outbo
 	return result.RowsAffected(), nil
 }
 
-const outboxEventMarkProcessed = `-- name: OutboxEventMarkProcessed :many
+const outboxEventMarkFailed = `-- name: OutboxEventMarkFailed :one
+UPDATE
+    outbox_events
+SET
+    next_attempt_at = now() + make_interval(secs => $1::float8),
+    last_error = $2::text,
+    dead_lettered_at = CASE WHEN $3::boolean
+        OR attempts >= max_attempts THEN
+        now()
+    ELSE
+        NULL
+    END,
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE
+    id = $4::uuid
+    AND locked_by = $5::uuid
+    AND attempts = $6::int
+    AND processed_at IS NULL
+RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered
+`
+
+type OutboxEventMarkFailedParams struct {
+	RetryDelaySeconds float64   `json:"retry_delay_seconds"`
+	LastError         *string   `json:"last_error"`
+	Permanent         bool      `json:"permanent"`
+	ID                uuid.UUID `json:"id"`
+	WorkerID          uuid.UUID `json:"worker_id"`
+	Attempt           int32     `json:"attempt"`
+}
+
+// Records a failed attempt and releases the lease. Retries after
+// retry_delay_seconds, or dead letters the event if the failure is permanent or
+// attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
+// it was dead lettered; no row means the lease was lost.
+func (q *Queries) OutboxEventMarkFailed(ctx context.Context, arg OutboxEventMarkFailedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, outboxEventMarkFailed,
+		arg.RetryDelaySeconds,
+		arg.LastError,
+		arg.Permanent,
+		arg.ID,
+		arg.WorkerID,
+		arg.Attempt,
+	)
+	var dead_lettered bool
+	err := row.Scan(&dead_lettered)
+	return dead_lettered, err
+}
+
+const outboxEventMarkProcessed = `-- name: OutboxEventMarkProcessed :one
 UPDATE
     outbox_events
 SET
@@ -313,28 +353,14 @@ type OutboxEventMarkProcessedParams struct {
 	Attempt  int32     `json:"attempt"`
 }
 
-// Marks a claimed event processed and returns its end-to-end latency in seconds
-// (processed_at - created_at). Fenced by id, locked_by and attempts, so only the
-// current lease holder at the claimed attempt can finish it. Zero rows means the
-// lease was lost.
-func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error) {
-	rows, err := q.db.Query(ctx, outboxEventMarkProcessed, arg.ID, arg.WorkerID, arg.Attempt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []float64
-	for rows.Next() {
-		var latency_seconds float64
-		if err := rows.Scan(&latency_seconds); err != nil {
-			return nil, err
-		}
-		items = append(items, latency_seconds)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Marks a leased event processed and returns its latency in seconds. Fenced by
+// id, locked_by and attempts; an expired lease still counts if no one has
+// reclaimed the event. No row means the lease was lost.
+func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (float64, error) {
+	row := q.db.QueryRow(ctx, outboxEventMarkProcessed, arg.ID, arg.WorkerID, arg.Attempt)
+	var latency_seconds float64
+	err := row.Scan(&latency_seconds)
+	return latency_seconds, err
 }
 
 const outboxEventOldestDue = `-- name: OutboxEventOldestDue :many
@@ -381,88 +407,19 @@ func (q *Queries) OutboxEventOldestDue(ctx context.Context) ([]OutboxEventOldest
 	return items, nil
 }
 
-const outboxEventRecordFailure = `-- name: OutboxEventRecordFailure :many
-UPDATE
-    outbox_events
-SET
-    next_attempt_at = now() + make_interval(secs => $1::float8),
-    last_error = $2::text,
-    dead_lettered_at = CASE WHEN $3::boolean
-        OR attempts >= max_attempts THEN
-        now()
-    ELSE
-        NULL
-    END,
-    locked_by = NULL,
-    lease_expires_at = NULL,
-    updated_at = now()
-WHERE
-    id = $4::uuid
-    AND locked_by = $5::uuid
-    AND attempts = $6::int
-    AND processed_at IS NULL
-RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered
-`
-
-type OutboxEventRecordFailureParams struct {
-	RetryDelaySeconds float64   `json:"retry_delay_seconds"`
-	LastError         *string   `json:"last_error"`
-	Permanent         bool      `json:"permanent"`
-	ID                uuid.UUID `json:"id"`
-	WorkerID          uuid.UUID `json:"worker_id"`
-	Attempt           int32     `json:"attempt"`
-}
-
-// Records a failed attempt and releases the lease. The event is retried at
-// now() + retry_delay_seconds, unless the failure is permanent or attempts has
-// reached max_attempts, in which case it is dead lettered. last_error is
-// overwritten with the latest error. Returns whether the event was dead lettered.
-func (q *Queries) OutboxEventRecordFailure(ctx context.Context, arg OutboxEventRecordFailureParams) ([]bool, error) {
-	rows, err := q.db.Query(ctx, outboxEventRecordFailure,
-		arg.RetryDelaySeconds,
-		arg.LastError,
-		arg.Permanent,
-		arg.ID,
-		arg.WorkerID,
-		arg.Attempt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []bool
-	for rows.Next() {
-		var dead_lettered bool
-		if err := rows.Scan(&dead_lettered); err != nil {
-			return nil, err
-		}
-		items = append(items, dead_lettered)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const outboxEventReleaseLeaseBatch = `-- name: OutboxEventReleaseLeaseBatch :execrows
+const outboxEventReleaseMany = `-- name: OutboxEventReleaseMany :execrows
 UPDATE
     outbox_events o
 SET
-    attempts = GREATEST(o.attempts - 1, 0),
+    attempts = o.attempts - 1,
     next_attempt_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
 FROM (
     SELECT
-        i.id,
-        a.attempt
-    FROM
-        unnest($2::uuid[])
-        WITH ORDINALITY AS i(id, n)
-        JOIN unnest($3::int[])
-        WITH ORDINALITY AS a(attempt, n)
-        USING (n)) AS l
+        unnest($2::uuid[]) AS id,
+        unnest($3::int[]) AS attempt) AS l
 WHERE
     o.id = l.id
     AND o.locked_by = $1::uuid
@@ -470,19 +427,17 @@ WHERE
     AND o.processed_at IS NULL
 `
 
-type OutboxEventReleaseLeaseBatchParams struct {
+type OutboxEventReleaseManyParams struct {
 	WorkerID uuid.UUID   `json:"worker_id"`
 	Ids      []uuid.UUID `json:"ids"`
 	Attempts []int32     `json:"attempts"`
 }
 
-// Hands back leases for events claimed but never started (shutdown during a
-// claim), restoring one attempt each so the aborted claim does not burn a retry.
-// ids and attempts are parallel arrays paired by position. Each row is fenced by
-// id, locked_by and attempt, so a lease already lost and reclaimed is skipped.
-// Returns how many leases were released.
-func (q *Queries) OutboxEventReleaseLeaseBatch(ctx context.Context, arg OutboxEventReleaseLeaseBatchParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventReleaseLeaseBatch, arg.WorkerID, arg.Ids, arg.Attempts)
+// Releases unstarted leases and restores one attempt each. Rows are fenced by
+// id, locked_by and attempt, so leases already lost are skipped. ids and
+// attempts are paired by position.
+func (q *Queries) OutboxEventReleaseMany(ctx context.Context, arg OutboxEventReleaseManyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventReleaseMany, arg.WorkerID, arg.Ids, arg.Attempts)
 	if err != nil {
 		return 0, err
 	}
@@ -511,10 +466,8 @@ type OutboxEventRenewLeaseParams struct {
 	Attempt      int32     `json:"attempt"`
 }
 
-// Extends a held lease by lease_seconds from now (heartbeat). Moves
-// lease_expires_at and next_attempt_at together, as the table CHECK requires.
-// Fenced like MarkProcessed, and also requires the lease to be unexpired so a
-// lapsed lease cannot be revived. Zero rows affected means the lease was lost.
+// Extends a lease still held by this worker and attempt. Zero rows means it
+// was lost.
 func (q *Queries) OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error) {
 	result, err := q.db.Exec(ctx, outboxEventRenewLease,
 		arg.LeaseSeconds,

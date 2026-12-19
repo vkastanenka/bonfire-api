@@ -29,24 +29,15 @@ type Querier interface {
 	ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error)
 	DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error)
 	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
-	// Claims up to limit_val due events matching types for worker_id in FIFO
-	// (next_attempt_at, id) order. Active leases push next_attempt_at into the
-	// future and skip locked rows (FOR UPDATE SKIP LOCKED); expired leases become
-	// due and are reclaimed, fencing out prior owners via locked_by and attempts.
-	// MATERIALIZED prevents re-evaluating the locking CTE. Filtering by types
-	// avoids dead-lettering unknown event types during rolling deploys.
+	// Leases due events, oldest first. Expired leases are due again, so they are
+	// reclaimed; the attempts increment fences out the previous owner.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
-	// Inserts one pending event, due immediately (next_attempt_at defaults to now).
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
-	// Inserts many pending events in one COPY round trip. All rows succeed or fail
-	// together; a duplicate id or CHECK violation aborts the whole batch.
-	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
-	// Dead letters up to limit_val events that used their final attempt but were
-	// never finalized. Claims require attempts < max_attempts, so these rows can
-	// never be claimed again. Only expired leases match, so a live final attempt
-	// is never touched. Clearing locked_by fences out any late finalize from the
-	// original worker. FOR UPDATE SKIP LOCKED lets concurrent sweeps split the backlog.
-	OutboxEventDeadLetterExpiredExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExpiredExhaustedRow, error)
+	OutboxEventCreateMany(ctx context.Context, arg []OutboxEventCreateManyParams) (int64, error)
+	// Dead letters events that used their final attempt and were never finalized.
+	// Claims require attempts < max_attempts, so these can never run again. Only
+	// expired leases match. Clearing locked_by fences out late finalizers.
+	OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error)
 	// Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
 	// dead_lettered_at.
 	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
@@ -55,29 +46,24 @@ type Querier interface {
 	// limit keeps each transaction short. Returns the number deleted; a full batch
 	// means more may remain.
 	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
-	// Marks a claimed event processed and returns its end-to-end latency in seconds
-	// (processed_at - created_at). Fenced by id, locked_by and attempts, so only the
-	// current lease holder at the claimed attempt can finish it. Zero rows means the
-	// lease was lost.
-	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) ([]float64, error)
+	// Records a failed attempt and releases the lease. Retries after
+	// retry_delay_seconds, or dead letters the event if the failure is permanent or
+	// attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
+	// it was dead lettered; no row means the lease was lost.
+	OutboxEventMarkFailed(ctx context.Context, arg OutboxEventMarkFailedParams) (bool, error)
+	// Marks a leased event processed and returns its latency in seconds. Fenced by
+	// id, locked_by and attempts; an expired lease still counts if no one has
+	// reclaimed the event. No row means the lease was lost.
+	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (float64, error)
 	// Returns the most overdue claimable event, or no rows if nothing is due.
 	// Deliberately not filtered by type, so unhandled types show up.
 	OutboxEventOldestDue(ctx context.Context) ([]OutboxEventOldestDueRow, error)
-	// Records a failed attempt and releases the lease. The event is retried at
-	// now() + retry_delay_seconds, unless the failure is permanent or attempts has
-	// reached max_attempts, in which case it is dead lettered. last_error is
-	// overwritten with the latest error. Returns whether the event was dead lettered.
-	OutboxEventRecordFailure(ctx context.Context, arg OutboxEventRecordFailureParams) ([]bool, error)
-	// Hands back leases for events claimed but never started (shutdown during a
-	// claim), restoring one attempt each so the aborted claim does not burn a retry.
-	// ids and attempts are parallel arrays paired by position. Each row is fenced by
-	// id, locked_by and attempt, so a lease already lost and reclaimed is skipped.
-	// Returns how many leases were released.
-	OutboxEventReleaseLeaseBatch(ctx context.Context, arg OutboxEventReleaseLeaseBatchParams) (int64, error)
-	// Extends a held lease by lease_seconds from now (heartbeat). Moves
-	// lease_expires_at and next_attempt_at together, as the table CHECK requires.
-	// Fenced like MarkProcessed, and also requires the lease to be unexpired so a
-	// lapsed lease cannot be revived. Zero rows affected means the lease was lost.
+	// Releases unstarted leases and restores one attempt each. Rows are fenced by
+	// id, locked_by and attempt, so leases already lost are skipped. ids and
+	// attempts are paired by position.
+	OutboxEventReleaseMany(ctx context.Context, arg OutboxEventReleaseManyParams) (int64, error)
+	// Extends a lease still held by this worker and attempt. Zero rows means it
+	// was lost.
 	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
 	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)

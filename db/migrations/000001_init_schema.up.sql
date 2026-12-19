@@ -54,7 +54,7 @@ CREATE TABLE user_email_update_requests(
 );
 
 CREATE TABLE outbox_events(
-    id uuid PRIMARY KEY,
+    id uuid PRIMARY KEY DEFAULT uuidv7(),
     locked_by uuid,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,

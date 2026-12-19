@@ -227,11 +227,20 @@ func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int32) ([]Ex
 	return out, nil
 }
 
-// DeleteProcessedBatch deletes up to limit processed events older than
-// retention and returns how many it removed. A result equal to limit means more
-// may remain, so the janitor calls it again.
-func (r *Repository) DeleteProcessedBatch(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
-	n, err := r.store.OutboxEventDeleteProcessedBatch(ctx, db.OutboxEventDeleteProcessedBatchParams{
+// DeleteProcessed deletes up to limit processed events older than retention.
+// It returns how many were deleted..
+func (r *Repository) DeleteProcessed(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
+	if retention <= 0 {
+		return 0, ErrRetentionInvalid
+	}
+	if limit > maxClaimLimit {
+		return 0, ErrDeleteLimitTooLarge
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+
+	n, err := r.store.OutboxEventDeleteProcessed(ctx, db.OutboxEventDeleteProcessedParams{
 		RetentionSeconds: retention.Seconds(),
 		LimitVal:         limit,
 	})
@@ -242,10 +251,20 @@ func (r *Repository) DeleteProcessedBatch(ctx context.Context, retention time.Du
 	return n, nil
 }
 
-// DeleteDeadLetteredBatch deletes up to limit dead lettered events older than
-// retention, measured from dead_lettered_at, and returns how many it removed.
-func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
-	n, err := r.store.OutboxEventDeleteDeadLetteredBatch(ctx, db.OutboxEventDeleteDeadLetteredBatchParams{
+// DeleteDeadLettered deletes up to limit dead lettered events older than
+// retention, measured from dead_lettered_at. It returns how many were deleted.
+func (r *Repository) DeleteDeadLettered(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
+	if retention <= 0 {
+		return 0, ErrRetentionInvalid
+	}
+	if limit > maxClaimLimit {
+		return 0, ErrDeleteLimitTooLarge
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+
+	n, err := r.store.OutboxEventDeleteDeadLettered(ctx, db.OutboxEventDeleteDeadLetteredParams{
 		RetentionSeconds: retention.Seconds(),
 		LimitVal:         limit,
 	})
@@ -259,15 +278,15 @@ func (r *Repository) DeleteDeadLetteredBatch(ctx context.Context, retention time
 // OldestDue returns the type and overdue duration of the most overdue claimable
 // event. It returns an empty type and zero when nothing is due.
 func (r *Repository) OldestDue(ctx context.Context) (string, time.Duration, error) {
-	rows, err := r.store.OutboxEventOldestDue(ctx)
+	row, err := r.store.OutboxEventOldestDue(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, nil
+	}
 	if err != nil {
 		return "", 0, dbErrors.Map(err)
 	}
-	if len(rows) == 0 {
-		return "", 0, nil
-	}
 
-	return rows[0].Type, time.Duration(rows[0].LagSeconds * float64(time.Second)), nil
+	return row.Type, time.Duration(row.LagSeconds * float64(time.Second)), nil
 }
 
 func eventFromRow(row db.OutboxEvent) *Event {

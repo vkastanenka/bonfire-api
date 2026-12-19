@@ -210,7 +210,7 @@ func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context, limitVal i
 	return items, nil
 }
 
-const outboxEventDeleteDeadLetteredBatch = `-- name: OutboxEventDeleteDeadLetteredBatch :execrows
+const outboxEventDeleteDeadLettered = `-- name: OutboxEventDeleteDeadLettered :execrows
 WITH targets AS (
     SELECT
         id
@@ -229,22 +229,21 @@ DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id
 `
 
-type OutboxEventDeleteDeadLetteredBatchParams struct {
+type OutboxEventDeleteDeadLetteredParams struct {
 	RetentionSeconds float64 `json:"retention_seconds"`
 	LimitVal         int32   `json:"limit_val"`
 }
 
-// Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
-// dead_lettered_at.
-func (q *Queries) OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventDeleteDeadLetteredBatch, arg.RetentionSeconds, arg.LimitVal)
+// Same as OutboxEventDeleteProcessed, aged by dead_lettered_at.
+func (q *Queries) OutboxEventDeleteDeadLettered(ctx context.Context, arg OutboxEventDeleteDeadLetteredParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventDeleteDeadLettered, arg.RetentionSeconds, arg.LimitVal)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const outboxEventDeleteProcessedBatch = `-- name: OutboxEventDeleteProcessedBatch :execrows
+const outboxEventDeleteProcessed = `-- name: OutboxEventDeleteProcessed :execrows
 WITH targets AS (
     SELECT
         id
@@ -263,17 +262,15 @@ DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id
 `
 
-type OutboxEventDeleteProcessedBatchParams struct {
+type OutboxEventDeleteProcessedParams struct {
 	RetentionSeconds float64 `json:"retention_seconds"`
 	LimitVal         int32   `json:"limit_val"`
 }
 
 // Deletes up to limit_val processed events older than retention_seconds, oldest
-// first. SKIP LOCKED keeps overlapping janitors from blocking each other, and the
-// limit keeps each transaction short. Returns the number deleted; a full batch
-// means more may remain.
-func (q *Queries) OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventDeleteProcessedBatch, arg.RetentionSeconds, arg.LimitVal)
+// first. The limit keeps each transaction short.
+func (q *Queries) OutboxEventDeleteProcessed(ctx context.Context, arg OutboxEventDeleteProcessedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventDeleteProcessed, arg.RetentionSeconds, arg.LimitVal)
 	if err != nil {
 		return 0, err
 	}
@@ -363,7 +360,7 @@ func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventM
 	return latency_seconds, err
 }
 
-const outboxEventOldestDue = `-- name: OutboxEventOldestDue :many
+const outboxEventOldestDue = `-- name: OutboxEventOldestDue :one
 SELECT
     type,
     EXTRACT(EPOCH FROM (now() - next_attempt_at))::float8 AS lag_seconds
@@ -385,26 +382,13 @@ type OutboxEventOldestDueRow struct {
 	LagSeconds float64 `json:"lag_seconds"`
 }
 
-// Returns the most overdue claimable event, or no rows if nothing is due.
-// Deliberately not filtered by type, so unhandled types show up.
-func (q *Queries) OutboxEventOldestDue(ctx context.Context) ([]OutboxEventOldestDueRow, error) {
-	rows, err := q.db.Query(ctx, outboxEventOldestDue)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []OutboxEventOldestDueRow
-	for rows.Next() {
-		var i OutboxEventOldestDueRow
-		if err := rows.Scan(&i.Type, &i.LagSeconds); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Returns the most overdue claimable event; no row means nothing is due. Not
+// filtered by type, so events without a handler show up.
+func (q *Queries) OutboxEventOldestDue(ctx context.Context) (OutboxEventOldestDueRow, error) {
+	row := q.db.QueryRow(ctx, outboxEventOldestDue)
+	var i OutboxEventOldestDueRow
+	err := row.Scan(&i.Type, &i.LagSeconds)
+	return i, err
 }
 
 const outboxEventReleaseMany = `-- name: OutboxEventReleaseMany :execrows

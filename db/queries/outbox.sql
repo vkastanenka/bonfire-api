@@ -172,11 +172,9 @@ RETURNING
     o.last_error,
     EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds;
 
--- name: OutboxEventDeleteProcessedBatch :execrows
+-- name: OutboxEventDeleteProcessed :execrows
 -- Deletes up to limit_val processed events older than retention_seconds, oldest
--- first. SKIP LOCKED keeps overlapping janitors from blocking each other, and the
--- limit keeps each transaction short. Returns the number deleted; a full batch
--- means more may remain.
+-- first. The limit keeps each transaction short.
 WITH targets AS (
     SELECT
         id
@@ -194,9 +192,8 @@ WITH targets AS (
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
 
--- name: OutboxEventDeleteDeadLetteredBatch :execrows
--- Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
--- dead_lettered_at.
+-- name: OutboxEventDeleteDeadLettered :execrows
+-- Same as OutboxEventDeleteProcessed, aged by dead_lettered_at.
 WITH targets AS (
     SELECT
         id
@@ -214,9 +211,9 @@ WITH targets AS (
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
 
--- name: OutboxEventOldestDue :many
--- Returns the most overdue claimable event, or no rows if nothing is due.
--- Deliberately not filtered by type, so unhandled types show up.
+-- name: OutboxEventOldestDue :one
+-- Returns the most overdue claimable event; no row means nothing is due. Not
+-- filtered by type, so events without a handler show up.
 SELECT
     type,
     EXTRACT(EPOCH FROM (now() - next_attempt_at))::float8 AS lag_seconds

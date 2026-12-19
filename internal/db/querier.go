@@ -38,14 +38,11 @@ type Querier interface {
 	// Claims require attempts < max_attempts, so these can never run again. Only
 	// expired leases match. Clearing locked_by fences out late finalizers.
 	OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error)
-	// Same as OutboxEventDeleteProcessedBatch, but for dead lettered events, aged by
-	// dead_lettered_at.
-	OutboxEventDeleteDeadLetteredBatch(ctx context.Context, arg OutboxEventDeleteDeadLetteredBatchParams) (int64, error)
+	// Same as OutboxEventDeleteProcessed, aged by dead_lettered_at.
+	OutboxEventDeleteDeadLettered(ctx context.Context, arg OutboxEventDeleteDeadLetteredParams) (int64, error)
 	// Deletes up to limit_val processed events older than retention_seconds, oldest
-	// first. SKIP LOCKED keeps overlapping janitors from blocking each other, and the
-	// limit keeps each transaction short. Returns the number deleted; a full batch
-	// means more may remain.
-	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
+	// first. The limit keeps each transaction short.
+	OutboxEventDeleteProcessed(ctx context.Context, arg OutboxEventDeleteProcessedParams) (int64, error)
 	// Records a failed attempt and releases the lease. Retries after
 	// retry_delay_seconds, or dead letters the event if the failure is permanent or
 	// attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
@@ -55,9 +52,9 @@ type Querier interface {
 	// id, locked_by and attempts; an expired lease still counts if no one has
 	// reclaimed the event. No row means the lease was lost.
 	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (float64, error)
-	// Returns the most overdue claimable event, or no rows if nothing is due.
-	// Deliberately not filtered by type, so unhandled types show up.
-	OutboxEventOldestDue(ctx context.Context) ([]OutboxEventOldestDueRow, error)
+	// Returns the most overdue claimable event; no row means nothing is due. Not
+	// filtered by type, so events without a handler show up.
+	OutboxEventOldestDue(ctx context.Context) (OutboxEventOldestDueRow, error)
 	// Releases unstarted leases and restores one attempt each. Rows are fenced by
 	// id, locked_by and attempt, so leases already lost are skipped. ids and
 	// attempts are paired by position.

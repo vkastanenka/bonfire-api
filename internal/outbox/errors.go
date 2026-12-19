@@ -53,6 +53,12 @@ var (
 
 	// ErrDeadLetterLimitTooLarge: the sweep limit exceeded maxClaimLimit.
 	ErrDeadLetterLimitTooLarge = fmt.Errorf("outbox: cannot dead letter more than %d events at once", maxClaimLimit)
+
+	// ErrRetentionInvalid: the retention was zero or negative.
+	ErrRetentionInvalid = errors.New("outbox: retention must be greater than zero")
+
+	// ErrDeleteLimitTooLarge: the delete limit exceeded maxClaimLimit.
+	ErrDeleteLimitTooLarge = fmt.Errorf("outbox: cannot delete more than %d events at once", maxClaimLimit)
 )
 
 // Worker

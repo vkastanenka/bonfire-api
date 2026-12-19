@@ -179,6 +179,7 @@ func BenchmarkClaim(b *testing.B) {
 				types := []string{testType}
 				leases := make([]outbox.Lease, 0, limit)
 
+				var prevClock time.Time
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					evs, err := repo.ClaimPending(ctx, worker, time.Minute, types, int32(limit))
@@ -198,6 +199,15 @@ func BenchmarkClaim(b *testing.B) {
 						claimDiagnostics(b, pool, i)
 						b.Fatalf("iteration %d: released %d of %d leases (err %v)", i, n, limit, err)
 					}
+					var clock time.Time
+					if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
+						b.Fatal(err)
+					}
+					if clock.Before(prevClock) {
+						b.Fatalf("iteration %d: the database clock stepped backward by %v; results from this run are invalid "+
+							"(environment problem, not an outbox failure)", i, prevClock.Sub(clock))
+					}
+					prevClock = clock
 					b.StartTimer()
 				}
 				b.StopTimer()
@@ -238,6 +248,14 @@ FROM pg_stat_user_tables WHERE relname = 'outbox_events'`).Scan(&dead, &vacuumed
 
 	b.Logf("diagnostics at iteration %d: rows=%d due=%d leased=%d waiting-in-future=%d dead-tuples=%d last-vacuum=%v",
 		iteration, total, due, leased, future, dead, vacuumed)
+
+	var minOff, maxOff *float64
+	if err := pool.QueryRow(ctx, `
+SELECT EXTRACT(EPOCH FROM (min(next_attempt_at) - now()))::float8,
+       EXTRACT(EPOCH FROM (max(next_attempt_at) - now()))::float8
+FROM outbox_events`).Scan(&minOff, &maxOff); err == nil && minOff != nil && maxOff != nil {
+		b.Logf("next_attempt_at relative to now: min %+.3fs, max %+.3fs", *minOff, *maxOff)
+	}
 }
 
 // benchAutovacuum applies the per-table autovacuum settings recommended for a

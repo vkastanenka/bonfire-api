@@ -6,16 +6,13 @@ import (
 	"fmt"
 )
 
-// Handler processes a raw outbox event payload under taskCtx and returns an
-// error if execution fails. Returning a permanent error dead letters immediately.
+// Handler processes the raw JSON payload of an outbox event.
 type Handler func(ctx context.Context, rawPayload []byte) error
 
-// TypedHandler processes a strongly typed, unmarshaled outbox event payload.
+// TypedHandler processes a decoded outbox event payload.
 type TypedHandler[T any] func(ctx context.Context, payload T) error
 
-// BindHandler adapts a TypedHandler[T] into a Handler by unmarshaling the raw
-// JSON payload into T before invoking fn. Unmarshal failures wrap
-// ErrInvalidHandlerPayload so the worker treats bad payloads as non-retriable.
+// BindHandler adapts fn into a Handler by decoding the JSON payload into T.
 func BindHandler[T any](fn TypedHandler[T]) Handler {
 	return func(ctx context.Context, rawPayload []byte) error {
 		var p T

@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bonfire-api/internal/supervise"
 	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
@@ -38,7 +37,7 @@ type Config struct {
 	PollInterval   time.Duration // how often to look for due events when no slot has freed
 	LeaseDuration  time.Duration // how long a claim holds an event before it can be reclaimed; at least HandlerTimeout + finalizeTimeout
 	HandlerTimeout time.Duration // per-handler context deadline
-	Concurrency    int           // max concurrent handlers, 1 to maxClaimLimit
+	Concurrency    int           // max concurrent handlers
 	SweepInterval  time.Duration // how often exhausted events are dead lettered
 
 	backoff func(attempt int) time.Duration // backoff overrides the retry delay.
@@ -415,13 +414,6 @@ func (w *Worker) sweepOnce(ctx context.Context) int {
 	}
 
 	return len(events)
-}
-
-// supervised runs loop under supervise and releases the worker's WaitGroup
-// slot when the loop exits for good.
-func (w *Worker) supervised(ctx context.Context, name string, loop func(context.Context)) {
-	defer w.wg.Done()
-	supervise.Run(ctx, name, loop, "worker_id", w.id)
 }
 
 // leaseOf returns the fencing token for e: its ID, this worker, and the attempt

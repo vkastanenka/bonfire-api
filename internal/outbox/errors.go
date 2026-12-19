@@ -36,8 +36,8 @@ var (
 
 // Repository errors.
 var (
-	// ErrCreateManyTooLarge indicates batch exceeds maxCreateBatchItems.
-	ErrCreateManyTooLarge = fmt.Errorf("outbox: cannot enqueue more than %d events at once", maxCreateBatchItems)
+	// ErrCreateBatchTooLarge indicates batch exceeds maxCreateBatchItems.
+	ErrCreateBatchTooLarge = fmt.Errorf("outbox: cannot enqueue more than %d events at once", maxCreateBatchItems)
 
 	// ErrBatchTooLarge indicates limit or slice exceeds maxBatchSize.
 	ErrBatchTooLarge = fmt.Errorf("outbox: batch size must be at most %d", maxBatchSize)
@@ -60,7 +60,7 @@ var (
 
 // Worker errors.
 var (
-	// ErrConfigInvalid indicates an invalid Config field (wrapped message names it).
+	// ErrConfigInvalid indicates an invalid Config field for NewJanitor and JewWorker.
 	ErrConfigInvalid = errors.New("outbox: invalid worker config")
 )
 

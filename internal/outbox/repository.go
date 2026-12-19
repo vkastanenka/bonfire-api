@@ -48,7 +48,7 @@ func (r *Repository) CreateBatch(ctx context.Context, events []*NewEvent) error 
 		return nil
 	}
 	if len(events) > maxCreateBatchItems {
-		return ErrBatchTooLarge
+		return ErrCreateBatchTooLarge
 	}
 
 	params := make([]db.OutboxEventCreateBatchParams, len(events))

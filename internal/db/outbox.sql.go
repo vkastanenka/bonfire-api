@@ -119,7 +119,7 @@ func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreatePa
 	return err
 }
 
-type OutboxEventCreateManyParams struct {
+type OutboxEventCreateBatchParams struct {
 	MaxAttempts int32   `json:"max_attempts"`
 	Type        string  `json:"type"`
 	TraceID     *string `json:"trace_id"`
@@ -391,7 +391,7 @@ func (q *Queries) OutboxEventOldestDue(ctx context.Context) (OutboxEventOldestDu
 	return i, err
 }
 
-const outboxEventReleaseMany = `-- name: OutboxEventReleaseMany :execrows
+const outboxEventReleaseBatch = `-- name: OutboxEventReleaseBatch :execrows
 UPDATE
     outbox_events o
 SET
@@ -411,7 +411,7 @@ WHERE
     AND o.processed_at IS NULL
 `
 
-type OutboxEventReleaseManyParams struct {
+type OutboxEventReleaseBatchParams struct {
 	WorkerID uuid.UUID   `json:"worker_id"`
 	Ids      []uuid.UUID `json:"ids"`
 	Attempts []int32     `json:"attempts"`
@@ -420,45 +420,8 @@ type OutboxEventReleaseManyParams struct {
 // Releases unstarted leases and restores one attempt each. Rows are fenced by
 // id, locked_by and attempt, so leases already lost are skipped. ids and
 // attempts are paired by position.
-func (q *Queries) OutboxEventReleaseMany(ctx context.Context, arg OutboxEventReleaseManyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventReleaseMany, arg.WorkerID, arg.Ids, arg.Attempts)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const outboxEventRenewLease = `-- name: OutboxEventRenewLease :execrows
-UPDATE
-    outbox_events
-SET
-    lease_expires_at = now() + make_interval(secs => $1::float8),
-    next_attempt_at = now() + make_interval(secs => $1::float8),
-    updated_at = now()
-WHERE
-    id = $2::uuid
-    AND locked_by = $3::uuid
-    AND attempts = $4::int
-    AND processed_at IS NULL
-    AND lease_expires_at > now()
-`
-
-type OutboxEventRenewLeaseParams struct {
-	LeaseSeconds float64   `json:"lease_seconds"`
-	ID           uuid.UUID `json:"id"`
-	WorkerID     uuid.UUID `json:"worker_id"`
-	Attempt      int32     `json:"attempt"`
-}
-
-// Extends a lease still held by this worker and attempt. Zero rows means it
-// was lost.
-func (q *Queries) OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventRenewLease,
-		arg.LeaseSeconds,
-		arg.ID,
-		arg.WorkerID,
-		arg.Attempt,
-	)
+func (q *Queries) OutboxEventReleaseBatch(ctx context.Context, arg OutboxEventReleaseBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventReleaseBatch, arg.WorkerID, arg.Ids, arg.Attempts)
 	if err != nil {
 		return 0, err
 	}

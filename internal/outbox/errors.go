@@ -1,69 +1,74 @@
 package outbox
 
 import (
-	"bonfire-api/internal/errs"
 	"errors"
 	"fmt"
+
+	"bonfire-api/internal/errs"
 )
 
-// Domain
+// Enqueuing errors.
 var (
-	// ErrMaxAttemptsInvalid: MaxAttempts was negative or above attemptsLimit.
-	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID",
-		fmt.Sprintf("Max attempts must be between 1 and %d.", maxAttemptsLimit))
-
-	// ErrTypeInvalid: the event type was blank or too long.
+	// ErrTypeInvalid indicates a blank or overlong event type.
 	ErrTypeInvalid = errs.Internal("OUTBOX_EVENT_TYPE_INVALID",
 		fmt.Sprintf("Event type must not be blank and must be at most %d characters.", maxTypeLen))
 
-	// ErrTraceIDInvalid: a non-empty trace ID was too long.
+	// ErrTraceIDInvalid indicates an overlong trace ID.
 	ErrTraceIDInvalid = errs.Internal("OUTBOX_EVENT_TRACE_ID_INVALID",
 		fmt.Sprintf("Trace ID must be at most %d characters.", maxTraceIDLen))
 
-	// ErrJSONMarshalFailed: the payload could not be serialized.
-	ErrJSONMarshalFailed = errs.Internal("OUTBOX_EVENT_JSON_MARSHAL_FAILED", "Failed to marshal outbox event json payload.")
+	// ErrMaxAttemptsInvalid indicates MaxAttempts is out of range.
+	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID",
+		fmt.Sprintf("Max attempts must be between 1 and %d.", maxAttemptsLimit))
 
-	// ErrPayloadEmpty: the payload serialized to {}, [] or null.
-	ErrPayloadEmpty = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY", "Outbox event payload must not be empty.")
+	// ErrPayloadMarshalFailed indicates JSON marshaling failed.
+	ErrPayloadMarshalFailed = errs.Internal("OUTBOX_EVENT_PAYLOAD_MARSHAL_FAILED",
+		"Failed to marshal outbox event payload.")
 
-	// ErrPayloadTooLarge: the serialized payload exceeded maxPayloadBytes.
+	// ErrPayloadEmpty indicates a {}, [], or null payload.
+	ErrPayloadEmpty = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY",
+		"Outbox event payload must not be empty.")
+
+	// ErrPayloadTooLarge indicates the payload exceeds maxPayloadBytes.
 	ErrPayloadTooLarge = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE",
 		fmt.Sprintf("Outbox event payload must be at most %d bytes.", maxPayloadBytes))
 )
 
-// Database
+// Repository errors.
 var (
-	// ErrCreateManyItemsTooLarge: more than maxCreateManyItems events were passed.
-	ErrCreateManyItemsTooLarge = fmt.Errorf("outbox: cannot enqueue more than %d events at once", maxCreateManyItems)
+	// ErrCreateManyTooLarge indicates batch exceeds maxCreateBatchItems.
+	ErrCreateManyTooLarge = fmt.Errorf("outbox: cannot enqueue more than %d events at once", maxCreateBatchItems)
 
-	// ErrClaimPendingLimitTooLarge: the claim limit exceeded maxClaimLimit.
-	ErrClaimPendingLimitTooLarge = fmt.Errorf("outbox: cannot claim more than %d events at once", maxClaimLimit)
+	// ErrBatchTooLarge indicates limit or slice exceeds maxBatchSize.
+	ErrBatchTooLarge = fmt.Errorf("outbox: batch size must be at most %d", maxBatchSize)
 
-	// ErrLeaseDurationInvalid: the lease duration was zero or negative.
+	// ErrLeaseDurationInvalid indicates a non-positive lease duration.
 	ErrLeaseDurationInvalid = errors.New("outbox: lease duration must be greater than zero")
 
-	// ErrLeaseLost: the lease expired or another worker or attempt owns the event.
-	ErrLeaseLost = errors.New("outbox: lease lost")
-
-	// ErrReleaseManyTooLarge: more than maxClaimLimit leases were passed.
-	ErrReleaseManyTooLarge = fmt.Errorf("outbox: cannot release more than %d leases at once", maxClaimLimit)
-
-	// ErrLeaseWorkerMismatch: the leases belong to different workers.
-	ErrLeaseWorkerMismatch = errors.New("outbox: leases belong to different workers")
-
-	// ErrDeadLetterLimitTooLarge: the sweep limit exceeded maxClaimLimit.
-	ErrDeadLetterLimitTooLarge = fmt.Errorf("outbox: cannot dead letter more than %d events at once", maxClaimLimit)
-
-	// ErrRetentionInvalid: the retention was zero or negative.
+	// ErrRetentionInvalid indicates a non-positive retention duration.
 	ErrRetentionInvalid = errors.New("outbox: retention must be greater than zero")
 
-	// ErrDeleteLimitTooLarge: the delete limit exceeded maxClaimLimit.
-	ErrDeleteLimitTooLarge = fmt.Errorf("outbox: cannot delete more than %d events at once", maxClaimLimit)
+	// ErrLeaseWorkerMismatch indicates leases belong to different workers.
+	ErrLeaseWorkerMismatch = errors.New("outbox: leases belong to different workers")
 )
 
-// Worker
+// Fencing errors.
 var (
+	// ErrLeaseLost indicates the fencing token no longer matches (reclaimed, dead-lettered, or finalized).
+	ErrLeaseLost = errors.New("outbox: lease lost")
+)
 
-	// ErrFatal: a handler failure that must not be retried.
+// Worker errors.
+var (
+	// ErrConfigInvalid indicates an invalid Config field (wrapped message names it).
+	ErrConfigInvalid = errors.New("outbox: invalid worker config")
+)
+
+// Handler errors.
+var (
+	// ErrFatal tells the worker to dead-letter immediately without retry.
 	ErrFatal = errors.New("outbox: fatal execution error")
+
+	// ErrInvalidHandlerPayload indicates payload decoding failed.
+	ErrInvalidHandlerPayload = errors.New("outbox: invalid handler payload")
 )

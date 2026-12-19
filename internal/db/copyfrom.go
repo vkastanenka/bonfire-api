@@ -49,13 +49,13 @@ func (q *Queries) ChannelMemberCreateBatch(ctx context.Context, arg []ChannelMem
 	return q.db.CopyFrom(ctx, []string{"channel_members"}, []string{"channel_id", "user_id", "last_read_message_id", "created_at", "updated_at", "muted_until", "pinned_at", "unread_count", "is_visible"}, &iteratorForChannelMemberCreateBatch{rows: arg})
 }
 
-// iteratorForOutboxEventCreateMany implements pgx.CopyFromSource.
-type iteratorForOutboxEventCreateMany struct {
-	rows                 []OutboxEventCreateManyParams
+// iteratorForOutboxEventCreateBatch implements pgx.CopyFromSource.
+type iteratorForOutboxEventCreateBatch struct {
+	rows                 []OutboxEventCreateBatchParams
 	skippedFirstNextCall bool
 }
 
-func (r *iteratorForOutboxEventCreateMany) Next() bool {
+func (r *iteratorForOutboxEventCreateBatch) Next() bool {
 	if len(r.rows) == 0 {
 		return false
 	}
@@ -67,7 +67,7 @@ func (r *iteratorForOutboxEventCreateMany) Next() bool {
 	return len(r.rows) > 0
 }
 
-func (r iteratorForOutboxEventCreateMany) Values() ([]interface{}, error) {
+func (r iteratorForOutboxEventCreateBatch) Values() ([]interface{}, error) {
 	return []interface{}{
 		r.rows[0].MaxAttempts,
 		r.rows[0].Type,
@@ -76,10 +76,10 @@ func (r iteratorForOutboxEventCreateMany) Values() ([]interface{}, error) {
 	}, nil
 }
 
-func (r iteratorForOutboxEventCreateMany) Err() error {
+func (r iteratorForOutboxEventCreateBatch) Err() error {
 	return nil
 }
 
-func (q *Queries) OutboxEventCreateMany(ctx context.Context, arg []OutboxEventCreateManyParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"outbox_events"}, []string{"max_attempts", "type", "trace_id", "payload"}, &iteratorForOutboxEventCreateMany{rows: arg})
+func (q *Queries) OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"outbox_events"}, []string{"max_attempts", "type", "trace_id", "payload"}, &iteratorForOutboxEventCreateBatch{rows: arg})
 }

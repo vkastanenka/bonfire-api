@@ -15,7 +15,7 @@ const (
 	defaultJanitorInterval     = time.Minute
 	defaultProcessedRetention  = 24 * time.Hour
 	defaultDeadLetterRetention = 7 * 24 * time.Hour
-	defaultJanitorBatchSize    = 500
+	defaultJanitorBatchSize    = 10
 
 	// maxBatchesPerSweep bounds how long one sweep can run per target, so a huge
 	// backlog is drained across several ticks instead of monopolizing the table.
@@ -25,9 +25,6 @@ const (
 	// purgeTimeout caps a single delete statement so a hung connection cannot
 	// block the janitor until shutdown.
 	purgeTimeout = 10 * time.Second
-	// janitorStartJitter caps the random delay before the first sweep so
-	// instances started together do not sweep in lockstep.
-	janitorStartJitter = 10 * time.Second
 
 	// lagCheckTimeout caps the overdue event query.
 	lagCheckTimeout = 5 * time.Second
@@ -62,6 +59,9 @@ func (c JanitorConfig) withDefaults() JanitorConfig {
 	}
 	if c.BatchSize <= 0 {
 		c.BatchSize = defaultJanitorBatchSize
+	}
+	if c.BatchSize > maxClaimLimit {
+		c.BatchSize = maxClaimLimit
 	}
 	return c
 }
@@ -148,7 +148,7 @@ func (j *Janitor) Stop(ctx context.Context) {
 // run sweeps after a jittered startup delay, then again Interval after each
 // sweep finishes, until ctx is canceled.
 func (j *Janitor) run(ctx context.Context) {
-	if !util.SleepCtx(ctx, util.Jitter(janitorStartJitter, j.cfg.Interval)) {
+	if !util.SleepCtx(ctx, j.cfg.Interval) {
 		return
 	}
 

@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	maxAttemptsDefault int32 = 10        // claim budget when none is given; last attempt starts ~4-8.5 min after the first
-	maxAttemptsLimit   int32 = 15        // ceiling for per-event overrides; last attempt starts ~1.6-3.1 h after the first
-	maxPayloadBytes          = 16 * 1024 // serialized JSON cap; the table CHECK (100 KiB) is a looser backstop
-	maxLastErrorLen          = 4096      // runes cap; matches the table CHECK
-	maxTypeLen               = 100       // runes cap; matches the table CHECK
-	maxTraceIDLen            = 128       // runes cap; matches the table CHECK
+	maxAttemptsDefault int32 = 12
+	maxAttemptsLimit   int32 = 15
+	maxPayloadBytes          = 16 * 1024
+	maxLastErrorLen          = 4096
+	maxTypeLen               = 100
+	maxTraceIDLen            = 128
 )
 
 // Event is a persisted outbox row. Its state (pending, leased, processed, dead lettered)
@@ -87,7 +87,7 @@ func New[T any](eventType string, data T, options ...NewOptions) (*NewEvent, err
 
 	payload, err := json.Marshal(data)
 	if err != nil {
-		return nil, ErrJSONMarshalFailed.WithCause(err)
+		return nil, ErrPayloadMarshalFailed.WithCause(err)
 	}
 
 	switch string(payload) {
@@ -107,7 +107,7 @@ func New[T any](eventType string, data T, options ...NewOptions) (*NewEvent, err
 	}, nil
 }
 
-// Lease identifies a single claimed attempt so lease renewals, completion,
+// Lease identifies a single claimed attempt so completion,
 // failure recording, and lease releases can fence out stale workers.
 type Lease struct {
 	EventID  uuid.UUID

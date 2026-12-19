@@ -3,14 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-)
-
-var (
-	// ErrInvalidHandlerPayload wraps JSON unmarshaling errors in BindHandler so
-	// malformed event payloads can be classified as permanent handler failures.
-	ErrInvalidHandlerPayload = errors.New("outbox: invalid handler payload")
 )
 
 // Handler processes a raw outbox event payload under taskCtx and returns an

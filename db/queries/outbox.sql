@@ -2,7 +2,7 @@
 INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
     VALUES (@max_attempts::int, @type::text, sqlc.narg('trace_id')::text, @payload::jsonb);
 
--- name: OutboxEventCreateMany :copyfrom
+-- name: OutboxEventCreateBatch :copyfrom
 INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
     VALUES ($1, $2, $3, $4);
 
@@ -44,23 +44,7 @@ WHERE
 RETURNING
     o.*;
 
--- name: OutboxEventRenewLease :execrows
--- Extends a lease still held by this worker and attempt. Zero rows means it
--- was lost.
-UPDATE
-    outbox_events
-SET
-    lease_expires_at = now() + make_interval(secs => @lease_seconds::float8),
-    next_attempt_at = now() + make_interval(secs => @lease_seconds::float8),
-    updated_at = now()
-WHERE
-    id = @id::uuid
-    AND locked_by = @worker_id::uuid
-    AND attempts = @attempt::int
-    AND processed_at IS NULL
-    AND lease_expires_at > now();
-
--- name: OutboxEventReleaseMany :execrows
+-- name: OutboxEventReleaseBatch :execrows
 -- Releases unstarted leases and restores one attempt each. Rows are fenced by
 -- id, locked_by and attempt, so leases already lost are skipped. ids and
 -- attempts are paired by position.

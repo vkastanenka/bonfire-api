@@ -33,7 +33,7 @@ type Querier interface {
 	// reclaimed; the attempts increment fences out the previous owner.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
-	OutboxEventCreateMany(ctx context.Context, arg []OutboxEventCreateManyParams) (int64, error)
+	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
 	// Dead letters events that used their final attempt and were never finalized.
 	// Claims require attempts < max_attempts, so these can never run again. Only
 	// expired leases match. Clearing locked_by fences out late finalizers.
@@ -58,10 +58,7 @@ type Querier interface {
 	// Releases unstarted leases and restores one attempt each. Rows are fenced by
 	// id, locked_by and attempt, so leases already lost are skipped. ids and
 	// attempts are paired by position.
-	OutboxEventReleaseMany(ctx context.Context, arg OutboxEventReleaseManyParams) (int64, error)
-	// Extends a lease still held by this worker and attempt. Zero rows means it
-	// was lost.
-	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
+	OutboxEventReleaseBatch(ctx context.Context, arg OutboxEventReleaseBatchParams) (int64, error)
 	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
 	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)
 	RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error)

@@ -202,6 +202,7 @@ func BenchmarkClaim(b *testing.B) {
 				}
 				b.StopTimer()
 				reportPerEvent(b, limit)
+				claimDiagnostics(b, pool, b.N)
 			})
 		}
 	}

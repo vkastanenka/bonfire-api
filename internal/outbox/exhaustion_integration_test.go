@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -108,4 +109,41 @@ func TestSweeper_KeepsPreviousError(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, swept, 1)
 	require.Equal(t, "lease expired on final attempt; previous error: boom", swept[0].LastError)
+}
+
+func TestSweeper_IgnoresEventsThatStillHaveAttempts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	due := e.seedDue(t, testType, time.Minute)    // attempts left, due now
+	waiting := e.seedDue(t, testType, -time.Hour) // attempts left, retry in the future
+
+	swept, err := e.repo.DeadLetterExhausted(context.Background(), maxBatchSize)
+
+	require.NoError(t, err)
+	require.Empty(t, swept)
+	require.Nil(t, e.get(t, due).DeadLetteredAt)
+	require.Nil(t, e.get(t, waiting).DeadLetteredAt)
+}
+
+func TestSweeper_IgnoresProcessedEvents(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	id := e.seed(t, 1)
+	w := uuid.New()
+
+	ev := e.claimOne(t, w) // the only attempt
+	_, err := e.repo.MarkProcessed(ctx, leaseFor(ev, w))
+	require.NoError(t, err)
+
+	// Time passes: the old lease deadline is now in the past.
+	e.exec(t, `UPDATE outbox_events SET next_attempt_at = now() - interval '1 second' WHERE id = $1`, id)
+
+	swept, err := e.repo.DeadLetterExhausted(ctx, maxBatchSize)
+
+	require.NoError(t, err)
+	require.Empty(t, swept)
+	r := e.get(t, id)
+	require.NotNil(t, r.ProcessedAt)
+	require.Nil(t, r.DeadLetteredAt)
 }

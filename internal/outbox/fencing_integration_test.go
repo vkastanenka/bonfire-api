@@ -46,6 +46,7 @@ func TestFencing_StaleWorkerCannotFinalizeAfterReclaim(t *testing.T) {
 	_, err = e.repo.MarkProcessed(ctx, leaseFor(fresh, w2))
 	require.NoError(t, err)
 	require.NotNil(t, e.get(t, id).ProcessedAt)
+	require.Nil(t, e.get(t, id).LockedBy, "finalizing must release the lease")
 }
 
 func TestFencing_SameWorkerReclaimInvalidatesOldAttempt(t *testing.T) {

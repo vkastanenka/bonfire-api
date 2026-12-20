@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -75,4 +76,14 @@ func TestClaim_LeaseIsExclusiveUntilExpiry(t *testing.T) {
 	require.Equal(t, id, second.ID)
 	require.EqualValues(t, 2, second.Attempts, "reclaim must bump the attempt")
 	require.Equal(t, w2, *e.get(t, id).LockedBy)
+}
+
+func TestClaim_SkipsFinishedEvents(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	// Both are due and have attempts left; only their finished state keeps them out.
+	e.seedFinished(t, "processed_at", time.Minute)
+	e.seedFinished(t, "dead_lettered_at", time.Minute)
+
+	require.Empty(t, e.claim(t, uuid.New(), 5))
 }

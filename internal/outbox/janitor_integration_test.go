@@ -104,3 +104,21 @@ func TestJanitor_StaysQuietBelowTheLagThreshold(t *testing.T) {
 
 	require.Empty(t, logs.find("outbox event overdue"))
 }
+
+func TestDelete_RespectsTheLimit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seedFinishedBulk(t, "processed_at", 2*time.Hour, 5)
+	e.seedFinishedBulk(t, "dead_lettered_at", 2*time.Hour, 5)
+
+	n, err := e.repo.DeleteProcessed(ctx, time.Hour, 2)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	require.Equal(t, 3, e.countWhere("processed_at IS NOT NULL"))
+
+	n, err = e.repo.DeleteDeadLettered(ctx, time.Hour, 2)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	require.Equal(t, 3, e.countWhere("dead_lettered_at IS NOT NULL"))
+}

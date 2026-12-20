@@ -68,13 +68,18 @@ type row struct {
 	LastError      *string
 }
 
-func (e *env) get(t *testing.T, id uuid.UUID) row {
-	t.Helper()
+func (e *env) fetch(id uuid.UUID) (row, error) {
 	var r row
 	err := e.pool.QueryRow(context.Background(),
 		`SELECT attempts, locked_by, processed_at, dead_lettered_at, last_error
 		 FROM outbox_events WHERE id = $1`, id).
 		Scan(&r.Attempts, &r.LockedBy, &r.ProcessedAt, &r.DeadLetteredAt, &r.LastError)
+	return r, err
+}
+
+func (e *env) get(t *testing.T, id uuid.UUID) row {
+	t.Helper()
+	r, err := e.fetch(id)
 	require.NoError(t, err)
 	return r
 }
@@ -109,3 +114,37 @@ func leaseFor(ev *Event, worker uuid.UUID) Lease {
 }
 
 func rawPayload(s string) json.RawMessage { return json.RawMessage(s) }
+
+func (e *env) newWorker(t *testing.T) *Worker {
+	t.Helper()
+	w, err := NewWorker(e.repo, Config{
+		PollInterval:  20 * time.Millisecond,
+		SweepInterval: 50 * time.Millisecond,
+		backoff:       func(int) time.Duration { return 0 },
+	})
+	require.NoError(t, err)
+	return w
+}
+
+func startWorker(t *testing.T, w *Worker) {
+	t.Helper()
+	w.Start(context.Background())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), w.DrainTimeout())
+		defer cancel()
+		w.Stop(ctx)
+	})
+}
+
+// waitFor polls until cond holds for the event, then returns its row.
+func (e *env) waitFor(t *testing.T, id uuid.UUID, cond func(row) bool) row {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		r, err := e.fetch(id)
+		return err == nil && cond(r)
+	}, 10*time.Second, 20*time.Millisecond)
+	return e.get(t, id)
+}
+
+func isProcessed(r row) bool    { return r.ProcessedAt != nil }
+func isDeadLettered(r row) bool { return r.DeadLetteredAt != nil }

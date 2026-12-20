@@ -18,8 +18,7 @@ Handlers call `Validate` and return the result.
 5. [How it works](#how-it-works)
 6. [Options](#options)
 7. [Design decisions](#design-decisions)
-8. [Known limitations](#known-limitations)
-9. [Testing](#testing)
+8. [Testing](#testing)
 
 ---
 
@@ -112,7 +111,8 @@ returns, the `Validator` is only read.
 **Field paths.** The library reports namespaces like
 `UpdateEmailRequest.links[1].url`. `TagNames("json", "query", "path")` supplies
 the client-facing name of each field (the first non-empty, non-`-` name wins),
-and the root type name plus its dot is trimmed from the front.
+and the root type name plus its dot is trimmed from the front. Anonymous root
+structs have no type name, so nothing is trimmed.
 
 **Describing a failure.** Each failure is looked up by its underlying tag
 (`ActualTag`), so aliases need no describers of their own. A missing or nil
@@ -120,39 +120,49 @@ describer falls back to `VALUE_INVALID` and `Invalid value.`.
 
 ---
 
+## Options
+
+Options run in order after the defaults, so a later option overrides an earlier
+one, and any option overrides a default.
+
+| Option                       | Purpose                                                                            |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| `WithAlias(alias, tags)`     | Register one tag alias                                                             |
+| `WithAliases(map)`           | Register several aliases                                                           |
+| `WithValidation(tag, fn, d)` | Register a custom rule and its describer. A nil describer uses the generic message |
+| `WithDescriber(tag, d)`      | Set or replace the describer for an existing tag. Nil uses the generic message     |
+| `WithTagNameFunc(fn)`        | Replace the field-name extractor. `TagNames(keys...)` builds the default style     |
+
+`New` panics on a restricted alias (such as one that shadows a built-in tag) and
+on an invalid rule registration.
+
+---
+
 ## Testing
 
-All tests are plain unit tests: no Docker, no build tags. They are mostly
-table-driven. A small helper, `one(tag, value)`, builds a single-field struct
-with the given `validate` tag using `reflect.StructOf`, so each rule gets its
-own table row without a throwaway struct.
+### Test types
 
-### Test plan
+| Type | Needs   | Covers                                                                                                                                                                                                      |
+| ---- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit | Nothing | Rule reasons and messages, aliases, range rules by field kind, strict rules, field naming and paths, option override order, constructor panics, misuse handling, and concurrent use under the race detector |
 
-Tests marked ✓ already exist in `validatorx_test.go`.
+### How each guarantee is tested
 
-| Step | Test                                    | What it checks                                                                                                                                                                                                                                                          | Covers     |
-| ---- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| 1    | `TestValidate_Valid` ✓                  | A valid struct returns `nil`. Add a by-value case.                                                                                                                                                                                                                      | G1         |
-| 2    | `TestValidate_ReportsFieldViolations` ✓ | Several invalid fields come back in one error, each with the right reason, including a nested slice path such as `links[1].url`.                                                                                                                                        | G1, G2, G3 |
-| 3    | `TestDefaultRules`                      | One failing input per default rule: exact reason and message. Every reason matches `^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`. `eqfield` does not leak the Go field name. An unmapped tag (`lowercase`) gives `VALUE_INVALID`.                                                     | G3         |
-| 4    | `TestAliases`                           | `email_spec` fails three ways (`EMAIL_INVALID`, `MIN_LENGTH`, `MAX_LENGTH`). `token` too long. `url_spec` rejects `javascript:`, `ftp://`, and over-long URLs. A `WithAlias` alias reports the underlying rule.                                                         | G3         |
-| 5    | `TestRangeRules`                        | `min`, `max`, `gte`, `lte` on a string, int, uint, float, slice, map, and array give the right suffix and wording. String length counts runes (`日本語` is 3).                                                                                                          | G3         |
-| 6    | `TestStrictRules`                       | `hex_color`: valid and invalid forms (`#fff`, no `#`, 8 digits, trailing newline, empty). `notblank`: empty, spaces, tabs, Unicode spaces fail, and a zero-width space passes.                                                                                          | G3         |
-| 7    | `TestFieldNames`                        | `json`, `query`, and `path` names are used. `json` beats `query` beats `path`. `json:"-"`, `json:",omitempty"` with no name, and no tag fall through to the next tag or the Go name.                                                                                    | G2         |
-| 8    | `TestFieldPaths`                        | Nested struct, nested pointer, slice index, map key, anonymous root, by-value root, and generic root ✓ (`paged[int]`) all give clean paths with no root type name.                                                                                                      | G2         |
-| 9    | `TestMessagesDoNotEchoInput`            | Fail `min`, `max`, `oneof`, `email_spec`, `hex_color`, and `user_password`-style aliases with a distinctive value. It must not appear in any field, reason, or message.                                                                                                 | G4         |
-| 10   | `TestValidate_InvalidInput` ✓           | `nil`, a string, a nil `*struct`, and `time.Time` return `ErrValidationExecutionFailed` and not `ErrValidationFailed`. Extend the existing test with the last two.                                                                                                      | G5         |
-| 11   | `TestValidate_ErrorShape`               | The result matches `ErrValidationFailed` with `errors.Is`, has code `INVALID_ARGUMENT`, and carries the library error as its cause. `ErrValidationFailed` itself has no details after a failed call, and two calls do not share violations.                             | G1, G6     |
-| 12   | `TestValidate_Concurrent`               | Many goroutines validate valid and invalid requests against one `Validator`. Run with `-race`.                                                                                                                                                                          | G6         |
-| 13   | `TestOptions`                           | A later option overrides a default alias. `WithDescriber` overrides a built-in. A nil describer falls back to `VALUE_INVALID`. `WithTagNameFunc` replaces the extractor. `WithValidation` ✓ works. `New` panics on a restricted alias and on an invalid registration ✓. | G3, config |
+| Guarantee                | How it is tested                                                                                                                                                                                                                                                                                                                                     | Tests                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| G1 Complete reporting    | A valid struct returns `nil`. A struct with several invalid fields returns every violation in one error, including a ten-field struct covering every naming rule and a nested slice path.                                                                                                                                                            | `TestValidate_Valid`, `TestValidate_ReportsFieldViolations`, `TestFieldNames`, `TestFieldPaths`     |
+| G2 Client-facing paths   | `json`, `query`, and `path` names are used, with `json` beating `query` beating `path`. `json:"-"`, a name-less `json:",omitempty"`, and no tag fall through to the next tag or the Go name. Nested struct, nested pointer, slice index, map key, anonymous root, generic root, and by-value root all give paths with no root type name.             | `TestFieldNames`, `TestFieldPaths`, `TestValidate_ReportsFieldViolations`, `TestEmbeddedStructPath` |
+| G3 Stable reasons        | One case per default rule with the exact reason and message. An unmapped tag gives `VALUE_INVALID`. Aliases report the underlying failing rule. Range rules adapt to string (runes), numeric, and collection kinds. Strict rules are checked at their boundaries and against non-string fields. Overrides and fallbacks are checked through options. | `TestDefaultRules`, `TestAliases`, `TestRangeRules`, `TestStrictRules`, `TestOptions`               |
+| G4 No input echo         | Fail representative rules (`min`, `max`, `oneof`, `email_spec`, `hex_color`, and a password-style alias) with a distinctive value, then assert it appears in no field, reason, or message. `eqfield` is separately checked not to leak the Go field name.                                                                                            | `TestMessagesDoNotEchoInput` (**to add**), `TestDefaultRules/eqfield`                               |
+| G5 Misuse is not a 400   | `nil`, a string, an int, a nil struct pointer, and `time.Time` each return `ErrValidationExecutionFailed`, never `ErrValidationFailed`, with the `InvalidValidationError` cause preserved.                                                                                                                                                           | `TestValidate_InvalidInput`                                                                         |
+| G6 Safe to share         | 32 goroutines validate valid and invalid requests against one `Validator` under `-race`, then the sentinel is checked to have no details. Error shape (code, `errors.Is`, cause, no shared violations between calls) is checked directly.                                                                                                            | `TestValidate_Concurrent`, `TestValidate_ErrorShape` (**to add**)                                   |
+| Construction and options | A later option overrides an earlier one and any default. A nil describer falls back to the generic message. `New` panics on a restricted alias and an invalid registration. An unknown tag panics at first use.                                                                                                                                      | `TestOptions`, `TestUndefinedTagPanicsAtFirstUse`                                                   |
 
 ### Running the tests
 
 ```bash
 go test -race ./internal/validatorx/...
 
-# coverage
 go test -race -coverprofile=cover.out ./internal/validatorx/...
 go tool cover -func=cover.out
 ```

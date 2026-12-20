@@ -9,8 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestRepository_CreateBatchLimits verifies that CreateBatch treats an empty
+// slice as a no-op and rejects batches exceeding maxCreateBatchItems before
+// touching the database.
 func TestRepository_CreateBatchLimits(t *testing.T) {
 	t.Parallel()
+
 	repo := NewRepository(nil)
 	ctx := context.Background()
 
@@ -20,13 +24,17 @@ func TestRepository_CreateBatchLimits(t *testing.T) {
 	require.ErrorIs(t, repo.CreateBatch(ctx, tooMany), ErrCreateBatchTooLarge)
 }
 
+// TestRepository_ClaimPendingGuards verifies lease duration, batch size, and
+// short-circuit no-op guards on ClaimPending.
 func TestRepository_ClaimPendingGuards(t *testing.T) {
 	t.Parallel()
+
 	repo := NewRepository(nil)
 	ctx := context.Background()
 	worker := uuid.New()
 	types := []string{"t"}
 
+	// Reject non-positive lease durations and oversized batch limits.
 	for _, lease := range []time.Duration{0, -time.Second} {
 		_, err := repo.ClaimPending(ctx, worker, lease, types, 1)
 		require.ErrorIs(t, err, ErrLeaseDurationInvalid)
@@ -50,8 +58,11 @@ func TestRepository_ClaimPendingGuards(t *testing.T) {
 	}
 }
 
+// TestRepository_ReleaseBatchGuards verifies empty no-op handling, batch size
+// limits, and worker-ownership validation on ReleaseBatch.
 func TestRepository_ReleaseBatchGuards(t *testing.T) {
 	t.Parallel()
+
 	repo := NewRepository(nil)
 	ctx := context.Background()
 
@@ -62,6 +73,7 @@ func TestRepository_ReleaseBatchGuards(t *testing.T) {
 	_, err = repo.ReleaseBatch(ctx, make([]Lease, maxBatchSize+1))
 	require.ErrorIs(t, err, ErrBatchTooLarge)
 
+	// Leases from different workers cannot be released in a single batch.
 	mixed := []Lease{
 		{EventID: uuid.New(), WorkerID: uuid.New(), Attempt: 1},
 		{EventID: uuid.New(), WorkerID: uuid.New(), Attempt: 1},
@@ -70,8 +82,11 @@ func TestRepository_ReleaseBatchGuards(t *testing.T) {
 	require.ErrorIs(t, err, ErrLeaseWorkerMismatch)
 }
 
+// TestRepository_DeadLetterExhaustedGuards verifies batch size limits and
+// non-positive limit short-circuits on DeadLetterExhausted.
 func TestRepository_DeadLetterExhaustedGuards(t *testing.T) {
 	t.Parallel()
+
 	repo := NewRepository(nil)
 	ctx := context.Background()
 
@@ -85,8 +100,11 @@ func TestRepository_DeadLetterExhaustedGuards(t *testing.T) {
 	}
 }
 
+// TestRepository_DeleteGuards verifies retention, batch-size, and no-op
+// guards for both DeleteProcessed and DeleteDeadLettered.
 func TestRepository_DeleteGuards(t *testing.T) {
 	t.Parallel()
+
 	repo := NewRepository(nil)
 	ctx := context.Background()
 
@@ -96,6 +114,7 @@ func TestRepository_DeleteGuards(t *testing.T) {
 	}
 
 	for name, del := range deletes {
+		// Reject zero/negative retention windows and oversized delete batches.
 		for _, retention := range []time.Duration{0, -time.Hour} {
 			_, err := del(ctx, retention, 1)
 			require.ErrorIs(t, err, ErrRetentionInvalid, name)
@@ -104,6 +123,7 @@ func TestRepository_DeleteGuards(t *testing.T) {
 		_, err := del(ctx, time.Hour, maxBatchSize+1)
 		require.ErrorIs(t, err, ErrBatchTooLarge, name)
 
+		// Zero or negative limits short-circuit without deleting rows.
 		for _, limit := range []int32{0, -1} {
 			n, err := del(ctx, time.Hour, limit)
 			require.NoError(t, err, name)

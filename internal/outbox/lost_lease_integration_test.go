@@ -20,6 +20,7 @@ import (
 // parallel.
 func lostLeaseScenario(t *testing.T, handlerErr error, wantMsg string) (*env, uuid.UUID, uuid.UUID, slog.Record) {
 	t.Helper()
+
 	logs := captureLogs(t)
 	e := newEnv(t)
 	id := e.seed(t, 5)
@@ -36,6 +37,7 @@ func lostLeaseScenario(t *testing.T, handlerErr error, wantMsg string) (*env, uu
 	})
 	startWorker(t, w)
 
+	// Guarantee the blocked handler is unblocked during cleanup so Stop can drain.
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
@@ -53,12 +55,16 @@ func lostLeaseScenario(t *testing.T, handlerErr error, wantMsg string) (*env, uu
 
 	unblock()
 
+	// Wait until the worker attempts finalization and emits the expected log record.
 	require.Eventually(t, func() bool { return len(logs.find(wantMsg)) > 0 },
 		10*time.Second, 20*time.Millisecond)
 
 	return e, id, other, logs.find(wantMsg)[0]
 }
 
+// TestWorker_SuccessAfterLeaseLostLeavesNewerAttemptInCharge verifies that a
+// successful handler whose lease was superseded logs a warning and does not
+// mark the event processed or disturb the newer holder.
 func TestWorker_SuccessAfterLeaseLostLeavesNewerAttemptInCharge(t *testing.T) {
 	e, id, other, rec := lostLeaseScenario(t, nil, "failed to mark outbox event processed")
 
@@ -71,6 +77,9 @@ func TestWorker_SuccessAfterLeaseLostLeavesNewerAttemptInCharge(t *testing.T) {
 	require.EqualValues(t, 2, r.Attempts)
 }
 
+// TestWorker_FailureAfterLeaseLostIsNotRecorded verifies that a failed
+// handler whose lease was superseded logs a warning and does not overwrite
+// LastError or dead-letter state on the newer attempt.
 func TestWorker_FailureAfterLeaseLostIsNotRecorded(t *testing.T) {
 	e, id, other, rec := lostLeaseScenario(t, errors.New("boom"), "failed to record outbox failure")
 

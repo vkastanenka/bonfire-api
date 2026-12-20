@@ -18,10 +18,9 @@ delivers each event to a registered handler with at-least-once semantics.
 5. [How it works](#how-it-works)
 6. [Writing handlers](#writing-handlers)
 7. [Configuration](#configuration)
-8. [Operating it](#operating-it)
-9. [Design decisions](#design-decisions)
-10. [Known limitations](#known-limitations)
-11. [Testing](#testing)
+8. [Design decisions](#design-decisions)
+9. [Known limitations](#known-limitations)
+10. [Testing](#testing)
 
 ---
 
@@ -61,7 +60,7 @@ err := store.ExecTx(ctx, func(ctx context.Context) error {
 ```
 
 Use `CreateBatch` to enqueue a few events in one statement (all-or-nothing).
-Calling `Create` with the _outer_ context instead of the transaction's context
+Calling `Create` with the outer context instead of the transaction's context
 commits the event independently and silently breaks the atomicity guarantee.
 
 ### Run the worker and janitor
@@ -172,7 +171,7 @@ stateDiagram-v2
 - Type: must be non-blank and within a length limit.
 - Trace ID: optional. A blank value is treated as absent. Otherwise it is stored as given and must be within a length limit.
 - Maximum attempts: optional. Leaving it unset uses a default attempt budget. A value outside the allowed range is rejected.
-- Payload: JSON-marshaled, then rejected if it is empty (`{}`, `[]`, `null`) or over a size limit.
+- Payload: JSON-marshaled, then rejected if it is empty or over a size limit.
 
 ### 2. Claiming
 
@@ -386,7 +385,7 @@ invisible-until-lag-warning events for types nobody handles.
 
 ## Known limitations
 
-- **Duplicates are possible** Idempotent handlers are required.
+- **Duplicates are possible.** Idempotent handlers are required.
 - **Handlers must honor `ctx`.** With no heartbeats, a handler that outlives its lease can run concurrently with a reclaimed attempt.
 - **Handler runtime is capped** by the handler timeout.
 - **Crashes cost attempts.** Repeated crashes can dead-letter an event that never had a chance to fail normally.
@@ -398,25 +397,64 @@ invisible-until-lag-warning events for types nobody handles.
 
 ## Testing
 
-Status: **not yet written.** The suite will be built around the guarantee table
-above, so each guarantee maps to at least one test.
+Every guarantee above is backed by at least one automated test, and the suite
+runs under the race detector. Statement coverage was about 95% when this was
+written. The uncovered remainder is almost entirely error-handling branches
+that only log when a database call itself fails.
 
-| Guarantee              | Verified by |
-| ---------------------- | ----------- |
-| G1 Atomic enqueue      | TODO        |
-| G2 At-least-once       | TODO        |
-| G3 One live lease      | TODO        |
-| G4 Fenced finalization | TODO        |
-| G5 Bounded retries     | TODO        |
-| G6 Permanent failures  | TODO        |
-| G7 Crash recovery      | TODO        |
-| G8 Graceful shutdown   | TODO        |
-| G9 Bounded load        | TODO        |
-| G10 Bounded storage    | TODO        |
-| G11 Visible backlog    | TODO        |
+### Test types
 
-Conventions:
+| Type        | Needs                       | Covers                                                                                                                                                                                                                                                                |
+| ----------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit        | Nothing (no tag, no Docker) | Event validation, config defaulting and validation (including the lease-sizing rule), error sanitizing, the typed-handler adapter, permanent-error classification, backoff bounds, repository argument guards, and lifecycle misuse (double start, late registration) |
+| Integration | Docker, `integration` tag   | The repository, worker, and janitor against a real Postgres: every guarantee below                                                                                                                                                                                    |
 
-- Unit tests have no database. They cover event validation, config defaulting and validation (including the lease-sizing rule), error formatting, `BindHandler`, permanent-error classification, and backoff.
-- Integration tests use `//go:build integration` and the shared Postgres test helper (one container per test binary, one template database cloned per test). Run them with `go test -race -tags=integration ./...`.
-- Time-dependent behavior uses internal test hooks with `require.Eventually`, never fixed sleeps.
+### How each guarantee is tested
+
+| Guarantee              | How it is tested                                                                                                                                                                                                                                                                                                                                                                                                                            | Tests                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| G1 Atomic enqueue      | Enqueue inside a transaction, then roll it back and assert no rows exist. Commit and assert one row. Repeat for batches, and check a batch with one invalid event inserts nothing.                                                                                                                                                                                                                                                          | `TestEnqueue_RollsBackWithTransaction`, `TestEnqueue_CommitsWithTransaction`, `TestEnqueueBatch_RollsBackWithTransaction`, `TestEnqueueBatch_AllOrNothing`                                                                                                                                                                                 |
+| G2 At-least-once       | A handler fails transiently, then succeeds: the event ends processed after repeated runs. A handler that panics once is retried the same way.                                                                                                                                                                                                                                                                                               | `TestWorker_RetriesUntilSuccess`, `TestWorker_RetriesAfterPanic`                                                                                                                                                                                                                                                                           |
+| G3 One live lease      | Many concurrent claimers draw from one pool of events and every event is claimed exactly once. A live lease cannot be claimed by another worker until it expires, and reclaiming increments the attempt.                                                                                                                                                                                                                                    | `TestClaim_ConcurrentWorkersNeverShareAnEvent`, `TestClaim_LeaseIsExclusiveUntilExpiry`                                                                                                                                                                                                                                                    |
+| G4 Fenced finalization | After a reclaim, the previous holder's mark-processed, mark-failed, and release all return a lost lease or release nothing, and the row is unchanged. Covers a different new worker, the same worker reclaiming (attempt number), and equal attempt numbers (worker ID). Also checks that a late finalize still succeeds when nobody reclaimed, and drives a lost lease through a real worker to confirm the warning and the untouched row. | `TestFencing_StaleWorkerCannotFinalizeAfterReclaim`, `TestFencing_SameWorkerReclaimInvalidatesOldAttempt`, `TestFencing_WorkerIDDistinguishesHoldersWithEqualAttempts`, `TestFencing_LateFinalizeSucceedsIfNobodyReclaimed`, `TestWorker_SuccessAfterLeaseLostLeavesNewerAttemptInCharge`, `TestWorker_FailureAfterLeaseLostIsNotRecorded` |
+| G5 Bounded retries     | A handler that always fails runs exactly its attempt budget, then the event is dead-lettered and never claimed again. A second path burns every attempt through crashes and is dead-lettered by the sweeper.                                                                                                                                                                                                                                | `TestMarkFailed_RetriesUntilBudgetSpent`, `TestSweeper_DeadLettersEventThatBurnedEveryAttempt`, `TestWorker_DeadLettersAfterAttemptBudget`                                                                                                                                                                                                 |
+| G6 Permanent failures  | A fatal error and an undecodable payload each dead-letter after exactly one attempt, and the typed handler never sees the bad payload.                                                                                                                                                                                                                                                                                                      | `TestWorker_FatalErrorDeadLettersImmediately`, `TestWorker_InvalidPayloadDeadLettersImmediately`, `TestIsPermanent`, `TestBindHandler_UndecodablePayloadIsInvalidAndSkipsHandler`                                                                                                                                                          |
+| G7 Crash recovery      | A worker claims and "dies" (the lease is expired in the database), and a real worker reclaims and processes the event. An event whose final attempt crashed is dead-lettered by the sweeper with its reason, while a live final attempt is left alone and the previous error is preserved.                                                                                                                                                  | `TestWorker_ReclaimsEventFromDeadWorker`, `TestWorker_SweepsEventThatCrashedOnFinalAttempt`, `TestSweeper_DeadLettersEventThatBurnedEveryAttempt`, `TestSweeper_LeavesLiveFinalAttemptAlone`, `TestSweeper_KeepsPreviousError`                                                                                                             |
+| G8 Graceful shutdown   | Stop blocks while a handler runs, the handler's context is not canceled by shutdown, and its result is recorded before Stop returns. Shutdown between claim and dispatch releases the event, refunds the attempt, and never runs the handler. Stop gives up when its own context expires.                                                                                                                                                   | `TestShutdown_InFlightHandlerFinishesAndRecordsResult`, `TestShutdown_ClaimedButUnstartedEventIsReleasedWithAttemptRefunded`, `TestShutdown_StopReturnsWhenItsContextExpires`                                                                                                                                                              |
+| G9 Bounded load        | With more due events than slots and handlers held open, in-flight handlers reach the limit and never exceed it, the database holds exactly that many leases, and the backlog then drains through the same slots. Config bounds are unit tested.                                                                                                                                                                                             | `TestConcurrency_NeverExceedsLimitAndClaimsOnlyFreeSlots`, `TestConfig_ConcurrencyRange`                                                                                                                                                                                                                                                   |
+| G10 Bounded storage    | Only finished rows past their own retention window are deleted. Processed and dead-lettered rows use separate windows, dead letters age from when they were dead-lettered, and unfinished events are never deleted. A backlog larger than one batch drains in one sweep, and the real interval loop runs.                                                                                                                                   | `TestJanitor_PurgesOnlyEventsPastTheirOwnRetention`, `TestJanitor_DrainsABacklogLargerThanOneBatch`, `TestJanitor_SweepsOnItsInterval`                                                                                                                                                                                                     |
+| G11 Visible backlog    | The overdue query ignores processed, dead-lettered, exhausted, waiting, and live-leased events, reports the most overdue event of any type, and counts an expired lease as overdue. An event whose type has no handler stays untouched while a worker runs, yet is still reported. The janitor warns past the threshold and stays quiet below it.                                                                                           | `TestOldestDue_NothingDue`, `TestOldestDue_ReportsTheMostOverdueEventOfAnyType`, `TestOldestDue_ExpiredLeaseCountsAsOverdue`, `TestLag_UnhandledTypeStaysPendingAndIsReported`, `TestJanitor_WarnsWhenEventsAreOverdue`, `TestJanitor_StaysQuietBelowTheLagThreshold`                                                                      |
+
+### Mutation checks
+
+For each guarantee, one targeted break was applied to the implementation to confirm test results.
+
+| #   | Break                                                                   | Caught by                                                                                                                                                                                                     |
+| --- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1  | `Create` uses `context.Background()` instead of the transaction's `ctx` | `TestEnqueue_RollsBackWithTransaction` (the rolled-back event still existed)                                                                                                                                  |
+| G2  | `MarkFailed` no longer sets the next-attempt time                       | `TestWorker_RetriesUntilSuccess` and `TestWorker_RetriesAfterPanic` (both time out), plus three tests that expect an immediate retry                                                                          |
+| G3  | Claim query drops the `next_attempt_at <= now()` condition              | `TestClaim_ConcurrentWorkersNeverShareAnEvent` and `TestClaim_LeaseIsExclusiveUntilExpiry` (one event claimed 5 times), plus both lost-lease tests and the panic-retry test                                   |
+| G4  | `MarkProcessed` drops the `attempts = @attempt` condition               | `TestFencing_SameWorkerReclaimInvalidatesOldAttempt`                                                                                                                                                          |
+| G5  | `MarkFailed` drops `OR attempts >= max_attempts` from its `CASE`        | `TestMarkFailed_RetriesUntilBudgetSpent` and `TestWorker_DeadLettersAfterAttemptBudget`                                                                                                                       |
+| G6  | `isPermanent` always returns false                                      | `TestIsPermanent`, `TestWorker_FatalErrorDeadLettersImmediately`, `TestWorker_InvalidPayloadDeadLettersImmediately` (5 attempts instead of 1)                                                                 |
+| G7  | Sweeper query drops the `next_attempt_at <= now()` condition            | `TestSweeper_LeavesLiveFinalAttemptAlone`                                                                                                                                                                     |
+| G8  | The `releaseUnstarted` block in the drain path is deleted               | `TestShutdown_ClaimedButUnstartedEventIsReleasedWithAttemptRefunded` (the unstarted event reached its handler)                                                                                                |
+| G8  | `ReleaseBatch` no longer refunds the attempt (`attempts - 1` removed)   | `TestShutdown_ClaimedButUnstartedEventIsReleasedWithAttemptRefunded` at the refund assertion ("the aborted claim must not burn an attempt"), plus `TestFencing_WorkerIDDistinguishesHoldersWithEqualAttempts` |
+| G8  | Handler context derived from `ctx` instead of `context.WithoutCancel`   | `TestShutdown_InFlightHandlerFinishesAndRecordsResult` ("shutdown must not cancel a running handler")                                                                                                         |
+| G9  | Claim query drops its `LIMIT`                                           | `TestConcurrency_NeverExceedsLimitAndClaimsOnlyFreeSlots`, at the assertion that exactly the limit's worth of events are leased                                                                               |
+| G10 | Both delete queries drop their retention condition                      | `TestJanitor_PurgesOnlyEventsPastTheirOwnRetention` and the other purging janitor test                                                                                                                        |
+| G11 | The janitor sweep skips the lag check                                   | `TestJanitor_WarnsWhenEventsAreOverdue`                                                                                                                                                                       |
+
+### Running the tests
+
+```bash
+# unit tests only (fast, no Docker)
+go test -race ./internal/outbox/...
+
+# everything, including integration tests
+go test -race -tags=integration ./internal/outbox/...
+
+# coverage
+go test -race -tags=integration -coverprofile=cover.out ./internal/outbox/...
+go tool cover -func=cover.out
+```

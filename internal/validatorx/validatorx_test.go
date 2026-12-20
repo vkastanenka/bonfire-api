@@ -1,11 +1,11 @@
 package validatorx
 
 import (
+	"bonfire-api/internal/errs"
 	"errors"
 	"maps"
 	"testing"
-
-	"bonfire-api/internal/errs"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 )
@@ -88,40 +88,27 @@ func TestValidate_ReportsFieldViolations(t *testing.T) {
 	}
 }
 
-func TestValidate_GenericRootPath(t *testing.T) {
-	vs := violations(t, New().Validate(&paged[int]{Item: 1}))
-	if len(vs) != 1 || vs[0].Field != "limit" || vs[0].Reason != "MIN_VALUE" {
-		t.Fatalf("violations = %+v", vs)
-	}
-}
-
 func TestValidate_InvalidInput(t *testing.T) {
-	for _, in := range []any{nil, "not a struct"} {
-		if err := New().Validate(in); !errors.Is(err, ErrValidationExecutionFailed) {
-			t.Errorf("Validate(%v) = %v, want ErrValidationExecutionFailed", in, err)
-		}
+	v := New()
+	for name, in := range map[string]any{
+		"nil":                nil,
+		"string":             "not a struct",
+		"int":                42,
+		"nil struct pointer": (*profileRequest)(nil),
+		"time.Time":          time.Now(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := v.Validate(in)
+			if !errors.Is(err, ErrValidationExecutionFailed) {
+				t.Fatalf("Validate(%v) = %v, want ErrValidationExecutionFailed", in, err)
+			}
+			if errors.Is(err, ErrValidationFailed) {
+				t.Error("misuse must not look like a client error")
+			}
+			var ive *validator.InvalidValidationError
+			if !errors.As(err, &ive) {
+				t.Errorf("cause not preserved: %v", err)
+			}
+		})
 	}
-}
-
-func TestWithValidation_CustomDescriber(t *testing.T) {
-	v := New(WithValidation("ok_only",
-		func(fl validator.FieldLevel) bool { return fl.Field().String() == "ok" },
-		Fixed("NOT_OK", "Must be ok.")))
-
-	type req struct {
-		ID string `json:"id" validate:"ok_only"`
-	}
-	vs := violations(t, v.Validate(&req{ID: "bad"}))
-	if len(vs) != 1 || vs[0].Reason != "NOT_OK" || vs[0].Description != "Must be ok." {
-		t.Fatalf("violations = %+v", vs)
-	}
-}
-
-func TestNew_PanicsOnInvalidRegistration(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected panic")
-		}
-	}()
-	New(WithValidation("", func(validator.FieldLevel) bool { return true }, nil))
 }

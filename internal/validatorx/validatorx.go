@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
 	"strings"
 
 	"bonfire-api/internal/errs"
@@ -14,9 +13,8 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-var nonReasonChars = regexp.MustCompile(`[^A-Z0-9]+`)
-
 // Validator validates structs and translates failures into AIP-193 errors.
+// It is safe for concurrent use; all configuration happens in New.
 type Validator struct {
 	validate   *validator.Validate
 	describers map[string]Describer
@@ -68,10 +66,10 @@ func (v *Validator) Validate(s any) error {
 
 // describe returns the reason and message for a failed field.
 func (v *Validator) describe(fe validator.FieldError) (reason, message string) {
-	if d, ok := v.describers[fe.ActualTag()]; ok {
+	if d := v.describers[fe.ActualTag()]; d != nil {
 		return d(fe)
 	}
-	return fallbackReason(fe.ActualTag()), "Invalid value."
+	return "VALUE_INVALID", "Invalid value."
 }
 
 func (v *Validator) applyDefaults() {
@@ -94,25 +92,8 @@ func (v *Validator) mustRegister(tag string, fn validator.Func) {
 // namespacePrefix returns the prefix validator puts on every namespace: the
 // root type's name plus a dot, or "" for anonymous structs.
 func namespacePrefix(s any) string {
-	t := reflect.TypeOf(s)
-	for t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	if name := reflect.Indirect(reflect.ValueOf(s)).Type().Name(); name != "" {
+		return name + "."
 	}
-	if t == nil || t.Name() == "" {
-		return ""
-	}
-	return t.Name() + "."
-}
-
-// fallbackReason derives a well-formed UPPER_SNAKE_CASE reason from a tag that
-// has no Describer. ActualTag can be an OR group such as "eq=|hex_color".
-func fallbackReason(tag string) string {
-	r := strings.Trim(nonReasonChars.ReplaceAllString(strings.ToUpper(tag), "_"), "_")
-	switch {
-	case r == "":
-		return "VALUE_INVALID"
-	case r[0] >= '0' && r[0] <= '9':
-		r = "TAG_" + r
-	}
-	return r + "_INVALID"
+	return ""
 }

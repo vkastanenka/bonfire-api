@@ -36,7 +36,8 @@ func WithValidation(tag string, fn validator.Func, d Describer) Option {
 	}
 }
 
-// WithDescriber sets how failures of an existing tag are reported.
+// WithDescriber sets how failures of an existing tag are reported. A nil
+// Describer falls back to the generic message.
 func WithDescriber(tag string, d Describer) Option {
 	return func(v *Validator) { v.describers[tag] = d }
 }

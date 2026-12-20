@@ -26,14 +26,13 @@ func validateHexColor(fl validator.FieldLevel) bool {
 	return f.Kind() == reflect.String && hexColorRE.MatchString(f.String())
 }
 
-// validateNotBlank reports whether the field contains something other than whitespace.
+// validateNotBlank reports whether the field contains non-whitespace text.
 func validateNotBlank(fl validator.FieldLevel) bool {
 	f := fl.Field()
 	return f.Kind() == reflect.String && strings.TrimSpace(f.String()) != ""
 }
 
-// Describer maps a failed validation to the AIP-193 field-violation reason
-// and the client-facing message.
+// Describer maps a failed validation to an AIP-193 reason and client message.
 type Describer func(fe validator.FieldError) (reason, message string)
 
 // Fixed returns a Describer that always reports the same reason and message.
@@ -41,8 +40,7 @@ func Fixed(reason, message string) Describer {
 	return func(validator.FieldError) (string, string) { return reason, message }
 }
 
-// defaultDescribers returns the built-in tag descriptions, keyed by the
-// underlying (alias-expanded) tag name reported by FieldError.ActualTag.
+// defaultDescribers returns built-in tag descriptions keyed by ActualTag.
 func defaultDescribers() map[string]Describer {
 	minRule := rangeDescriber("MIN",
 		"Must be at least %s characters.", "Must be %s or greater.", "Must contain at least %s items.")
@@ -77,14 +75,14 @@ func describeNe(fe validator.FieldError) (string, string) {
 	return "VALUE_INVALID", fmt.Sprintf("Value cannot be %s.", fe.Param())
 }
 
-// rangeDescriber builds a Describer for min/max-style constraints whose
-// wording depends on the kind of the validated field.
+// rangeDescriber builds a Describer for min/max-style bounds whose reason
+// suffix and message depend on the validated field's kind.
 func rangeDescriber(prefix, stringMsg, numericMsg, collectionMsg string) Describer {
 	return func(fe validator.FieldError) (string, string) {
 		switch k := fe.Kind(); {
 		case k == reflect.Slice || k == reflect.Map || k == reflect.Array:
 			return prefix + "_ITEMS", fmt.Sprintf(collectionMsg, fe.Param())
-		case k >= reflect.Int && k <= reflect.Float64: // every integer and float kind
+		case k >= reflect.Int && k <= reflect.Float64:
 			return prefix + "_VALUE", fmt.Sprintf(numericMsg, fe.Param())
 		default:
 			return prefix + "_LENGTH", fmt.Sprintf(stringMsg, fe.Param())

@@ -10,16 +10,16 @@ import (
 	"testing"
 )
 
-// reasonRE is the AIP-193 reason shape: upper snake case, no empty segments.
+// reasonRE matches AIP-193 UPPER_SNAKE_CASE violation reasons.
 var reasonRE = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 
-// viol is one violation as a client sees it.
+// viol represents a single expected field violation.
 type viol struct{ Field, Reason, Message string }
 
 func ptr[T any](v T) *T { return &v }
 
-// one builds a pointer to an anonymous struct with a single field "v" that
-// carries the given validate tag, so each rule can be exercised in isolation.
+// one builds a pointer to a single-field anonymous struct with the given
+// validate tag so a rule can be exercised in isolation.
 func one(tag string, val any) any {
 	f := reflect.StructField{
 		Name: "V",
@@ -31,8 +31,8 @@ func one(tag string, val any) any {
 	return p.Interface()
 }
 
-// expect validates in and compares the violations with want, in order.
-// No want means the input must be valid. Every reason must be well-formed.
+// expect validates in and asserts that the resulting violations match want in
+// order and conform to reasonRE. An empty want requires a nil error.
 func expect(t *testing.T, v *Validator, in any, want ...viol) {
 	t.Helper()
 	err := v.Validate(in)
@@ -57,7 +57,8 @@ func expect(t *testing.T, v *Validator, in any, want ...viol) {
 	}
 }
 
-// Step 3: one failing input per default rule, exact reason and message.
+// TestDefaultRules verifies the reason and message for each built-in rule and
+// unmapped fallback tag.
 func TestDefaultRules(t *testing.T) {
 	v := New()
 
@@ -116,7 +117,8 @@ func TestDefaultRules(t *testing.T) {
 	})
 }
 
-// Step 4: aliases report the rule that actually failed.
+// TestAliases verifies that built-in and user-defined aliases report the
+// specific underlying rule that failed.
 func TestAliases(t *testing.T) {
 	v := New()
 	longEmail := strings.Repeat("a", 250) + "@example.com"
@@ -171,7 +173,8 @@ func TestAliases(t *testing.T) {
 	})
 }
 
-// Step 5: min/max wording and reason suffix depend on the field's kind.
+// TestRangeRules verifies that min/max/gte/lte adapt their reason suffix and
+// wording to numeric, string (rune), and collection kinds.
 func TestRangeRules(t *testing.T) {
 	v := New()
 
@@ -205,7 +208,8 @@ func TestRangeRules(t *testing.T) {
 	}
 }
 
-// Step 6: the two custom rules are strict.
+// TestStrictRules verifies boundary inputs and non-string type guards for
+// hex_color and notblank.
 func TestStrictRules(t *testing.T) {
 	v := New()
 

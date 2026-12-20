@@ -20,9 +20,9 @@ type Validator struct {
 	describers map[string]Describer
 }
 
-// New returns a Validator with the default rules plus any options. It panics
-// if a rule or alias cannot be registered: that is static misconfiguration
-// and should fail at startup, like regexp.MustCompile.
+// New returns a Validator configured with default rules and any options. It
+// panics on invalid rule or alias registrations, treating static
+// misconfiguration like regexp.MustCompile.
 func New(opts ...Option) *Validator {
 	v := &Validator{
 		validate:   validator.New(validator.WithRequiredStructEnabled()),
@@ -36,9 +36,9 @@ func New(opts ...Option) *Validator {
 	return v
 }
 
-// Validate validates s (a struct or pointer to struct). On constraint
-// violations it returns ErrValidationFailed with one errs.BadRequest detail
-// listing every field violation.
+// Validate validates s (a struct or pointer to struct). Constraint failures
+// return ErrValidationFailed with an errs.BadRequest detail; invalid inputs
+// return ErrValidationExecutionFailed.
 func (v *Validator) Validate(s any) error {
 	err := v.validate.Struct(s)
 	if err == nil {
@@ -51,6 +51,7 @@ func (v *Validator) Validate(s any) error {
 		return ErrValidationExecutionFailed.WithCause(err)
 	}
 
+	// Strip the root type prefix so field paths match client payloads.
 	prefix := namespacePrefix(s)
 	violations := make([]errs.FieldViolation, len(verrs))
 	for i, fe := range verrs {
@@ -72,6 +73,7 @@ func (v *Validator) describe(fe validator.FieldError) (reason, message string) {
 	return "VALUE_INVALID", "Invalid value."
 }
 
+// applyDefaults registers standard tag-name resolution, aliases, and rules.
 func (v *Validator) applyDefaults() {
 	v.validate.RegisterTagNameFunc(TagNames("json", "query", "path"))
 
@@ -83,14 +85,15 @@ func (v *Validator) applyDefaults() {
 	v.mustRegister(tagNotBlank, validateNotBlank)
 }
 
+// mustRegister registers a custom validation tag or panics on error.
 func (v *Validator) mustRegister(tag string, fn validator.Func) {
 	if err := v.validate.RegisterValidation(tag, fn); err != nil {
 		panic(fmt.Sprintf("validatorx: register validation %q: %v", tag, err))
 	}
 }
 
-// namespacePrefix returns the prefix validator puts on every namespace: the
-// root type's name plus a dot, or "" for anonymous structs.
+// namespacePrefix returns the root type name followed by '.', or "" for
+// anonymous structs.
 func namespacePrefix(s any) string {
 	if name := reflect.Indirect(reflect.ValueOf(s)).Type().Name(); name != "" {
 		return name + "."

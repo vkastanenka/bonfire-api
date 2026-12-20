@@ -27,6 +27,7 @@ type paged[T any] struct {
 	Item  T   `json:"item"`
 }
 
+// violations extracts the BadRequest field violations from err or fails the test.
 func violations(t *testing.T, err error) []errs.FieldViolation {
 	t.Helper()
 	e := errs.As(err)
@@ -42,6 +43,7 @@ func violations(t *testing.T, err error) []errs.FieldViolation {
 	return nil
 }
 
+// reasons maps each field violation's field path to its reason code.
 func reasons(vs []errs.FieldViolation) map[string]string {
 	m := make(map[string]string, len(vs))
 	for _, v := range vs {
@@ -50,6 +52,7 @@ func reasons(vs []errs.FieldViolation) map[string]string {
 	return m
 }
 
+// TestValidate_Valid verifies that a conforming struct passes validation.
 func TestValidate_Valid(t *testing.T) {
 	color := "#FF5733"
 	err := New().Validate(&profileRequest{
@@ -63,6 +66,8 @@ func TestValidate_Valid(t *testing.T) {
 	}
 }
 
+// TestValidate_ReportsFieldViolations verifies that invalid fields produce
+// ErrValidationFailed with the expected AIP-193 reasons and paths.
 func TestValidate_ReportsFieldViolations(t *testing.T) {
 	color := "#fff"
 	err := New().Validate(&profileRequest{
@@ -88,6 +93,8 @@ func TestValidate_ReportsFieldViolations(t *testing.T) {
 	}
 }
 
+// TestValidate_InvalidInput verifies that non-struct or nil inputs return
+// ErrValidationExecutionFailed with the underlying cause preserved.
 func TestValidate_InvalidInput(t *testing.T) {
 	v := New()
 	for name, in := range map[string]any{

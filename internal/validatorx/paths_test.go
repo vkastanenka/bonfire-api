@@ -2,9 +2,11 @@ package validatorx
 
 import "testing"
 
+// requiredMsg is the default message emitted for failed required validations.
 const requiredMsg = "This field is required."
 
-// Step 7: which struct tag names a field in the error.
+// TestFieldNames verifies struct-tag precedence, comma-option stripping, and
+// Go-name fallback when naming fields in validation errors.
 func TestFieldNames(t *testing.T) {
 	type names struct {
 		A string `json:"aJSON" validate:"required"`
@@ -33,7 +35,9 @@ func TestFieldNames(t *testing.T) {
 	)
 }
 
-// Step 8: full paths for nested values, with the root type name stripped.
+// TestFieldPaths verifies full error paths across nested structs, pointers,
+// slices, maps, generic roots, and non-pointer required checks, with the root
+// type name stripped.
 func TestFieldPaths(t *testing.T) {
 	v := New()
 
@@ -53,6 +57,7 @@ func TestFieldPaths(t *testing.T) {
 			Items: []*inner{{Name: "ok"}, {}},
 			ByKey: map[string]inner{"k": {}},
 		}
+
 		// The same result whether the root is a pointer or a value.
 		for name, root := range map[string]any{"pointer root": &in, "value root": in} {
 			t.Run(name, func(t *testing.T) {
@@ -88,8 +93,8 @@ func TestFieldPaths(t *testing.T) {
 	})
 }
 
-// Documents a known limitation from the README: encoding/json flattens an
-// embedded struct, but the validation path keeps the embedded type's name.
+// TestEmbeddedStructPath documents a known limitation: encoding/json flattens
+// embedded structs, whereas validation paths retain the embedded type name.
 func TestEmbeddedStructPath(t *testing.T) {
 	type Base struct {
 		ID string `json:"id" validate:"required"`

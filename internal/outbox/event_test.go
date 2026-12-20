@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestNew_BuildsEvent verifies that New populates all event fields, options,
+// and JSON payload accurately.
 func TestNew_BuildsEvent(t *testing.T) {
 	t.Parallel()
 
@@ -25,6 +27,8 @@ func TestNew_BuildsEvent(t *testing.T) {
 	require.JSONEq(t, `{"id":7}`, string(ev.Payload))
 }
 
+// TestNew_OptionsAreOptional verifies that omitting NewOptions leaves TraceID
+// nil and applies maxAttemptsDefault.
 func TestNew_OptionsAreOptional(t *testing.T) {
 	t.Parallel()
 
@@ -35,6 +39,8 @@ func TestNew_OptionsAreOptional(t *testing.T) {
 	require.Equal(t, maxAttemptsDefault, ev.MaxAttempts)
 }
 
+// TestNew_TypeValidation verifies whitespace rejection and rune-based length
+// enforcement for event types.
 func TestNew_TypeValidation(t *testing.T) {
 	t.Parallel()
 
@@ -55,6 +61,7 @@ func TestNew_TypeValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			_, err := New(tt.typ, map[string]int{"k": 1})
 			if tt.ok {
 				require.NoError(t, err)
@@ -65,6 +72,8 @@ func TestNew_TypeValidation(t *testing.T) {
 	}
 }
 
+// TestNew_TraceIDValidation verifies blank normalization, exact storage, and
+// rune-based length limits for optional trace IDs.
 func TestNew_TraceIDValidation(t *testing.T) {
 	t.Parallel()
 
@@ -88,8 +97,10 @@ func TestNew_TraceIDValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			ev, err := New("t", map[string]int{"k": 1}, NewOptions{TraceID: tt.trace})
 
+			// Evaluate invalid, absent, and populated branches explicitly.
 			switch {
 			case tt.invalid:
 				require.ErrorIs(t, err, ErrTraceIDInvalid)
@@ -105,6 +116,8 @@ func TestNew_TraceIDValidation(t *testing.T) {
 	}
 }
 
+// TestNew_MaxAttemptsValidation verifies default assignment, bounds checking,
+// and rejection of non-positive/excessive attempt budgets.
 func TestNew_MaxAttemptsValidation(t *testing.T) {
 	t.Parallel()
 
@@ -124,6 +137,7 @@ func TestNew_MaxAttemptsValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			ev, err := New("t", map[string]int{"k": 1}, NewOptions{MaxAttempts: tt.in})
 			if !tt.ok {
 				require.ErrorIs(t, err, ErrMaxAttemptsInvalid)
@@ -135,6 +149,8 @@ func TestNew_MaxAttemptsValidation(t *testing.T) {
 	}
 }
 
+// TestNew_RejectsEmptyPayloads verifies that nil, empty, and zero-value
+// containers are rejected as empty payloads.
 func TestNew_RejectsEmptyPayloads(t *testing.T) {
 	t.Parallel()
 
@@ -153,12 +169,15 @@ func TestNew_RejectsEmptyPayloads(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			_, err := New("t", tt.data)
 			require.ErrorIs(t, err, ErrPayloadEmpty)
 		})
 	}
 }
 
+// TestNew_RejectsUnmarshalablePayload verifies that JSON marshaling errors
+// wrap ErrPayloadMarshalFailed while preserving the underlying cause.
 func TestNew_RejectsUnmarshalablePayload(t *testing.T) {
 	t.Parallel()
 
@@ -170,6 +189,8 @@ func TestNew_RejectsUnmarshalablePayload(t *testing.T) {
 	require.ErrorAs(t, err, &unsupported, "the marshal failure must be kept as the cause")
 }
 
+// TestNew_PayloadSizeLimit verifies that encoded payloads enforce
+// maxPayloadBytes including JSON framing overhead.
 func TestNew_PayloadSizeLimit(t *testing.T) {
 	t.Parallel()
 
@@ -182,11 +203,16 @@ func TestNew_PayloadSizeLimit(t *testing.T) {
 	require.ErrorIs(t, err, ErrPayloadTooLarge)
 }
 
+// TestFormatLastError_Nil verifies that a nil error produces a nil stored
+// message.
 func TestFormatLastError_Nil(t *testing.T) {
 	t.Parallel()
+
 	require.Nil(t, formatLastError(nil))
 }
 
+// TestFormatLastError_Sanitizes verifies fallback messages, NUL stripping,
+// and invalid UTF-8 replacement.
 func TestFormatLastError_Sanitizes(t *testing.T) {
 	t.Parallel()
 
@@ -207,6 +233,7 @@ func TestFormatLastError_Sanitizes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			got := formatLastError(errors.New(tt.in))
 			require.NotNil(t, got)
 			require.Equal(t, tt.want, *got)
@@ -214,6 +241,8 @@ func TestFormatLastError_Sanitizes(t *testing.T) {
 	}
 }
 
+// TestFormatLastError_Truncates verifies length capping and rune-boundary
+// safety when appending an ellipsis.
 func TestFormatLastError_Truncates(t *testing.T) {
 	t.Parallel()
 
@@ -231,6 +260,8 @@ func TestFormatLastError_Truncates(t *testing.T) {
 	require.True(t, strings.HasSuffix(*got, "..."))
 }
 
+// TestSentinelErrors_HaveDistinctIdentities verifies that every exported
+// sentinel error has a unique code/reason pair.
 func TestSentinelErrors_HaveDistinctIdentities(t *testing.T) {
 	t.Parallel()
 

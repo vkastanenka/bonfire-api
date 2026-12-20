@@ -9,8 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// errBoom represents a sentinel handler error for pass-through assertions.
 var errBoom = errors.New("boom")
 
+// TestBindHandler_DecodesPayloadAndPassesContext verifies that BindHandler
+// unmarshals JSON payloads into the typed struct and forwards the request
+// context unchanged.
 func TestBindHandler_DecodesPayloadAndPassesContext(t *testing.T) {
 	t.Parallel()
 
@@ -29,6 +33,7 @@ func TestBindHandler_DecodesPayloadAndPassesContext(t *testing.T) {
 		return nil
 	})
 
+	// Attach a marker value so we can confirm context identity on invocation.
 	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
 	err := h(ctx, []byte(`{"id":7,"name":"bf"}`))
 
@@ -37,6 +42,9 @@ func TestBindHandler_DecodesPayloadAndPassesContext(t *testing.T) {
 	require.Equal(t, "marker", gotCtx.Value(ctxKey{}))
 }
 
+// TestBindHandler_UndecodablePayloadIsInvalidAndSkipsHandler verifies that
+// malformed or mismatched JSON returns ErrInvalidHandlerPayload without
+// invoking the wrapped handler.
 func TestBindHandler_UndecodablePayloadIsInvalidAndSkipsHandler(t *testing.T) {
 	t.Parallel()
 
@@ -66,6 +74,8 @@ func TestBindHandler_UndecodablePayloadIsInvalidAndSkipsHandler(t *testing.T) {
 	}
 }
 
+// TestBindHandler_KeepsTheDecodeCause verifies that decoding failures retain
+// the underlying JSON error in the wrapped error chain.
 func TestBindHandler_KeepsTheDecodeCause(t *testing.T) {
 	t.Parallel()
 
@@ -80,6 +90,9 @@ func TestBindHandler_KeepsTheDecodeCause(t *testing.T) {
 	require.ErrorAs(t, err, &typeErr)
 }
 
+// TestBindHandler_HandlerErrorsPassThrough verifies that errors returned by
+// the typed handler propagate intact without being misclassified as decode
+// errors.
 func TestBindHandler_HandlerErrorsPassThrough(t *testing.T) {
 	t.Parallel()
 

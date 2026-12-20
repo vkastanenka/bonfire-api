@@ -23,7 +23,7 @@ import (
 	"bonfire-api/internal/shield"
 	"bonfire-api/internal/token"
 	"bonfire-api/internal/user"
-	"bonfire-api/internal/validator"
+	"bonfire-api/internal/validatorx"
 
 	"github.com/go-redis/redis_rate/v10"
 )
@@ -105,8 +105,7 @@ func run(cfg *config.Config) error {
 	dbStore := db.NewStore(dbClient)
 	rateLimiter := redis_rate.NewLimiter(cacheClient)
 
-	val := validator.New()
-	val.RegisterAliases(user.ValidationAliases())
+	val := validatorx.New(validatorx.WithAliases(user.ValidationAliases()))
 	bind := httpio.NewBind(val)
 
 	mailer := email.NewMailer(email.Config{

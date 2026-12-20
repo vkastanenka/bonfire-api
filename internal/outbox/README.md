@@ -448,7 +448,7 @@ For each guarantee, one targeted break was applied to the implementation to conf
 ### Running the tests
 
 ```bash
-# unit tests only (fast, no Docker)
+# unit tests only
 go test -race ./internal/outbox/...
 
 # everything, including integration tests

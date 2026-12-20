@@ -17,7 +17,6 @@ import (
 var nonReasonChars = regexp.MustCompile(`[^A-Z0-9]+`)
 
 // Validator validates structs and translates failures into AIP-193 errors.
-// It is safe for concurrent use; all configuration happens in New.
 type Validator struct {
 	validate   *validator.Validate
 	describers map[string]Describer
@@ -76,7 +75,7 @@ func (v *Validator) describe(fe validator.FieldError) (reason, message string) {
 }
 
 func (v *Validator) applyDefaults() {
-	v.validate.RegisterTagNameFunc(fieldName)
+	v.validate.RegisterTagNameFunc(TagNames("json", "query", "path"))
 
 	v.validate.RegisterAlias(tagEmail, "email,min=6,max=255")
 	v.validate.RegisterAlias(tagToken, "max=1024")
@@ -90,18 +89,6 @@ func (v *Validator) mustRegister(tag string, fn validator.Func) {
 	if err := v.validate.RegisterValidation(tag, fn); err != nil {
 		panic(fmt.Sprintf("validatorx: register validation %q: %v", tag, err))
 	}
-}
-
-// fieldName returns the client-facing name of a struct field: the first
-// non-empty, non-"-" name among its json, query, and path tags.
-func fieldName(fld reflect.StructField) string {
-	for _, key := range [...]string{"json", "query", "path"} {
-		name, _, _ := strings.Cut(fld.Tag.Get(key), ",")
-		if name != "" && name != "-" {
-			return name
-		}
-	}
-	return fld.Name
 }
 
 // namespacePrefix returns the prefix validator puts on every namespace: the

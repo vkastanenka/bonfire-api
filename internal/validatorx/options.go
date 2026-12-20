@@ -1,6 +1,11 @@
 package validatorx
 
-import "github.com/go-playground/validator/v10"
+import (
+	"reflect"
+	"strings"
+
+	"github.com/go-playground/validator/v10"
+)
 
 // Option configures a Validator during construction. Options run after the
 // defaults, so they may override them. New panics if an option is invalid.
@@ -39,4 +44,19 @@ func WithDescriber(tag string, d Describer) Option {
 // WithTagNameFunc replaces the struct-tag-to-field-name extractor.
 func WithTagNameFunc(fn validator.TagNameFunc) Option {
 	return func(v *Validator) { v.validate.RegisterTagNameFunc(fn) }
+}
+
+// TagNames returns a TagNameFunc that uses the first non-empty, non-"-" name
+// found in the given struct tags, checked in order. Fields with no usable
+// name keep their Go name.
+func TagNames(keys ...string) validator.TagNameFunc {
+	return func(fld reflect.StructField) string {
+		for _, key := range keys {
+			name, _, _ := strings.Cut(fld.Tag.Get(key), ",")
+			if name != "" && name != "-" {
+				return name
+			}
+		}
+		return fld.Name
+	}
 }

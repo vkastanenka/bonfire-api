@@ -115,28 +115,59 @@ func leaseFor(ev *Event, worker uuid.UUID) Lease {
 
 func rawPayload(s string) json.RawMessage { return json.RawMessage(s) }
 
-func (e *env) newWorker(t *testing.T) *Worker {
+func (e *env) newWorker(t *testing.T, tweaks ...func(*Config)) *Worker {
 	t.Helper()
-	w, err := NewWorker(e.repo, Config{
+	cfg := Config{
 		PollInterval:  20 * time.Millisecond,
 		SweepInterval: 50 * time.Millisecond,
 		backoff:       func(int) time.Duration { return 0 },
-	})
+	}
+	for _, tweak := range tweaks {
+		tweak(&cfg)
+	}
+
+	w, err := NewWorker(e.repo, cfg)
 	require.NoError(t, err)
 	return w
 }
 
 func startWorker(t *testing.T, w *Worker) {
 	t.Helper()
-	w.Start(context.Background())
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), w.DrainTimeout())
-		defer cancel()
-		w.Stop(ctx)
-	})
+	startWorkerCtx(context.Background(), t, w)
 }
 
-// waitFor polls until cond holds for the event, then returns its row.
+func startWorkerCtx(ctx context.Context, t *testing.T, w *Worker) {
+	t.Helper()
+	w.Start(ctx)
+	t.Cleanup(func() { stopWorker(t, w) })
+}
+
+func stopWorker(t *testing.T, w *Worker) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), w.DrainTimeout())
+	defer cancel()
+	w.Stop(ctx)
+}
+
+func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func (e *env) countWhere(where string) int {
+	var n int
+	err := e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM outbox_events WHERE `+where).Scan(&n)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
 func (e *env) waitFor(t *testing.T, id uuid.UUID, cond func(row) bool) row {
 	t.Helper()
 	require.Eventually(t, func() bool {

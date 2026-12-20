@@ -5,6 +5,8 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,3 +181,133 @@ func (e *env) waitFor(t *testing.T, id uuid.UUID, cond func(row) bool) row {
 
 func isProcessed(r row) bool    { return r.ProcessedAt != nil }
 func isDeadLettered(r row) bool { return r.DeadLetteredAt != nil }
+
+func (e *env) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	_, err := e.pool.Exec(context.Background(), sql, args...)
+	require.NoError(t, err)
+}
+
+func (e *env) exists(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	var n int
+	err := e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM outbox_events WHERE id = $1`, id).Scan(&n)
+	require.NoError(t, err)
+	return n == 1
+}
+
+func (e *env) seedFinished(t *testing.T, column string, age time.Duration) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := e.pool.QueryRow(context.Background(),
+		`INSERT INTO outbox_events (max_attempts, attempts, type, payload, `+column+`)
+		 VALUES (5, 1, $1, '{"k":1}', now() - make_interval(secs => $2::float8))
+		 RETURNING id`, testType, age.Seconds()).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
+
+func (e *env) seedFinishedBulk(t *testing.T, column string, age time.Duration, n int) {
+	t.Helper()
+	e.exec(t,
+		`INSERT INTO outbox_events (max_attempts, attempts, type, payload, `+column+`)
+		 SELECT 5, 1, $1::text, '{"k":1}'::jsonb, now() - make_interval(secs => $2::float8)
+		 FROM generate_series(1, $3::int)`,
+		testType, age.Seconds(), n)
+}
+
+func (e *env) seedDue(t *testing.T, typ string, overdue time.Duration) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := e.pool.QueryRow(context.Background(),
+		`INSERT INTO outbox_events (max_attempts, type, payload, next_attempt_at)
+		 VALUES (5, $1, '{"k":1}', now() - make_interval(secs => $2::float8))
+		 RETURNING id`, typ, overdue.Seconds()).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
+
+func (e *env) backdateCreated(t *testing.T, id uuid.UUID, age time.Duration) {
+	t.Helper()
+	e.exec(t, `UPDATE outbox_events
+	           SET created_at = now() - make_interval(secs => $2::float8)
+	           WHERE id = $1`, id, age.Seconds())
+}
+
+func (e *env) newJanitor(t *testing.T, tweaks ...func(*JanitorConfig)) *Janitor {
+	t.Helper()
+	cfg := JanitorConfig{
+		Interval:            20 * time.Millisecond,
+		ProcessedRetention:  time.Hour,
+		DeadLetterRetention: time.Hour,
+	}
+	for _, tweak := range tweaks {
+		tweak(&cfg)
+	}
+
+	j, err := NewJanitor(e.repo, cfg)
+	require.NoError(t, err)
+	return j
+}
+
+func startJanitor(t *testing.T, j *Janitor) {
+	t.Helper()
+	j.Start(context.Background())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		j.Stop(ctx)
+	})
+}
+
+type logCapture struct {
+	mu   sync.Mutex
+	recs []slog.Record
+}
+
+func (c *logCapture) Enabled(context.Context, slog.Level) bool { return true }
+func (c *logCapture) WithAttrs([]slog.Attr) slog.Handler       { return c }
+func (c *logCapture) WithGroup(string) slog.Handler            { return c }
+func (c *logCapture) Handle(_ context.Context, r slog.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.recs = append(c.recs, r.Clone())
+	return nil
+}
+
+func (c *logCapture) find(msg string) []slog.Record {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []slog.Record
+	for _, r := range c.recs {
+		if r.Message == msg {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func attrValue(r slog.Record, key string) (string, bool) {
+	var (
+		val   string
+		found bool
+	)
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == key {
+			val, found = a.Value.String(), true
+			return false
+		}
+		return true
+	})
+	return val, found
+}
+
+func captureLogs(t *testing.T) *logCapture {
+	t.Helper()
+	c := &logCapture{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(c))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return c
+}

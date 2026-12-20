@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -458,7 +459,7 @@ func isPermanent(err error) bool {
 // when traceID is nil or blank.
 func traceAttr(traceID *string) slog.Attr {
 	val := util.FromPtr(traceID)
-	if val == "" {
+	if strings.TrimSpace(val) == "" {
 		return slog.Attr{}
 	}
 	return slog.String("trace_id", val)

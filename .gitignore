@@ -1,2 +1,3 @@
 .env*
 db/.outbox.sql.orig
+cover.out

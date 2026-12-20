@@ -11,10 +11,15 @@ import (
 	"bonfire-api/internal/pgtest"
 )
 
+// pg holds the shared Postgres test server for the lifetime of this binary.
 var pg *pgtest.Server
 
+// TestMain boots a single Postgres container and template database before running
+// integration tests in this package.
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
+// run resolves migrations, starts the test server, and ensures shutdown even
+// when tests panic or fail.
 func run(m *testing.M) int {
 	ctx := context.Background()
 

@@ -31,11 +31,13 @@ const (
 
 	templateDB = "template_migrated"
 
-	// The server runs with default settings, so max_connections is 100. Pools
-	// open connections lazily, so this keeps many parallel tests well inside it.
 	adminConns = 4
 	testConns  = 5
 )
+
+// ---------------------------------------------------------------------------
+// Server Lifecycle & Per-Test Databases
+// ---------------------------------------------------------------------------
 
 // Server is a Postgres container plus a migrated template database.
 type Server struct {
@@ -55,6 +57,8 @@ func MigrationsDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
+
+	// Ascend until go.mod anchors the repository root.
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return filepath.Join(dir, "db", "migrations"), nil
@@ -84,6 +88,7 @@ func Start(ctx context.Context, migrationsDir string) (*Server, error) {
 	return s, nil
 }
 
+// setup connects the admin pool and materializes the migrated template database.
 func (s *Server) setup(ctx context.Context, migrationsDir string) error {
 	var err error
 
@@ -137,6 +142,12 @@ func (s *Server) NewDB(t testing.TB) *pgxpool.Pool {
 	return pool
 }
 
+// ---------------------------------------------------------------------------
+// Template Database & Migrations
+// ---------------------------------------------------------------------------
+
+// buildTemplate creates templateDB, applies all up migrations, and waits for
+// connections to drain so it can be cloned safely.
 func (s *Server) buildTemplate(ctx context.Context, migrationsDir string) error {
 	if _, err := s.admin.Exec(ctx, "CREATE DATABASE "+templateDB); err != nil {
 		return fmt.Errorf("pgtest: create template: %w", err)
@@ -158,7 +169,7 @@ func (s *Server) migrate(ctx context.Context, migrationsDir string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("pgtest: no *.up.sql files in %s", migrationsDir)
 	}
-	sort.Strings(files) // zero-padded versions sort lexically
+	sort.Strings(files)
 
 	conn, err := pgx.Connect(ctx, s.dsn(templateDB))
 	if err != nil {
@@ -171,7 +182,6 @@ func (s *Server) migrate(ctx context.Context, migrationsDir string) error {
 		if err != nil {
 			return err
 		}
-		// PgConn.Exec uses the simple protocol, which accepts multi-statement files.
 		if _, err := conn.PgConn().Exec(ctx, string(sql)).ReadAll(); err != nil {
 			return fmt.Errorf("pgtest: apply %s: %w", filepath.Base(f), err)
 		}
@@ -203,6 +213,11 @@ func (s *Server) waitForNoSessions(ctx context.Context, dbName string) error {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Connection & Naming Helpers
+// ---------------------------------------------------------------------------
+
+// pool builds a connection pool for dbName capped at maxConns.
 func (s *Server) pool(ctx context.Context, dbName string, maxConns int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(s.dsn(dbName))
 	if err != nil {
@@ -213,6 +228,7 @@ func (s *Server) pool(ctx context.Context, dbName string, maxConns int32) (*pgxp
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
+// dsn rewrites the database path of baseDSN to target dbName.
 func (s *Server) dsn(dbName string) string {
 	u, err := url.Parse(s.baseDSN)
 	if err != nil {
@@ -222,6 +238,7 @@ func (s *Server) dsn(dbName string) string {
 	return u.String()
 }
 
+// randHex returns 16 random hex characters for unique test database names.
 func randHex() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])

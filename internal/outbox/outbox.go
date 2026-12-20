@@ -70,7 +70,7 @@ func New[T any](eventType string, data T, options ...NewOptions) (*NewEvent, err
 	}
 
 	var traceID *string
-	if opts.TraceID != "" {
+	if strings.TrimSpace(opts.TraceID) != "" {
 		if utf8.RuneCountInString(opts.TraceID) > maxTraceIDLen {
 			return nil, ErrTraceIDInvalid
 		}

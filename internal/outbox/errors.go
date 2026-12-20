@@ -60,7 +60,7 @@ var (
 
 // Worker errors.
 var (
-	// ErrConfigInvalid indicates an invalid Config field for NewJanitor and JewWorker.
+	// ErrConfigInvalid indicates an invalid Config field for NewJanitor and NewWorker.
 	ErrConfigInvalid = errors.New("outbox: invalid worker config")
 )
 

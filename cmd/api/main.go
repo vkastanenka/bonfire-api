@@ -17,13 +17,13 @@ import (
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/health"
 	"bonfire-api/internal/httpio"
-	"bonfire-api/internal/outbox"
 	"bonfire-api/internal/logger"
-	"bonfire-api/internal/validator"
+	"bonfire-api/internal/outbox"
 	"bonfire-api/internal/relation"
 	"bonfire-api/internal/shield"
 	"bonfire-api/internal/token"
 	"bonfire-api/internal/user"
+	"bonfire-api/internal/validator"
 
 	"github.com/go-redis/redis_rate/v10"
 )
@@ -210,12 +210,15 @@ func run(cfg *config.Config) error {
 
 	gatewayHandler := gateway.NewHandler(wsHub, gatewaySvc, bind)
 
-	outboxWorker := outbox.NewWorker(outboxRepo, outbox.Config{
+	outboxWorker, err := outbox.NewWorker(outboxRepo, outbox.Config{
 		PollInterval:   cfg.OutboxPollInterval,
 		LeaseDuration:  cfg.OutboxLeaseDuration,
 		HandlerTimeout: cfg.OutboxHandlerTimeout,
-		MaxWorkers:     cfg.OutboxMaxWorkers,
+		Concurrency:    cfg.OutboxConcurrency,
 	})
+	if err != nil {
+		return err
+	}
 
 	auth.RegisterEvents(outboxWorker, mailer, broadcaster)
 

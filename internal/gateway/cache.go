@@ -103,17 +103,21 @@ func (c *Cache) PunchTicket(ctx context.Context, id uuid.UUID) (userID, sessionI
 // Returns {previousPresence, currentPresence, previousOwner}; absent values are ”.
 var registerClientScript = redis.NewScript(`
     local connKey, presenceKey = KEYS[1], KEYS[2]
-    local newHubID, newSessionID, newPresence = ARGV[1], ARGV[2], ARGV[3]
+    local hubID, sessionID, presence = ARGV[1], ARGV[2], ARGV[3]
     local connTTL, presenceTTL = ARGV[4], ARGV[5]
 
-	local prevHubID = redis.call('HGET', connKey, newSessionID)
-    local prevPresence = redis.call('GET', presenceKey)
+    local prevHubID = redis.call('HGET', connKey, sessionID)
+	redis.call('HSET', connKey, sessionID, hubID)
+    redis.call('HEXPIRE', connKey, connTTL, 'FIELDS', 1, sessionID)
+	
+	local prevPresence = redis.call('GET', presenceKey)
+    if prevPresence == presence then
+        redis.call('EXPIRE', presenceKey, presenceTTL)
+    else
+        redis.call('SET', presenceKey, presence, 'EX', presenceTTL)
+    end
 
-    redis.call('HSET', connKey, newSessionID, newHubID)
-    redis.call('HEXPIRE', connKey, connTTL, 'FIELDS', 1, newSessionID)
-    redis.call('SET', presenceKey, newPresence, 'EX', presenceTTL)
-
-    return { prevPresence or '', newPresence, prevHubID or '' }
+    return { prevPresence or '', presence, prevHubID or '' }
 `)
 
 // RegisterClientResult captures the prior and settled state after registering a
@@ -267,209 +271,374 @@ func parseStoredPresence(s string) (Presence, error) {
 	return p, nil
 }
 
-func (c *Cache) GetBatchUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
-	if len(userIDs) == 0 {
-		return make(map[uuid.UUID]map[string]string), nil
+// heartbeatBatch Size caps how many sessions share one pipeline, bounding
+// per-round-trip payload size and how long a single call can occupy a
+// connection.
+const heartbeatBatchSize = 500
+
+// HeartbeatStatus is the outcome of renewing one session. The values match the
+// integer codes returned by heartbeatScript.
+type HeartbeatStatus int
+
+const (
+	// HeartbeatRenewed means the session and the user's presence were renewed.
+	HeartbeatRenewed HeartbeatStatus = iota
+	// HeartbeatLost means the session's routing entry or the user's presence
+	// key no longer exists. The connection cannot be trusted: close it with a
+	// resync code so the client reconnects and re-registers.
+	HeartbeatLost
+	// HeartbeatReplaced means another hub owns the session now. The connection
+	// is stale: close it with the session-replaced code.
+	HeartbeatReplaced
+)
+
+func (s HeartbeatStatus) String() string {
+	switch s {
+	case HeartbeatRenewed:
+		return "renewed"
+	case HeartbeatLost:
+		return "lost"
+	case HeartbeatReplaced:
+		return "replaced"
+	default:
+		return fmt.Sprintf("HeartbeatStatus(%d)", int(s))
 	}
-
-	pipe := c.client.Pipeline()
-	cmds := make(map[uuid.UUID]*redis.MapStringStringCmd, len(userIDs))
-
-	for _, userID := range userIDs {
-		cmds[userID] = pipe.HGetAll(ctx, UserCacheKey(userID))
-	}
-
-	_, err := pipe.Exec(ctx)
-	if err != nil && err != redis.Nil {
-		return nil, redis.NewError(err, redis.ResourceGateway)
-	}
-
-	result := make(map[uuid.UUID]map[string]string, len(userIDs))
-	for userID, cmd := range cmds {
-		res, err := cmd.Result()
-		if err != nil && err != redis.Nil {
-			continue
-		}
-		if len(res) > 0 {
-			result[userID] = res
-		}
-	}
-
-	return result, nil
 }
 
-var removeBatchClientsScript = redis.NewScript(`
-    local userKey = KEYS[1]
-    local targetHubID = ARGV[1]
-    local ttl = tonumber(ARGV[2])
-
-    -- Get all fields and values from the user hash
-    local hashEntries = redis.call('HGETALL', userKey)
-    if #hashEntries == 0 then
-        return 0
+// heartbeatScript renews a session's routing entry and its user's presence TTL.
+// It only renews and reports; it never writes a session or presence value, so
+// it cannot resurrect a session that was just unregistered. Anything lost is
+// repaired by the client reconnecting through register.
+//
+// KEYS: connKey, presenceKey.
+// ARGV: hubID, sessionID, connTTL, presenceTTL.
+// Returns a HeartbeatStatus code: 0 renewed, 1 lost, 2 replaced.
+var heartbeatScript = redis.NewScript(`
+    local connKey, presenceKey = KEYS[1], KEYS[2]
+    local hubID, sessionID = ARGV[1], ARGV[2]
+    local connTTL, presenceTTL = ARGV[3], ARGV[4]
+ 
+    local prevHubID = redis.call('HGET', connKey, sessionID)
+    if not prevHubID then return 1 end          -- registration lost
+    if prevHubID ~= hubID then return 2 end     -- replaced by another hub
+ 
+    redis.call('HEXPIRE', connKey, connTTL, 'FIELDS', 1, sessionID)
+    if redis.call('EXPIRE', presenceKey, presenceTTL) == 0 then
+        return 1                            -- presence lost
     end
-
-    local fieldsToDelete = {}
-
-    -- HGETALL returns a flat list: {field1, value1, field2, value2, ...}
-    for i = 1, #hashEntries, 2 do
-        local field = hashEntries[i]
-        local val = hashEntries[i+1]
-
-        if field ~= 'presence' then
-            if val == targetHubID then
-                table.insert(fieldsToDelete, field)
-            end
-        end
-    end
-
-    -- If we found session fields belonging to this hub, remove them
-    if #fieldsToDelete > 0 then
-        redis.call('HDEL', userKey, unpack(fieldsToDelete))
-    end
-
-    -- Check remaining fields (excluding 'presence')
-    local remainingLength = redis.call('HLEN', userKey)
-
-    -- If only 'presence' remains (or 0 fields left), drop the user key entirely
-    if remainingLength <= 1 then
-        redis.call('DEL', userKey)
-        return 1 -- User went offline completely
-    else
-        -- If the user still has sessions on other hubs, refresh TTL
-        redis.call('EXPIRE', userKey, ttl)
-        return 0
-    end
+    return 0
 `)
 
-type ClientRef struct {
+// HeartbeatEntry identifies one live session to renew. Entries passed to one
+// Heartbeat call must be unique per session.
+type HeartbeatEntry struct {
 	UserID    uuid.UUID
 	SessionID uuid.UUID
 }
 
-func (c *Cache) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, clientRefs []ClientRef) error {
-	if len(clientRefs) == 0 {
-		return nil
-	}
-
-	userHubFields := make(map[uuid.UUID][]string)
-	for _, ref := range clientRefs {
-		userHubFields[ref.UserID] = append(userHubFields[ref.UserID], ref.SessionID.String())
-	}
-
-	userIDs := make([]uuid.UUID, 0, len(userHubFields))
-	for userID := range userHubFields {
-		userIDs = append(userIDs, userID)
-	}
-
-	const batchSize = 500
-	for i := 0; i < len(userIDs); i += batchSize {
-		end := i + batchSize
-		if end > len(userIDs) {
-			end = len(userIDs)
-		}
-
-		batch := userIDs[i:end]
-		pipe := c.client.Pipeline()
-
-		for _, userID := range batch {
-			removeBatchClientsScript.Run(
-				ctx,
-				pipe,
-				[]string{UserCacheKey(userID)},
-				hubID.String(),
-				int(ConnCacheTTL.Seconds()),
-			)
-		}
-
-		if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
-			return redis.NewError(err, redis.ResourceGateway)
-		}
-	}
-
-	return nil
+// HeartbeatOutcome is the per-entry result of Heartbeat. Errors are per entry
+// so one failing shard does not discard the rest of the tick. Status is
+// meaningful only when Err is nil.
+type HeartbeatOutcome struct {
+	Status HeartbeatStatus
+	Err    error
 }
 
-func (c *Cache) GetPresence(ctx context.Context, userID uuid.UUID) (Presence, error) {
-	val, err := c.client.HGet(ctx, UserCacheKey(userID), "presence").Result()
-	if err != nil {
-		if err == redis.Nil {
-			return PresenceOffline, nil
-		}
-		return PresenceOffline, redis.NewError(err, redis.ResourceGateway)
+// Heartbeat renews many sessions with one round trip per chunk of
+// heartbeatBatch Size: one EVALSHA per session plus a single multi-member ZADD
+// that pushes every affected user's offline check forward. The returned slice
+// is aligned with entries.
+func (c *Cache) Heartbeat(
+	ctx context.Context,
+	hubID uuid.UUID,
+	entries []HeartbeatEntry,
+) []HeartbeatOutcome {
+	out := make([]HeartbeatOutcome, len(entries))
+	for start := 0; start < len(entries); start += heartbeatBatchSize {
+		end := min(start+heartbeatBatchSize, len(entries))
+		c.heartbeatBatch(ctx, hubID, entries[start:end], out[start:end])
 	}
-
-	intVal, err := strconv.Atoi(val)
-	if err != nil {
-		return PresenceOffline, nil
-	}
-
-	presence, err := ParsePresenceInt(intVal)
-	if err != nil || !presence.IsValid() {
-		return PresenceOffline, nil
-	}
-
-	return presence, nil
+	return out
 }
 
-func (c *Cache) SetPresence(ctx context.Context, userID uuid.UUID, p Presence) error {
-	parsedPresence := p
-	if !parsedPresence.IsValid() {
-		parsedPresence = PresenceOnline
+// heartbeatBatch  runs one pipeline. len(entries) must be > 0 and equal len(out).
+//
+// The ZADD rides in the same pipeline as the scripts. It is not atomic with
+// them (the due ZSET is a global key and cannot join a per-user-slot script),
+// which is fine: the due time is only a fallback, and the sweeper verifies the
+// user before acting. A due time pushed forward for a lost, replaced or failed
+// session is therefore harmless.
+func (c *Cache) heartbeatBatch(
+	ctx context.Context,
+	hubID uuid.UUID,
+	entries []HeartbeatEntry,
+	out []HeartbeatOutcome,
+) {
+	hub := hubID.String()
+	connTTL := int(ConnCacheTTL / time.Second)
+	presenceTTL := int(PresenceCacheTTL / time.Second)
+
+	keysFor := func(e HeartbeatEntry) []string {
+		return []string{ConnCacheKey(e.UserID), PresenceCacheKey(e.UserID)}
+	}
+	argsFor := func(e HeartbeatEntry) []any {
+		return []any{hub, e.SessionID.String(), connTTL, presenceTTL}
 	}
 
-	if err := c.client.HSet(ctx, UserCacheKey(userID), "presence", parsedPresence.Int()).Err(); err != nil {
-		return redis.NewError(err, redis.ResourceGateway)
-	}
-	return nil
-}
-
-func (c *Cache) GetPresenceByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]Presence, error) {
-	if len(userIDs) == 0 {
-		return make(map[uuid.UUID]Presence), nil
-	}
+	dueAt := float64(time.Now().Add(ConnCacheTTL + presenceGracePeriod).UnixMilli())
+	seen := make(map[uuid.UUID]struct{}, len(entries))
+	due := make([]redis.Z, 0, len(entries))
 
 	pipe := c.client.Pipeline()
-	cmds := make(map[uuid.UUID]*redis.StringCmd, len(userIDs))
+	cmds := make([]*redis.Cmd, len(entries))
+	for i, e := range entries {
+		cmds[i] = heartbeatScript.EvalSha(ctx, pipe, keysFor(e), argsFor(e)...)
 
-	for _, userID := range userIDs {
-		cmds[userID] = pipe.HGet(ctx, UserCacheKey(userID), "presence")
+		if _, dup := seen[e.UserID]; !dup {
+			seen[e.UserID] = struct{}{}
+			due = append(due, redis.Z{Score: dueAt, Member: e.UserID.String()})
+		}
+	}
+	dueCmd := pipe.ZAdd(ctx, PresenceDueKey(), due...)
+
+	_, _ = pipe.Exec(ctx)
+
+	retry := c.client.Pipeline()
+	for i, cmd := range cmds {
+		if redis.HasErrorPrefix(cmd.Err(), "NOSCRIPT") {
+			cmds[i] = heartbeatScript.Eval(ctx, retry, keysFor(entries[i]), argsFor(entries[i])...)
+		}
+	}
+	if retry.Len() > 0 {
+		_, _ = retry.Exec(ctx)
 	}
 
-	_, err := pipe.Exec(ctx)
-	if err != nil && err != redis.Nil {
-		return nil, redis.NewError(err, redis.ResourceGateway)
-	}
-
-	result := make(map[uuid.UUID]Presence, len(userIDs))
-	for userID, cmd := range cmds {
-		val, err := cmd.Result()
+	for i, cmd := range cmds {
+		code, err := cmd.Int()
 		if err != nil {
-			result[userID] = PresenceOffline
+			out[i].Err = redisx.MapError(err)
 			continue
 		}
 
-		intVal, err := strconv.Atoi(val)
+		status, err := parseHeartbeatStatus(code)
 		if err != nil {
-			result[userID] = PresenceOffline
+			out[i].Err = err
 			continue
 		}
-
-		presence, err := ParsePresenceInt(intVal)
-		if err != nil || !presence.IsValid() {
-			result[userID] = PresenceOffline
-			continue
-		}
-
-		result[userID] = presence
+		out[i].Status = status
 	}
 
-	return result, nil
+	if err := dueCmd.Err(); err != nil {
+		redisx.LogDegraded(ctx, "gateway.heartbeat_schedule_offline_check", redisx.MapError(err))
+	}
 }
 
-func (c *Cache) Heartbeat(ctx context.Context, userID uuid.UUID) error {
-	if err := c.client.Expire(ctx, UserCacheKey(userID), ConnCacheTTL).Err(); err != nil {
-		return redis.NewError(err, redis.ResourceGateway)
+// parseHeartbeatStatus validates the integer code returned by heartbeatScript.
+func parseHeartbeatStatus(code int) (HeartbeatStatus, error) {
+	switch s := HeartbeatStatus(code); s {
+	case HeartbeatRenewed, HeartbeatLost, HeartbeatReplaced:
+		return s, nil
 	}
-	return nil
+	return HeartbeatRenewed, redisx.ErrCorrupted.WithCause(
+		fmt.Errorf("unexpected heartbeat status code %d", code))
 }
+
+// func (c *Cache) GetBatchUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
+// 	if len(userIDs) == 0 {
+// 		return make(map[uuid.UUID]map[string]string), nil
+// 	}
+
+// 	pipe := c.client.Pipeline()
+// 	cmds := make(map[uuid.UUID]*redis.MapStringStringCmd, len(userIDs))
+
+// 	for _, userID := range userIDs {
+// 		cmds[userID] = pipe.HGetAll(ctx, UserCacheKey(userID))
+// 	}
+
+// 	_, err := pipe.Exec(ctx)
+// 	if err != nil && err != redis.Nil {
+// 		return nil, redis.NewError(err, redis.ResourceGateway)
+// 	}
+
+// 	result := make(map[uuid.UUID]map[string]string, len(userIDs))
+// 	for userID, cmd := range cmds {
+// 		res, err := cmd.Result()
+// 		if err != nil && err != redis.Nil {
+// 			continue
+// 		}
+// 		if len(res) > 0 {
+// 			result[userID] = res
+// 		}
+// 	}
+
+// 	return result, nil
+// }
+
+// var removeBatchClientsScript = redis.NewScript(`
+//     local userKey = KEYS[1]
+//     local targetHubID = ARGV[1]
+//     local ttl = tonumber(ARGV[2])
+
+//     -- Get all fields and values from the user hash
+//     local hashEntries = redis.call('HGETALL', userKey)
+//     if #hashEntries == 0 then
+//         return 0
+//     end
+
+//     local fieldsToDelete = {}
+
+//     -- HGETALL returns a flat list: {field1, value1, field2, value2, ...}
+//     for i = 1, #hashEntries, 2 do
+//         local field = hashEntries[i]
+//         local val = hashEntries[i+1]
+
+//         if field ~= 'presence' then
+//             if val == targetHubID then
+//                 table.insert(fieldsToDelete, field)
+//             end
+//         end
+//     end
+
+//     -- If we found session fields belonging to this hub, remove them
+//     if #fieldsToDelete > 0 then
+//         redis.call('HDEL', userKey, unpack(fieldsToDelete))
+//     end
+
+//     -- Check remaining fields (excluding 'presence')
+//     local remainingLength = redis.call('HLEN', userKey)
+
+//     -- If only 'presence' remains (or 0 fields left), drop the user key entirely
+//     if remainingLength <= 1 then
+//         redis.call('DEL', userKey)
+//         return 1 -- User went offline completely
+//     else
+//         -- If the user still has sessions on other hubs, refresh TTL
+//         redis.call('EXPIRE', userKey, ttl)
+//         return 0
+//     end
+// `)
+
+// type ClientRef struct {
+// 	UserID    uuid.UUID
+// 	SessionID uuid.UUID
+// }
+
+// func (c *Cache) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, clientRefs []ClientRef) error {
+// 	if len(clientRefs) == 0 {
+// 		return nil
+// 	}
+
+// 	userHubFields := make(map[uuid.UUID][]string)
+// 	for _, ref := range clientRefs {
+// 		userHubFields[ref.UserID] = append(userHubFields[ref.UserID], ref.SessionID.String())
+// 	}
+
+// 	userIDs := make([]uuid.UUID, 0, len(userHubFields))
+// 	for userID := range userHubFields {
+// 		userIDs = append(userIDs, userID)
+// 	}
+
+// 	const batchSize = 500
+// 	for i := 0; i < len(userIDs); i += batchSize {
+// 		end := i + batchSize
+// 		if end > len(userIDs) {
+// 			end = len(userIDs)
+// 		}
+
+// 		batch := userIDs[i:end]
+// 		pipe := c.client.Pipeline()
+
+// 		for _, userID := range batch {
+// 			removeBatchClientsScript.Run(
+// 				ctx,
+// 				pipe,
+// 				[]string{UserCacheKey(userID)},
+// 				hubID.String(),
+// 				int(ConnCacheTTL.Seconds()),
+// 			)
+// 		}
+
+// 		if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+// 			return redis.NewError(err, redis.ResourceGateway)
+// 		}
+// 	}
+
+// 	return nil
+// }
+
+// func (c *Cache) GetPresence(ctx context.Context, userID uuid.UUID) (Presence, error) {
+// 	val, err := c.client.HGet(ctx, UserCacheKey(userID), "presence").Result()
+// 	if err != nil {
+// 		if err == redis.Nil {
+// 			return PresenceOffline, nil
+// 		}
+// 		return PresenceOffline, redis.NewError(err, redis.ResourceGateway)
+// 	}
+
+// 	intVal, err := strconv.Atoi(val)
+// 	if err != nil {
+// 		return PresenceOffline, nil
+// 	}
+
+// 	presence, err := ParsePresenceInt(intVal)
+// 	if err != nil || !presence.IsValid() {
+// 		return PresenceOffline, nil
+// 	}
+
+// 	return presence, nil
+// }
+
+// func (c *Cache) SetPresence(ctx context.Context, userID uuid.UUID, p Presence) error {
+// 	parsedPresence := p
+// 	if !parsedPresence.IsValid() {
+// 		parsedPresence = PresenceOnline
+// 	}
+
+// 	if err := c.client.HSet(ctx, UserCacheKey(userID), "presence", parsedPresence.Int()).Err(); err != nil {
+// 		return redis.NewError(err, redis.ResourceGateway)
+// 	}
+// 	return nil
+// }
+
+// func (c *Cache) GetPresenceByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]Presence, error) {
+// 	if len(userIDs) == 0 {
+// 		return make(map[uuid.UUID]Presence), nil
+// 	}
+
+// 	pipe := c.client.Pipeline()
+// 	cmds := make(map[uuid.UUID]*redis.StringCmd, len(userIDs))
+
+// 	for _, userID := range userIDs {
+// 		cmds[userID] = pipe.HGet(ctx, UserCacheKey(userID), "presence")
+// 	}
+
+// 	_, err := pipe.Exec(ctx)
+// 	if err != nil && err != redis.Nil {
+// 		return nil, redis.NewError(err, redis.ResourceGateway)
+// 	}
+
+// 	result := make(map[uuid.UUID]Presence, len(userIDs))
+// 	for userID, cmd := range cmds {
+// 		val, err := cmd.Result()
+// 		if err != nil {
+// 			result[userID] = PresenceOffline
+// 			continue
+// 		}
+
+// 		intVal, err := strconv.Atoi(val)
+// 		if err != nil {
+// 			result[userID] = PresenceOffline
+// 			continue
+// 		}
+
+// 		presence, err := ParsePresenceInt(intVal)
+// 		if err != nil || !presence.IsValid() {
+// 			result[userID] = PresenceOffline
+// 			continue
+// 		}
+
+// 		result[userID] = presence
+// 	}
+
+// 	return result, nil
+// }

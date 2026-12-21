@@ -59,13 +59,8 @@ const (
 	// connection down regardless.
 	closeWriteWait = time.Second
 
-	// Redis registration is refreshed this often. A quarter of the TTL leaves room
-	// for two consecutive failures before the key expires.
-	heartbeatPeriod = UserCacheTTL / 4
-
-	// Per-attempt timeout for a heartbeat call. Capped to at most half of
-	// heartbeatPeriod so a slow refresh cannot overlap with the next tick.
-	heartbeatTimeout = min(3*time.Second, heartbeatPeriod/2)
+	// Bounds a whole tick, during which registrations wait.
+	heartbeatTickTimeout = 3 * time.Second
 
 	// Malformed or unknown frames tolerated before the connection is closed.
 	maxProtocolStrikes = 10
@@ -130,6 +125,7 @@ type Client struct {
 	started   atomic.Bool        // Ensures StartPumps launches client goroutines at most once.
 	wg        sync.WaitGroup     // Tracks all goroutines launched by StartPumps.
 
+	registered    atomic.Bool   // Set once registration is attempted; gates heartbeats.
 	done          chan struct{} // Closed when all tracked client goroutines have finished exiting.
 	heartbeatDone chan struct{} // Closed when heartbeatLoop exits so hub unregistration cannot race a late heartbeat.
 
@@ -141,6 +137,10 @@ type inboundFrame struct {
 	handler MessageHandler
 	msg     Message
 }
+
+/*
+TODO: Change RequestID to Error? Already has request id detail.
+*/
 
 // ErrorPayload is the data of an ERROR frame.
 type ErrorPayload struct {
@@ -250,14 +250,13 @@ func (c *Client) StartPumps() {
 		return
 	}
 
-	c.wg.Add(4)
+	c.wg.Add(3)
 	c.goSafe("write pump", c.writePump, c.Close)
 	c.goSafe("read pump", c.readPump, func() {
 		c.Close()
 		c.hub.UnregisterClient(c)
 	})
 	c.goSafe("handler worker", c.handlerWorker, nil)
-	c.goSafe("heartbeat loop", c.heartbeatLoop, nil)
 
 	go func() {
 		c.wg.Wait()
@@ -554,46 +553,6 @@ func (c *Client) executeHandler(frame inboundFrame) {
 	)
 
 	c.sendError(frame.msg, appErr)
-}
-
-// ---------------------------------------------------------------------------
-// Heartbeat
-// ---------------------------------------------------------------------------
-
-// heartbeatLoop periodically re-asserts this connection's registration in the
-// shared cache. The hub's heartbeat is idempotent, so it also repairs a
-// registration lost to a cache failover or TTL lapse.
-func (c *Client) heartbeatLoop() {
-	defer close(c.heartbeatDone)
-
-	ticker := time.NewTicker(heartbeatPeriod)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
-		case <-ticker.C:
-			c.heartbeat()
-		}
-	}
-}
-
-// heartbeat runs one refresh. It is detached from client cancellation so a
-// call that has started always completes before heartbeatDone is closed and
-// the hub unregisters the client.
-func (c *Client) heartbeat() {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), heartbeatTimeout)
-	defer cancel()
-
-	if err := c.hub.heartbeat(ctx, c); err != nil {
-		slog.WarnContext(ctx, "failed to refresh websocket registration",
-			"client_id", c.ID,
-			"user_id", c.UserID,
-			"session_id", c.SessionID,
-			"error", err,
-		)
-	}
 }
 
 // ---------------------------------------------------------------------------

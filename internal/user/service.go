@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"bonfire-api/internal/appctx"
 	"bonfire-api/internal/crypto"
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/outbox"
@@ -82,19 +81,18 @@ func (s *Service) RequestEmailUpdate(ctx context.Context, p RequestEmailUpdate) 
 		return nil
 	}
 
-	meta := outbox.NewMetadata(appctx.GetTraceID(ctx), &u.ID)
 	token, hash := crypto.NewToken()
 	now := time.Now().UTC()
 	req := NewEmailUpdateRequest(p.UserID, p.NewEmail, hash, now)
 
-	notice, err := outbox.New(eventEmailUpdateRequestNoticeSent, meta,
-		newEventEmailUpdateRequestNoticeSentPayload(u.Email, u.Username, p.NewEmail, now), now)
+	notice, err := outbox.New(eventEmailUpdateRequestNoticeSent,
+		newEventEmailUpdateRequestNoticeSentPayload(u.Email, u.Username, p.NewEmail, now))
 	if err != nil {
 		return err
 	}
 
-	confirm, err := outbox.New(eventEmailUpdateRequestConfirmSent, meta,
-		newEventEmailUpdateRequestConfirmSentPayload(p.NewEmail, u.Username, token, now), now)
+	confirm, err := outbox.New(eventEmailUpdateRequestConfirmSent,
+		newEventEmailUpdateRequestConfirmSentPayload(p.NewEmail, u.Username, token, now))
 	if err != nil {
 		return err
 	}
@@ -106,7 +104,7 @@ func (s *Service) RequestEmailUpdate(ctx context.Context, p RequestEmailUpdate) 
 			return err
 		}
 
-		return s.outboxRepo.CreateBatch(txCtx, []*outbox.Event{notice, confirm})
+		return s.outboxRepo.CreateBatch(txCtx, []*outbox.NewEvent{notice, confirm})
 	})
 }
 

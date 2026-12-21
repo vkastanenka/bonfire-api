@@ -139,10 +139,6 @@ func (s *Service) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, clien
 	return s.cache.RemoveBatchClients(ctx, hubID, clientRefs)
 }
 
-/*
-TODO: Review cache
-*/
-
-func (s *Service) Heartbeat(ctx context.Context, hubID, userID, sessionID uuid.UUID) error {
-	return s.cache.Heartbeat(ctx, userID)
+func (s *Service) Heartbeat(ctx context.Context, hubID uuid.UUID, entries []HeartbeatEntry) []HeartbeatOutcome {
+	return s.cache.Heartbeat(ctx, hubID, entries)
 }

@@ -572,7 +572,7 @@ func GetLoadedHash[T any](
 }
 
 // Remove deletes keys without blocking Redis; missing keys are not an error.
-func Remove(ctx context.Context, client redisdriver.Cmdable, resource Resource, keys ...string) error {
+func Remove(ctx context.Context, client redisdriver.Cmdable, keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}

@@ -1,7 +1,6 @@
 package user
 
 import (
-	"bonfire-api/internal/redisx"
 	"context"
 	"time"
 
@@ -26,5 +25,8 @@ func NewCache(client redis.Cmdable) *Cache {
 }
 
 func (c *Cache) Remove(ctx context.Context, id uuid.UUID) error {
-	return redisx.Remove(ctx, c.client, redisx.ResourceUser, PublicCacheKey(id), PrivateCacheKey(id))
+	if err := c.client.Unlink(ctx, PublicCacheKey(id), PrivateCacheKey(id)).Err(); err != nil {
+		return NewError(err, resource)
+	}
+	return nil
 }

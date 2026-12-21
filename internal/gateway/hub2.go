@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"bonfire-api/internal/errs"
-	"bonfire-api/internal/redis"
+	"bonfire-api/internal/redisx"
 	"bonfire-api/internal/util"
 	"context"
 	"encoding/json"
@@ -39,6 +39,12 @@ const (
 	// closeCodeSessionReplaced is an application close code (4000-4999 range)
 	// sent to a connection superseded by a newer one for the same session.
 	closeCodeSessionReplaced = 4001
+
+	closeCodeResync = 4002
+
+	// Redis registration is refreshed this often. A quarter of the TTL leaves room
+	// for two consecutive failures before the key expires.
+	heartbeatPollInterval = ConnCacheTTL / 4
 
 	resubscribeBase = 500 * time.Millisecond
 	resubscribeMax  = 30 * time.Second
@@ -156,13 +162,66 @@ func (h *Hub) GetHandler(msgType string) (MessageHandler, bool) {
 	return handler, ok
 }
 
-/*
-TODO: Figure out heartbeat logic / cache
-*/
+func (h *Hub) heartbeat(ctx context.Context) {
+	h.mu.RLock()
+	clients := make([]*Client, 0, len(h.clients))
+	entries := make([]HeartbeatEntry, 0, len(h.clients))
+	for _, c := range h.clients {
+		if !c.registered.Load() {
+			continue
+		}
+		clients = append(clients, c)
+		entries = append(entries, HeartbeatEntry{UserID: c.UserID, SessionID: c.SessionID})
+	}
+	h.mu.RUnlock()
 
-// heartbeat refreshes a client's registration in the shared cache.
-func (h *Hub) heartbeat(ctx context.Context, c *Client) error {
-	return h.service.Heartbeat(ctx, h.id, c.UserID, c.SessionID)
+	if len(entries) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heartbeatTickTimeout)
+	defer cancel()
+
+	var failed, lost, replaced int
+	var firstErr error
+	for i, o := range h.service.Heartbeat(ctx, h.id, entries) {
+		switch {
+		case o.Err != nil:
+			failed++
+			if firstErr == nil {
+				firstErr = o.Err
+			}
+		case o.Status == HeartbeatLost:
+			lost++
+			go clients[i].CloseWith(closeCodeResync, "resync")
+		case o.Status == HeartbeatReplaced:
+			replaced++
+			go clients[i].CloseWith(closeCodeSessionReplaced, "session replaced")
+		}
+	}
+
+	if failed > 0 {
+		slog.WarnContext(ctx, "heartbeat tick had failures",
+			"hub_id", h.id, "clients", len(entries), "failed", failed, "first_error", firstErr)
+	}
+	if lost > 0 || replaced > 0 {
+		slog.InfoContext(ctx, "heartbeat closed stale connections",
+			"hub_id", h.id, "lost", lost, "replaced", replaced)
+	}
+}
+
+func (h *Hub) heartbeatLoop(ctx context.Context) {
+	ticker := time.NewTicker(heartbeatPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.heartbeat(ctx)
+		}
+	}
 }
 
 // Run processes registrations until ctx is canceled, then shuts the hub down.
@@ -178,6 +237,7 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 
 	go h.subscribeLoop(ctx)
+	go h.heartbeatLoop(ctx)
 
 	for {
 		select {
@@ -244,7 +304,7 @@ func (h *Hub) subscribeLoop(ctx context.Context) {
 }
 
 // listen delivers events from sub until ctx is canceled or the subscription closes.
-func (h *Hub) listen(ctx context.Context, sub *redis.Subscription) {
+func (h *Hub) listen(ctx context.Context, sub *redisx.Subscription) {
 	ch := sub.Channel()
 
 	for {
@@ -347,6 +407,9 @@ func (h *Hub) registerClient(ctx context.Context, client *Client, presence Prese
 		)
 	}
 
+	// Set even on failure, so the next tick reports it lost and it reconnects.
+	client.registered.Store(true)
+
 	slog.InfoContext(ctx, "client connected to gateway hub",
 		"node_id", h.id,
 		"user_id", client.UserID,
@@ -380,10 +443,6 @@ func (h *Hub) unregisterClient(ctx context.Context, client *Client) {
 
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 	defer cancel()
-
-	// Let any in-flight heartbeat land first; otherwise it could re-add the
-	// session after we remove it.
-	client.waitHeartbeatStopped(reqCtx)
 
 	if err := h.service.UnregisterClient(reqCtx, h.id, client.UserID, client.SessionID); err != nil {
 		slog.ErrorContext(ctx, "failed to untrack user connection",
@@ -447,7 +506,7 @@ func (h *Hub) shutdown() {
 	}
 	waitCancel()
 
-	h.clearCache(ctx, clients)
+	// h.clearCache(ctx, clients)
 
 	h.hubCancel()
 }
@@ -494,20 +553,20 @@ func closeAll(clients []*Client, code int, reason string) {
 	wg.Wait()
 }
 
-func (h *Hub) clearCache(ctx context.Context, clients []*Client) {
-	if len(clients) == 0 {
-		return
-	}
+// func (h *Hub) clearCache(ctx context.Context, clients []*Client) {
+// 	if len(clients) == 0 {
+// 		return
+// 	}
 
-	refs := make([]ClientRef, len(clients))
-	for i, c := range clients {
-		refs[i] = ClientRef{UserID: c.UserID, SessionID: c.SessionID}
-	}
+// 	refs := make([]ClientRef, len(clients))
+// 	for i, c := range clients {
+// 		refs[i] = ClientRef{UserID: c.UserID, SessionID: c.SessionID}
+// 	}
 
-	if err := h.service.RemoveBatchClients(ctx, h.id, refs); err != nil {
-		slog.ErrorContext(ctx, "failed to cleanup hub clients in redis",
-			"hub_id", h.id,
-			"error", err,
-		)
-	}
-}
+// 	if err := h.service.RemoveBatchClients(ctx, h.id, refs); err != nil {
+// 		slog.ErrorContext(ctx, "failed to cleanup hub clients in redis",
+// 			"hub_id", h.id,
+// 			"error", err,
+// 		)
+// 	}
+// }

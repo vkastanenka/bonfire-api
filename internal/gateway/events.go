@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"time"
-
-	"github.com/google/uuid"
 )
+
+/*
+TODO: Refactor implementation
+*/
 
 const (
 	EventHeartbeat           = "gateway.heartbeat"
@@ -16,7 +18,7 @@ const (
 
 func RegisterEvents(h *Hub, b *Broadcaster, relationCache relationCache) {
 	h.RegisterHandler(EventHeartbeat, newHeartbeatHandler(h, b))
-	h.RegisterHandler(EventUserPresenceUpdated, newEventUserPresenceUpdatedHandler(b, relationCache))
+	h.RegisterHandler(EventUserPresenceUpdated, newEventUserPresenceUpdatedHandler(h, b, relationCache))
 }
 
 func newHeartbeatHandler(hub *Hub, b *Broadcaster) MessageHandler {
@@ -36,43 +38,12 @@ func newHeartbeatHandler(hub *Hub, b *Broadcaster) MessageHandler {
 	})
 }
 
-type EventUserPresenceUpdatedPayload struct {
-	UserID   string `json:"userId"`
-	Presence string `json:"presence"`
+type presenceUpdate struct {
+	Presence Presence `json:"presence"`
 }
 
-func newEventUserPresenceUpdatedHandler(b *Broadcaster, relationCache relationCache) MessageHandler {
-	return BindMessageHandler(func(ctx context.Context, c ClientContext, p EventUserPresenceUpdatedPayload) error {
-		targetUserID, err := uuid.Parse(p.UserID)
-		if err != nil {
-			return nil
-		}
-
-		if targetUserID != c.UserID {
-			return nil
-		}
-
-		presence, err := ParsePresenceString(p.Presence)
-		if err != nil {
-			return nil
-		}
-
-		friendIDs, _, err := relationCache.GetFriendChannels(ctx, c.UserID)
-		if err != nil {
-			slog.WarnContext(ctx, "failed to fetch friend IDs from relation cache, broadcasting to self only",
-				slog.String("user_id", c.UserID.String()),
-				slog.Any("error", err),
-			)
-			friendIDs = nil
-		}
-
-		broadcastIDs := make([]uuid.UUID, 0, len(friendIDs)+1)
-		broadcastIDs = append(broadcastIDs, c.UserID)
-		broadcastIDs = append(broadcastIDs, friendIDs...)
-
-		p.UserID = c.UserID.String()
-		p.Presence = presence.String()
-
-		return b.ToUsers(ctx, broadcastIDs, EventUserPresenceUpdated, p)
+func newEventUserPresenceUpdatedHandler(hub *Hub, b *Broadcaster, relationCache relationCache) MessageHandler {
+	return BindMessageHandler(func(ctx context.Context, c ClientContext, p presenceUpdate) error {
+		return hub.service.UpdatePresence(ctx, c.UserID, p.Presence)
 	})
 }

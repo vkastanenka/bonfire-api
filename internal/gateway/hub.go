@@ -49,6 +49,8 @@ const (
 	sweepPeriod  = 2 * time.Second
 	sweepTimeout = 10 * time.Second // Must be shorter than sweepLease.
 
+	resyncSpread = 5 * time.Second
+
 	resubscribeBase = 500 * time.Millisecond
 	resubscribeMax  = 30 * time.Second
 )
@@ -354,10 +356,11 @@ func (h *Hub) resyncAll() {
 	defer h.mu.RUnlock()
 
 	for _, c := range h.clients {
-		go c.CloseWith(closeCodeResync, "resync")
+		time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
+			c.CloseWith(closeCodeResync, "resync")
+		})
 	}
 }
-
 func (h *Hub) safelyWriteEvent(ctx context.Context, payload string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -429,6 +432,10 @@ func sanitizeCloseCode(code int) int {
 // ---------------------------------------------------------------------------
 
 func (h *Hub) registerClient(ctx context.Context, client *Client, presence Presence) {
+	if client.ctx.Err() != nil {
+		return
+	}
+
 	h.setClient(client)
 
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)

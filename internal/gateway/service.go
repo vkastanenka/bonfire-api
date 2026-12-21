@@ -99,7 +99,7 @@ func (s *Service) AnnounceRegistration(ctx context.Context, userID, sessionID uu
 		return
 	}
 
-	payload := EventUserPresenceUpdatedPayload{UserID: userID.String(), Presence: current.String()}
+	payload := presenceUpdate{Presence: current}
 	if err := s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload); err != nil {
 		slog.ErrorContext(ctx, "failed to broadcast presence", "user_id", userID, "error", err)
 	}
@@ -164,5 +164,31 @@ func (s *Service) sweepUser(ctx context.Context, id string) error {
 	}
 
 	return s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated,
-		EventUserPresenceUpdatedPayload{UserID: id, Presence: PresenceOffline.String()})
+		presenceUpdate{Presence: PresenceOffline})
+}
+
+// UpdatePresence applies a user's chosen presence and notifies those affected.
+func (s *Service) UpdatePresence(ctx context.Context, userID uuid.UUID, p Presence) error {
+	if !p.IsValid() || p.IsOffline() {
+		return ErrInvalidPayload
+	}
+	prev, err := s.cache.SetPresence(ctx, userID, p)
+	if err != nil || prev == PresenceOffline { // Offline: no live presence.
+		return err
+	}
+
+	payload := presenceUpdate{Presence: p}
+	if err := s.broadcaster.ToUser(ctx, userID, EventUserPresenceUpdated, payload); err != nil {
+		return err
+	}
+	if prev.Public() == p.Public() {
+		return nil
+	}
+
+	friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
+	if err != nil {
+		return err
+	}
+	payload.Presence = p.Public()
+	return s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload)
 }

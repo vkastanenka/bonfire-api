@@ -125,9 +125,8 @@ type Client struct {
 	started   atomic.Bool        // Ensures StartPumps launches client goroutines at most once.
 	wg        sync.WaitGroup     // Tracks all goroutines launched by StartPumps.
 
-	registered    atomic.Bool   // Set once registration is attempted; gates heartbeats.
-	done          chan struct{} // Closed when all tracked client goroutines have finished exiting.
-	heartbeatDone chan struct{} // Closed when heartbeatLoop exits so hub unregistration cannot race a late heartbeat.
+	registered atomic.Bool   // Set once registration is attempted; gates heartbeats.
+	done       chan struct{} // Closed when all tracked client goroutines have finished exiting.
 
 	strikes int // Counts malformed or invalid frames; accessed only by readPump.
 }
@@ -164,18 +163,17 @@ type ErrorBody struct {
 func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *Client {
 	clientCtx, cancel := context.WithCancel(ctx)
 	return &Client{
-		ID:            uuid.New(),
-		UserID:        userID,
-		SessionID:     sessionID,
-		hub:           hub,
-		conn:          conn,
-		send:          make(chan []byte, sendBufferLength),
-		inbound:       make(chan inboundFrame, inboundBufferLength),
-		limiter:       rate.NewLimiter(inboundRate, inboundBurst),
-		ctx:           clientCtx,
-		ctxCancel:     cancel,
-		done:          make(chan struct{}),
-		heartbeatDone: make(chan struct{}),
+		ID:        uuid.New(),
+		UserID:    userID,
+		SessionID: sessionID,
+		hub:       hub,
+		conn:      conn,
+		send:      make(chan []byte, sendBufferLength),
+		inbound:   make(chan inboundFrame, inboundBufferLength),
+		limiter:   rate.NewLimiter(inboundRate, inboundBurst),
+		ctx:       clientCtx,
+		ctxCancel: cancel,
+		done:      make(chan struct{}),
 	}
 }
 
@@ -273,19 +271,6 @@ func (c *Client) Wait(ctx context.Context) {
 
 	select {
 	case <-c.done:
-	case <-ctx.Done():
-	}
-}
-
-// waitHeartbeatStopped blocks until the heartbeat loop has exited or ctx is
-// done. It returns immediately if the pumps were never started.
-func (c *Client) waitHeartbeatStopped(ctx context.Context) {
-	if !c.started.Load() {
-		return
-	}
-
-	select {
-	case <-c.heartbeatDone:
 	case <-ctx.Done():
 	}
 }

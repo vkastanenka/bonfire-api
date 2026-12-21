@@ -1,15 +1,15 @@
 package gateway
 
 import (
-	"bonfire-api/internal/redis"
+	"bonfire-api/internal/redisx"
 	"context"
 
 	"github.com/google/uuid"
 )
 
 type pubSub interface {
-	PublishBatch(ctx context.Context, messages map[string]any) error
-	Subscribe(ctx context.Context, channels ...string) (*redis.Subscription, error)
+	Publish(ctx context.Context, messages map[string][]byte) error
+	Subscribe(ctx context.Context, channel string) (*redisx.Subscription, error)
 }
 
 type relationCache interface {

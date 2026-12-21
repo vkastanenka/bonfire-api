@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,24 +31,24 @@ const (
 	PresenceCacheTTL = 3 * time.Minute
 )
 
-// TicketCacheKey returns the Redis key for a single-use WebSocket upgrade ticket.
+// TicketKey returns the Redis key for a single-use WebSocket upgrade ticket.
 // Stores: STRING containing a 32-byte binary payload (16-byte userID + 16-byte sessionID).
-func TicketCacheKey(tid uuid.UUID) string {
+func TicketKey(tid uuid.UUID) string {
 	return "gateway:ticket:" + tid.String() + ":v1"
 }
 
-// ConnCacheKey returns the Redis key for a user's active WebSocket routing map.
+// ConnKey returns the Redis key for a user's active WebSocket routing map.
 // Stores: HASH mapping sessionID -> hubID with a per-field TTL (HEXPIRE).
-// Hash-tagged by userID for Redis Cluster co-location with PresenceCacheKey.
-func ConnCacheKey(uid uuid.UUID) string {
-	return "gateway:conn:{" + uid.String() + "}:v1"
+// Hash-tagged by userID for Redis Cluster co-location with PresenceKey.
+func ConnKey(uid uuid.UUID) string {
+	return "gateway:user:{" + uid.String() + "}:conn:v1"
 }
 
-// PresenceCacheKey returns the Redis key for a user's current presence state.
+// PresenceKey returns the Redis key for a user's current presence state.
 // Stores: STRING encoding the presence integer (refreshed on register/heartbeat).
-// Hash-tagged by userID for Redis Cluster co-location with ConnCacheKey.
-func PresenceCacheKey(uid uuid.UUID) string {
-	return "gateway:presence:{" + uid.String() + "}:v1"
+// Hash-tagged by userID for Redis Cluster co-location with ConnKey.
+func PresenceKey(uid uuid.UUID) string {
+	return "gateway:user:{" + uid.String() + "}:presence:v1"
 }
 
 // PresenceDueKey returns the Redis key for the global offline-check schedule.
@@ -73,7 +75,7 @@ func (c *Cache) PrintTicket(ctx context.Context, ticketID, userID, sessionID uui
 	copy(payload[:uuidSize], userID[:])
 	copy(payload[uuidSize:], sessionID[:])
 
-	if err := c.client.Set(ctx, TicketCacheKey(ticketID), payload[:], TicketCacheTTL).Err(); err != nil {
+	if err := c.client.Set(ctx, TicketKey(ticketID), payload[:], TicketCacheTTL).Err(); err != nil {
 		return redisx.MapError(err)
 	}
 	return nil
@@ -82,7 +84,7 @@ func (c *Cache) PrintTicket(ctx context.Context, ticketID, userID, sessionID uui
 // PunchTicket atomically redeems and deletes a ticket, so it can be used only
 // once even under concurrent attempts.
 func (c *Cache) PunchTicket(ctx context.Context, id uuid.UUID) (userID, sessionID uuid.UUID, err error) {
-	val, err := c.client.GetDel(ctx, TicketCacheKey(id)).Bytes()
+	val, err := c.client.GetDel(ctx, TicketKey(id)).Bytes()
 	if err != nil {
 		return uuid.Nil, uuid.Nil, redisx.MapError(err)
 	}
@@ -138,7 +140,7 @@ func (c *Cache) RegisterClient(
 	p Presence,
 ) (RegisterClientResult, error) {
 	result, err := registerClientScript.Run(ctx, c.client,
-		[]string{ConnCacheKey(userID), PresenceCacheKey(userID)},
+		[]string{ConnKey(userID), PresenceKey(userID)},
 		hubID.String(), sessionID.String(), connectPresence(p).Int(),
 		int(ConnCacheTTL/time.Second), int(PresenceCacheTTL/time.Second),
 	).StringSlice()
@@ -186,7 +188,7 @@ func (c *Cache) UnregisterClient(
 	hubID, userID, sessionID uuid.UUID,
 ) error {
 	reply, err := unregisterClientScript.Run(ctx, c.client,
-		[]string{ConnCacheKey(userID)},
+		[]string{ConnKey(userID)},
 		hubID.String(), sessionID.String(),
 	).Int64Slice()
 	if err != nil {
@@ -379,7 +381,7 @@ func (c *Cache) heartbeatBatch(
 	presenceTTL := int(PresenceCacheTTL / time.Second)
 
 	keysFor := func(e HeartbeatEntry) []string {
-		return []string{ConnCacheKey(e.UserID), PresenceCacheKey(e.UserID)}
+		return []string{ConnKey(e.UserID), PresenceKey(e.UserID)}
 	}
 	argsFor := func(e HeartbeatEntry) []any {
 		return []any{hub, e.SessionID.String(), connTTL, presenceTTL}
@@ -443,202 +445,185 @@ func parseHeartbeatStatus(code int) (HeartbeatStatus, error) {
 		fmt.Errorf("unexpected heartbeat status code %d", code))
 }
 
-// func (c *Cache) GetBatchUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
-// 	if len(userIDs) == 0 {
-// 		return make(map[uuid.UUID]map[string]string), nil
-// 	}
+// Claim due users by leasing them until ARGV[2].
+var claimDueScript = redis.NewScript(`
+    local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[3])
+    for _, id in ipairs(ids) do
+        redis.call('ZADD', KEYS[1], ARGV[2], id)
+    end
+    return ids
+`)
 
-// 	pipe := c.client.Pipeline()
-// 	cmds := make(map[uuid.UUID]*redis.MapStringStringCmd, len(userIDs))
+// Delete presence if no sessions remain. Returns -1 if still connected.
+var expirePresenceScript = redis.NewScript(`
+    if redis.call('HLEN', KEYS[1]) > 0 then return -1 end
+    local presence = redis.call('GET', KEYS[2])
+    redis.call('DEL', KEYS[2])
+    return tonumber(presence) or 0
+`)
 
-// 	for _, userID := range userIDs {
-// 		cmds[userID] = pipe.HGetAll(ctx, UserCacheKey(userID))
-// 	}
+// Remove the entry only if it still holds our lease.
+var ackDueScript = redis.NewScript(`
+    if tonumber(redis.call('ZSCORE', KEYS[1], ARGV[1])) == tonumber(ARGV[2]) then
+        redis.call('ZREM', KEYS[1], ARGV[1])
+    end
+    return 0
+`)
 
-// 	_, err := pipe.Exec(ctx)
-// 	if err != nil && err != redis.Nil {
-// 		return nil, redis.NewError(err, redis.ResourceGateway)
-// 	}
+// ClaimDue leases up to limit users whose offline check is due.
+func (c *Cache) ClaimDue(ctx context.Context, limit int, lease time.Duration) ([]string, int64, error) {
+	now := time.Now()
+	until := now.Add(lease).UnixMilli()
 
-// 	result := make(map[uuid.UUID]map[string]string, len(userIDs))
-// 	for userID, cmd := range cmds {
-// 		res, err := cmd.Result()
-// 		if err != nil && err != redis.Nil {
-// 			continue
-// 		}
-// 		if len(res) > 0 {
-// 			result[userID] = res
-// 		}
-// 	}
+	ids, err := claimDueScript.Run(ctx, c.client, []string{PresenceDueKey()},
+		now.UnixMilli(), until, limit).StringSlice()
+	if err != nil {
+		return nil, 0, redisx.MapError(err)
+	}
+	return ids, until, nil
+}
 
-// 	return result, nil
-// }
+// ExpirePresence reports whether the user has no sessions and should appear to go offline.
+func (c *Cache) ExpirePresence(ctx context.Context, userID uuid.UUID) (bool, error) {
+	v, err := expirePresenceScript.Run(ctx, c.client,
+		[]string{ConnKey(userID), PresenceKey(userID)}).Int()
+	if err != nil {
+		return false, redisx.MapError(err)
+	}
+	// A missing value (0) is announced, so a failed broadcast is retried.
+	return v != -1 && v != PresenceInvisible.Int(), nil
+}
 
-// var removeBatchClientsScript = redis.NewScript(`
-//     local userKey = KEYS[1]
-//     local targetHubID = ARGV[1]
-//     local ttl = tonumber(ARGV[2])
+// AckDue removes a finished check.
+func (c *Cache) AckDue(ctx context.Context, id string, lease int64) error {
+	err := ackDueScript.Run(ctx, c.client, []string{PresenceDueKey()}, id, lease).Err()
+	return redisx.MapError(err)
+}
 
-//     -- Get all fields and values from the user hash
-//     local hashEntries = redis.call('HGETALL', userKey)
-//     if #hashEntries == 0 then
-//         return 0
-//     end
+const removeBatchSize = 500
 
-//     local fieldsToDelete = {}
+// RemoveBatchClients removes this hub's routes and schedules offline checks
+// for users left with no sessions.
+func (c *Cache) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, refs []ClientRef) error {
+	hub := hubID.String()
+	var firstErr error
 
-//     -- HGETALL returns a flat list: {field1, value1, field2, value2, ...}
-//     for i = 1, #hashEntries, 2 do
-//         local field = hashEntries[i]
-//         local val = hashEntries[i+1]
+	for batch := range slices.Chunk(refs, removeBatchSize) {
+		pipe := c.client.Pipeline()
+		cmds := make([]*redis.Cmd, len(batch))
+		for i, r := range batch {
+			// Eval, not Run: a pipeline can't fall back on NOSCRIPT.
+			cmds[i] = unregisterClientScript.Eval(ctx, pipe,
+				[]string{ConnKey(r.UserID)}, hub, r.SessionID.String())
+		}
+		_, _ = pipe.Exec(ctx) // errors are read per command
 
-//         if field ~= 'presence' then
-//             if val == targetHubID then
-//                 table.insert(fieldsToDelete, field)
-//             end
-//         end
-//     end
+		dueAt := float64(time.Now().Add(presenceGracePeriod).UnixMilli())
+		var due []redis.Z
+		for i, cmd := range cmds {
+			reply, err := cmd.Int64Slice()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = redisx.MapError(err)
+				}
+				continue
+			}
+			if len(reply) == 2 && reply[0] == 1 && reply[1] == 1 {
+				due = append(due, redis.Z{Score: dueAt, Member: batch[i].UserID.String()})
+			}
+		}
 
-//     -- If we found session fields belonging to this hub, remove them
-//     if #fieldsToDelete > 0 then
-//         redis.call('HDEL', userKey, unpack(fieldsToDelete))
-//     end
+		if len(due) > 0 {
+			if err := c.client.ZAdd(ctx, PresenceDueKey(), due...).Err(); err != nil && firstErr == nil {
+				firstErr = redisx.MapError(err)
+			}
+		}
+	}
+	return firstErr
+}
 
-//     -- Check remaining fields (excluding 'presence')
-//     local remainingLength = redis.call('HLEN', userKey)
+const readBatchSize = 500
 
-//     -- If only 'presence' remains (or 0 fields left), drop the user key entirely
-//     if remainingLength <= 1 then
-//         redis.call('DEL', userKey)
-//         return 1 -- User went offline completely
-//     else
-//         -- If the user still has sessions on other hubs, refresh TTL
-//         redis.call('EXPIRE', userKey, ttl)
-//         return 0
-//     end
-// `)
+// GetSessionRoutes returns each connected user's sessionID -> hubID routes.
+func (c *Cache) GetSessionRoutes(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]map[uuid.UUID]uuid.UUID, error) {
+	routes := make(map[uuid.UUID]map[uuid.UUID]uuid.UUID, len(userIDs))
 
-// type ClientRef struct {
-// 	UserID    uuid.UUID
-// 	SessionID uuid.UUID
-// }
+	for batch := range slices.Chunk(userIDs, readBatchSize) {
+		pipe := c.client.Pipeline()
+		cmds := make([]*redis.MapStringStringCmd, len(batch))
+		for i, id := range batch {
+			cmds[i] = pipe.HGetAll(ctx, ConnKey(id))
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			return nil, redisx.MapError(err)
+		}
 
-// func (c *Cache) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, clientRefs []ClientRef) error {
-// 	if len(clientRefs) == 0 {
-// 		return nil
-// 	}
+		for i, cmd := range cmds {
+			for field, value := range cmd.Val() {
+				sessionID, sErr := uuid.Parse(field)
+				hubID, hErr := uuid.Parse(value)
+				if sErr != nil || hErr != nil {
+					continue // Skip corrupt entries.
+				}
+				if routes[batch[i]] == nil {
+					routes[batch[i]] = make(map[uuid.UUID]uuid.UUID)
+				}
+				routes[batch[i]][sessionID] = hubID
+			}
+		}
+	}
+	return routes, nil
+}
 
-// 	userHubFields := make(map[uuid.UUID][]string)
-// 	for _, ref := range clientRefs {
-// 		userHubFields[ref.UserID] = append(userHubFields[ref.UserID], ref.SessionID.String())
-// 	}
+// GetPresence returns the stored presence; apply Public before showing others.
+func (c *Cache) GetPresence(ctx context.Context, userID uuid.UUID) (Presence, error) {
+	val, err := c.client.Get(ctx, PresenceKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return PresenceOffline, nil
+	}
+	if err != nil {
+		return PresenceUnknown, redisx.MapError(err)
+	}
+	return parseStoredPresence(val)
+}
 
-// 	userIDs := make([]uuid.UUID, 0, len(userHubFields))
-// 	for userID := range userHubFields {
-// 		userIDs = append(userIDs, userID)
-// 	}
+// SetPresence updates a live user's presence and returns the previous one.
+// It does nothing and returns PresenceOffline if the user has no presence.
+func (c *Cache) SetPresence(ctx context.Context, userID uuid.UUID, p Presence) (Presence, error) {
+	prev, err := c.client.SetArgs(ctx, PresenceKey(userID), connectPresence(p).Int(),
+		redis.SetArgs{Mode: "XX", TTL: PresenceCacheTTL, Get: true}).Result()
+	if errors.Is(err, redis.Nil) {
+		return PresenceOffline, nil
+	}
+	if err != nil {
+		return PresenceUnknown, redisx.MapError(err)
+	}
+	return parseStoredPresence(prev)
+}
 
-// 	const batchSize = 500
-// 	for i := 0; i < len(userIDs); i += batchSize {
-// 		end := i + batchSize
-// 		if end > len(userIDs) {
-// 			end = len(userIDs)
-// 		}
+// GetPresenceByUserIDs returns stored presences; absent users are offline.
+func (c *Cache) GetPresenceByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]Presence, error) {
+	out := make(map[uuid.UUID]Presence, len(userIDs))
 
-// 		batch := userIDs[i:end]
-// 		pipe := c.client.Pipeline()
+	for batch := range slices.Chunk(userIDs, readBatchSize) {
+		pipe := c.client.Pipeline()
+		cmds := make([]*redis.StringCmd, len(batch))
+		for i, id := range batch {
+			cmds[i] = pipe.Get(ctx, PresenceKey(id))
+		}
+		_, _ = pipe.Exec(ctx) // errors are read per command
 
-// 		for _, userID := range batch {
-// 			removeBatchClientsScript.Run(
-// 				ctx,
-// 				pipe,
-// 				[]string{UserCacheKey(userID)},
-// 				hubID.String(),
-// 				int(ConnCacheTTL.Seconds()),
-// 			)
-// 		}
-
-// 		if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
-// 			return redis.NewError(err, redis.ResourceGateway)
-// 		}
-// 	}
-
-// 	return nil
-// }
-
-// func (c *Cache) GetPresence(ctx context.Context, userID uuid.UUID) (Presence, error) {
-// 	val, err := c.client.HGet(ctx, UserCacheKey(userID), "presence").Result()
-// 	if err != nil {
-// 		if err == redis.Nil {
-// 			return PresenceOffline, nil
-// 		}
-// 		return PresenceOffline, redis.NewError(err, redis.ResourceGateway)
-// 	}
-
-// 	intVal, err := strconv.Atoi(val)
-// 	if err != nil {
-// 		return PresenceOffline, nil
-// 	}
-
-// 	presence, err := ParsePresenceInt(intVal)
-// 	if err != nil || !presence.IsValid() {
-// 		return PresenceOffline, nil
-// 	}
-
-// 	return presence, nil
-// }
-
-// func (c *Cache) SetPresence(ctx context.Context, userID uuid.UUID, p Presence) error {
-// 	parsedPresence := p
-// 	if !parsedPresence.IsValid() {
-// 		parsedPresence = PresenceOnline
-// 	}
-
-// 	if err := c.client.HSet(ctx, UserCacheKey(userID), "presence", parsedPresence.Int()).Err(); err != nil {
-// 		return redis.NewError(err, redis.ResourceGateway)
-// 	}
-// 	return nil
-// }
-
-// func (c *Cache) GetPresenceByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]Presence, error) {
-// 	if len(userIDs) == 0 {
-// 		return make(map[uuid.UUID]Presence), nil
-// 	}
-
-// 	pipe := c.client.Pipeline()
-// 	cmds := make(map[uuid.UUID]*redis.StringCmd, len(userIDs))
-
-// 	for _, userID := range userIDs {
-// 		cmds[userID] = pipe.HGet(ctx, UserCacheKey(userID), "presence")
-// 	}
-
-// 	_, err := pipe.Exec(ctx)
-// 	if err != nil && err != redis.Nil {
-// 		return nil, redis.NewError(err, redis.ResourceGateway)
-// 	}
-
-// 	result := make(map[uuid.UUID]Presence, len(userIDs))
-// 	for userID, cmd := range cmds {
-// 		val, err := cmd.Result()
-// 		if err != nil {
-// 			result[userID] = PresenceOffline
-// 			continue
-// 		}
-
-// 		intVal, err := strconv.Atoi(val)
-// 		if err != nil {
-// 			result[userID] = PresenceOffline
-// 			continue
-// 		}
-
-// 		presence, err := ParsePresenceInt(intVal)
-// 		if err != nil || !presence.IsValid() {
-// 			result[userID] = PresenceOffline
-// 			continue
-// 		}
-
-// 		result[userID] = presence
-// 	}
-
-// 	return result, nil
-// }
+		for i, cmd := range cmds {
+			val, err := cmd.Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return nil, redisx.MapError(err)
+			}
+			p, err := parseStoredPresence(val)
+			if err != nil {
+				p = PresenceOffline // Corrupt values read as offline.
+			}
+			out[batch[i]] = p
+		}
+	}
+	return out, nil
+}

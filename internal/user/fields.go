@@ -28,8 +28,9 @@ func (p PreferredPresence) String() string {
 
 func (p PreferredPresence) IsValid() bool {
 	switch p {
-	case PreferredPresenceUnknown, PreferredPresenceIdle,
-		PreferredPresenceDND, PreferredPresenceInvisible:
+	case PreferredPresenceIdle,
+		PreferredPresenceDND,
+		PreferredPresenceInvisible:
 		return true
 	}
 	return false

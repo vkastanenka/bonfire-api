@@ -1,188 +1,120 @@
+// Package redisx wraps Redis pub/sub with buffered delivery and gap tracking.
 package redisx
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
-	"bonfire-api/internal/errs"
-
-	goredis "github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9"
 )
 
-// defaultChannelBuffer defines the capacity for the internal Subscription event channel.
-const defaultChannelBuffer = 256
+const (
+	channelBuffer    = 256
+	subscribeTimeout = 5 * time.Second
+)
 
-// Event represents a raw payload delivered from a Redis Pub/Sub channel.
+// Message represents a single pub/sub delivery.
 type Message struct {
-	Channel string
 	Payload string
+	Gap     bool // True if earlier messages may have been dropped or missed.
 }
 
-// Subscription manages the lifecycle and message streaming of an active Redis Pub/Sub connection.
-type Subscription struct {
-	pubsub *goredis.PubSub
-	ch     chan Message
-	done   chan struct{}
-	once   sync.Once
-}
-
-// Channel returns a receive-only channel for reading incoming Redis events.
-func (s *Subscription) Channel() <-chan Message {
-	return s.ch
-}
-
-// Unsubscribe gracefully stops listening for events and closes the underlying Redis Pub/Sub connection.
-func (s *Subscription) Unsubscribe() error {
-	var err error
-	s.once.Do(func() {
-		close(s.done)
-		err = s.pubsub.Close()
-	})
-
-	if err != nil {
-		return errs.Internal("Failed to unsubscribe from Redis Pub/Sub channel.").
-			Reason("PUBSUB_UNSUBSCRIBE_FAILED").
-			Wrap(err)
-	}
-	return nil
-}
-
+// PubSub publishes and subscribes to Redis channels.
 type PubSub struct {
-	client *goredis.Client
+	client *redis.Client
 }
 
-func NewPubSub(client *goredis.Client) *PubSub {
+// NewPubSub returns a PubSub backed by client.
+func NewPubSub(client *redis.Client) *PubSub {
 	return &PubSub{client: client}
 }
 
-// Publish transmits a payload to the specified Redis channel.
-func (ps *PubSub) Publish(ctx context.Context, channel string, message any) error {
-	var payload []byte
-	var err error
-
-	switch v := message.(type) {
-	case string:
-		payload = []byte(v)
-	case []byte:
-		payload = v
-	default:
-		payload, err = json.Marshal(v)
-		if err != nil {
-			return errs.InvalidArgument("Failed to marshal Pub/Sub message payload.").
-				Reason("PUBSUB_MARSHAL_FAILED").
-				FieldViolation("message", "payload must be JSON serializable", "INVALID_FORMAT").
-				Wrap(err)
-		}
-	}
-
-	if err := ps.client.Publish(ctx, channel, payload).Err(); err != nil {
-		return errs.Unavailable("Failed to publish message to channel.").
-			Reason("PUBSUB_PUBLISH_FAILED").
-			Meta("channel", channel).
-			Wrap(err)
-	}
-	return nil
-}
-
-// PublishBatch transmits multiple channel messages concurrently using a single Redis pipeline.
-func (ps *PubSub) PublishBatch(ctx context.Context, messages map[string]any) error {
+// Publish sends one payload per channel in a single pipeline.
+func (ps *PubSub) Publish(ctx context.Context, messages map[string][]byte) error {
 	if len(messages) == 0 {
 		return nil
 	}
 
-	_, err := ps.client.Pipelined(ctx, func(pipe goredis.Pipeliner) error {
-		for channel, message := range messages {
-			var payload []byte
-			var err error
-
-			switch v := message.(type) {
-			case string:
-				payload = []byte(v)
-			case []byte:
-				payload = v
-			default:
-				payload, err = json.Marshal(v)
-				if err != nil {
-					return err
-				}
-			}
-			pipe.Publish(ctx, channel, payload)
-		}
-		return nil
-	})
-
-	if err != nil {
-		return errs.Unavailable("Failed to batch publish messages to channels.").
-			Reason("PUBSUB_BATCH_PUBLISH_FAILED").
-			Wrap(err)
+	pipe := ps.client.Pipeline()
+	for channel, payload := range messages {
+		pipe.Publish(ctx, channel, payload)
 	}
-
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("redisx: publish: %w", err)
+	}
 	return nil
 }
 
-// Subscribe opens a subscription to one or more explicit Redis channels.
-func (ps *PubSub) Subscribe(ctx context.Context, channels ...string) (*Subscription, error) {
-	pb := ps.client.Subscribe(ctx, channels...)
-	return newSubscription(ctx, pb)
-}
-
-func newSubscription(ctx context.Context, pb *goredis.PubSub) (*Subscription, error) {
-	subCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	if _, err := pb.Receive(subCtx); err != nil {
+// Subscribe opens a subscription to channel and returns after Redis confirms it.
+func (ps *PubSub) Subscribe(ctx context.Context, channel string) (*Subscription, error) {
+	pb := ps.client.Subscribe(ctx, channel)
+	if _, err := pb.ReceiveTimeout(ctx, subscribeTimeout); err != nil {
 		_ = pb.Close()
-		return nil, errs.Unavailable("Failed to establish Redis Pub/Sub subscription.").
-			Reason("PUBSUB_SUBSCRIBE_FAILED").
-			Wrap(err)
+		return nil, fmt.Errorf("redisx: subscribe %s: %w", channel, err)
 	}
 
 	sub := &Subscription{
 		pubsub: pb,
-		ch:     make(chan Message, defaultChannelBuffer),
-		done:   make(chan struct{}),
+		ch:     make(chan Message, channelBuffer),
 	}
-
 	go sub.listen()
 	return sub, nil
 }
 
+// Subscription streams messages from a single Redis channel.
+type Subscription struct {
+	pubsub *redis.PubSub
+	ch     chan Message
+}
+
+// Channel returns the message stream; it closes after Close.
+func (s *Subscription) Channel() <-chan Message {
+	return s.ch
+}
+
+// Close closes the underlying Redis subscription.
+func (s *Subscription) Close() error {
+	return s.pubsub.Close()
+}
+
+// listen drains go-redis events and forwards normalized messages to s.ch.
+// It closes s.ch when the underlying pub/sub channel exits.
 func (s *Subscription) listen() {
 	defer close(s.ch)
 
-	for {
-		select {
-		case msg, ok := <-s.pubsub.Channel():
-			if !ok {
-				return
-			}
-
-			select {
-			case <-s.done:
-				return
-			default:
-			}
-
-			pubMsg := Message{
-				Channel: msg.Channel,
-				Payload: msg.Payload,
-			}
-
-			select {
-			case s.ch <- pubMsg:
-			case <-s.done:
-				return
-			default:
-				slog.Warn("pubsub channel buffer full, dropping message",
-					slog.String("channel", msg.Channel),
-				)
-			}
-
-		case <-s.done:
-			return
+	var gap bool
+	for v := range s.pubsub.ChannelWithSubscriptions() {
+		msg, ok := toMessage(v)
+		if !ok {
+			continue
 		}
+
+		msg.Gap = msg.Gap || gap
+		select {
+		case s.ch <- msg:
+			gap = false
+		default:
+			// Buffer full: drop this delivery and carry gap forward to the next send.
+			gap = true
+			slog.Warn("redisx: subscription buffer full, dropping message")
+		}
+	}
+}
+
+// toMessage normalizes go-redis pub/sub events into Message values.
+// Unsubscribe, pong, and unrecognized events return ok=false so callers ignore them.
+func toMessage(v any) (Message, bool) {
+	switch m := v.(type) {
+	case *redis.Message:
+		return Message{Payload: m.Payload}, true
+	case *redis.Subscription:
+		if m.Kind != "subscribe" {
+			return Message{}, false
+		}
+		return Message{Gap: true}, true
+	default:
+		return Message{}, false
 	}
 }

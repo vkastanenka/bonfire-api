@@ -4,12 +4,19 @@ import (
 	"bonfire-api/internal/appctx"
 	"bonfire-api/internal/errs"
 	"bonfire-api/internal/httpio"
-	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+)
+
+var (
+	ErrTicketInvalid = errs.InvalidArgument("TICKET_FORMAT_INVALID", "Invalid ticket format.").
+				WithDetails(errs.NewBadRequest(errs.NewFieldViolation(
+			"ticket", "Invalid ticket.", "INVALID_TICKET",
+		)))
+	ErrWSUpgradeFailed = errs.Internal("WS_UPGRADE_FAILED", "Websocket connection upgrade failed.")
 )
 
 var upgrader = websocket.Upgrader{
@@ -20,24 +27,26 @@ var upgrader = websocket.Upgrader{
 type Handler struct {
 	hub     *Hub
 	service *Service
+	res     httpio.ErrorResponder
 	bind    *httpio.Bind
 }
 
 // NewHandler initializes and returns a new gateway Handler instance.
-func NewHandler(hub *Hub, service *Service, bind *httpio.Bind) *Handler {
+func NewHandler(hub *Hub, service *Service, res httpio.ErrorResponder, bind *httpio.Bind) *Handler {
 	return &Handler{
 		hub:     hub,
 		service: service,
+		res:     res,
 		bind:    bind,
 	}
 }
 
 func (h *Handler) RegisterPublicRoutes(r chi.Router) {
-	r.Get("/gateway/ws", httpio.ToHTTPErr(h.ServeWS))
+	r.Get("/gateway/ws", h.res.HandlerFunc(h.ServeWS))
 }
 
 func (h *Handler) RegisterAuthenticatedRoutes(r chi.Router) {
-	r.Post("/gateway/ticket", httpio.ToHTTPErr(h.PrintTicket))
+	r.Post("/gateway/ticket", h.res.HandlerFunc(h.PrintTicket))
 }
 
 type PrintTicketResponse struct {
@@ -78,7 +87,7 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 
 	ticket, err := uuid.Parse(query.Ticket)
 	if err != nil {
-		return ErrTicketInvalid().Wrap(err)
+		return ErrTicketInvalid.WithCause(err)
 	}
 
 	presence, err := ParsePresenceString(query.Presence)
@@ -93,10 +102,10 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		return errs.Internal("Websocket connection upgrade failed.").Wrap(err)
+		return ErrWSUpgradeFailed.WithCause(err)
 	}
 
-	client := NewClient(context.Background(), userID, sessionID, h.hub, conn)
+	client := h.hub.NewClient(userID, sessionID, conn)
 	h.hub.RegisterClient(client, presence)
 	client.StartPumps()
 

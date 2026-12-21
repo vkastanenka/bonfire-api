@@ -1,15 +1,24 @@
 package gateway
 
 import (
-	"bonfire-api/internal/redis"
+	"bonfire-api/internal/redisx"
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 )
 
-func EventsPubSubChannel(id uuid.UUID) string {
-	return "gateway:" + id.String() + ":events"
+const (
+	sweepBatchSize   = 100
+	sweepConcurrency = 10
+	sweepLease       = 30 * time.Second
+)
+
+// EventsChannel returns the pub/sub channel for a hub's events.
+func EventsChannel(hubID uuid.UUID) string {
+	return "gateway:hub:" + hubID.String() + ":events:v1"
 }
 
 type Service struct {
@@ -52,87 +61,53 @@ func (s *Service) PunchTicket(ctx context.Context, id uuid.UUID) (uuid.UUID, uui
 	return s.cache.PunchTicket(ctx, id)
 }
 
-func (s *Service) SubscribeToEvents(ctx context.Context, hubID uuid.UUID) (*redis.Subscription, error) {
-	eventsChannel := EventsPubSubChannel(hubID)
-
-	sub, err := s.pubsub.Subscribe(ctx, eventsChannel)
-	if err != nil {
-		return nil, err
-	}
-
-	return sub, nil
+// SubscribeToEvents subscribes to the hub's event channel.
+func (s *Service) SubscribeToEvents(ctx context.Context, hubID uuid.UUID) (*redisx.Subscription, error) {
+	return s.pubsub.Subscribe(ctx, EventsChannel(hubID))
 }
 
+// RegisterClient records the session's route and presence.
 func (s *Service) RegisterClient(
 	ctx context.Context,
 	hubID, userID, sessionID uuid.UUID,
 	p Presence,
-) error {
-	wasOffline, err := s.cache.RegisterClient(ctx, hubID, userID, sessionID, p)
-	if err != nil {
-		return err
-	}
-
-	// in Service.RegisterClient, after the cache call:
-	if res.Change.Previous.Visible() != res.Change.Current.Visible() {
-		// broadcast res.Change.Current.Visible() to friends
-	}
-	if res.ReplacedHub != uuid.Nil {
-		// publish a close directive (session replaced) to res.ReplacedHub
-	}
-
-	if wasOffline {
-		friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
-		if err != nil {
-			return err
-		}
-
-		if len(friendIDs) == 0 {
-			return nil
-		}
-
-		payload := EventUserPresenceUpdatedPayload{
-			UserID:   userID.String(),
-			Presence: p.String(),
-		}
-
-		broadcastErr := s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload)
-		if broadcastErr != nil {
-			slog.ErrorContext(ctx, "failed to broadcast presence update on register", "user_id", userID, "error", broadcastErr)
-		}
-	}
-
-	return nil
+) (RegisterClientResult, error) {
+	return s.cache.RegisterClient(ctx, hubID, userID, sessionID, p)
 }
 
-func (s *Service) UnregisterClient(ctx context.Context, hubID, userID, sessionID uuid.UUID) error {
-	wentOffline, err := s.cache.UnregisterClient(ctx, hubID, userID, sessionID)
+// AnnounceRegistration closes a replaced connection and notifies friends of visible changes.
+func (s *Service) AnnounceRegistration(ctx context.Context, userID, sessionID uuid.UUID, res RegisterClientResult) {
+	if res.PrevHubID != uuid.Nil {
+		if err := s.broadcaster.CloseSession(ctx, res.PrevHubID, sessionID,
+			closeCodeSessionReplaced, "session replaced"); err != nil {
+			slog.ErrorContext(ctx, "failed to close replaced session", "user_id", userID, "error", err)
+		}
+	}
+
+	current := res.NewPresence.Public()
+	if res.PrevPresence.Public() == current {
+		return
+	}
+
+	// TODO: Figure out friends / members logic
+	friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
 	if err != nil {
-		return err
+		slog.ErrorContext(ctx, "failed to load friends", "user_id", userID, "error", err)
+		return
+	}
+	if len(friendIDs) == 0 {
+		return
 	}
 
-	if wentOffline {
-		friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
-		if err != nil {
-			return err
-		}
-
-		if len(friendIDs) == 0 {
-			return nil
-		}
-
-		payload := EventUserPresenceUpdatedPayload{
-			UserID:   userID.String(),
-			Presence: PresenceOffline.String(),
-		}
-
-		broadcastErr := s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload)
-		if broadcastErr != nil {
-			slog.ErrorContext(ctx, "failed to broadcast presence update on unregister", "user_id", userID, "error", broadcastErr)
-		}
+	payload := EventUserPresenceUpdatedPayload{UserID: userID.String(), Presence: current.String()}
+	if err := s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload); err != nil {
+		slog.ErrorContext(ctx, "failed to broadcast presence", "user_id", userID, "error", err)
 	}
+}
 
-	return nil
+// UnregisterClient removes the session's route; the sweeper handles going offline.
+func (s *Service) UnregisterClient(ctx context.Context, hubID, userID, sessionID uuid.UUID) error {
+	return s.cache.UnregisterClient(ctx, hubID, userID, sessionID)
 }
 
 func (s *Service) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, clientRefs []ClientRef) error {
@@ -141,4 +116,53 @@ func (s *Service) RemoveBatchClients(ctx context.Context, hubID uuid.UUID, clien
 
 func (s *Service) Heartbeat(ctx context.Context, hubID uuid.UUID, entries []HeartbeatEntry) []HeartbeatOutcome {
 	return s.cache.Heartbeat(ctx, hubID, entries)
+}
+
+// SweepPresence processes due offline checks until the backlog is drained.
+func (s *Service) SweepPresence(ctx context.Context) error {
+	for ctx.Err() == nil {
+		ids, lease, err := s.cache.ClaimDue(ctx, sweepBatchSize, sweepLease)
+		if err != nil {
+			return err
+		}
+
+		var g errgroup.Group
+		g.SetLimit(sweepConcurrency)
+		for _, id := range ids {
+			g.Go(func() error {
+				// Failures stay in the set and retry after the lease.
+				if err := s.sweepUser(ctx, id); err != nil {
+					slog.WarnContext(ctx, "presence sweep failed", "user_id", id, "error", err)
+				} else if err := s.cache.AckDue(ctx, id, lease); err != nil {
+					slog.WarnContext(ctx, "presence ack failed", "user_id", id, "error", err)
+				}
+				return nil
+			})
+		}
+		_ = g.Wait()
+
+		if len(ids) < sweepBatchSize {
+			break
+		}
+	}
+	return nil
+}
+func (s *Service) sweepUser(ctx context.Context, id string) error {
+	userID, err := uuid.Parse(id)
+	if err != nil {
+		return nil // Unusable entry: let it be removed.
+	}
+
+	offline, err := s.cache.ExpirePresence(ctx, userID)
+	if err != nil || !offline {
+		return err
+	}
+
+	friendIDs, _, err := s.relationCache.GetFriendChannels(ctx, userID)
+	if err != nil || len(friendIDs) == 0 {
+		return err
+	}
+
+	return s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated,
+		EventUserPresenceUpdatedPayload{UserID: id, Presence: PresenceOffline.String()})
 }

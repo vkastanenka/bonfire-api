@@ -104,7 +104,6 @@ var (
 //   - writePump: the only goroutine that writes data/ping frames
 //   - readPump: reads, validates, rate limits and enqueues inbound frames
 //   - handlerWorker: runs handlers one at a time, preserving frame order
-//   - heartbeatLoop: refreshes the shared cache registration
 //
 // The outbound queue (send) is never closed. Producers use Enqueue.
 type Client struct {
@@ -139,9 +138,8 @@ type inboundFrame struct {
 
 // ErrorPayload is the data of an ERROR frame.
 type ErrorPayload struct {
-	ForType   string    `json:"for,omitempty"`
-	RequestID string    `json:"id,omitempty"`
-	Error     ErrorBody `json:"error"`
+	ForType string    `json:"for,omitempty"`
+	Error   ErrorBody `json:"error"`
 }
 
 type ErrorBody struct {
@@ -544,14 +542,13 @@ func (c *Client) executeHandler(frame inboundFrame) {
 func (c *Client) sendError(req Message, err error) {
 	s := c.hub.errFormatter.Format(errs.From(err), "")
 	data, mErr := json.Marshal(ErrorPayload{
-		ForType:   req.Type,
-		RequestID: req.RequestID,
-		Error:     ErrorBody{Status: s.Code.String(), Message: s.Message, Details: s.Details},
+		ForType: req.Type,
+		Error:   ErrorBody{Status: s.Code.String(), Message: s.Message, Details: s.Details},
 	})
 	if mErr != nil {
 		return
 	}
-	frame, mErr := json.Marshal(Message{Type: MessageTypeError, Data: data})
+	frame, mErr := json.Marshal(Message{Type: MessageTypeError, Data: data, RequestID: req.RequestID})
 	if mErr != nil {
 		return
 	}

@@ -26,11 +26,12 @@ func newHeartbeatHandler(hub *Hub, b *Broadcaster) MessageHandler {
 		hbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 
-		if err := hub.service.Heartbeat(hbCtx, hub.id, []HeartbeatEntry{{UserID: c.UserID, SessionID: c.SessionID}}); err != nil {
+		o := hub.service.Heartbeat(hbCtx, hub.id, []HeartbeatEntry{{UserID: c.UserID, SessionID: c.SessionID}})[0]
+		if o.Err != nil {
 			slog.WarnContext(ctx, "failed to extend user cache ttl on client heartbeat",
 				"user_id", c.UserID,
 				"session_id", c.SessionID,
-				"error", err,
+				"error", o.Err,
 			)
 		}
 

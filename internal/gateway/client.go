@@ -33,6 +33,9 @@ const (
 	// Maximum size allowed for message request ids.
 	maxRequestIDLength = 64
 
+	// Maximum size allowed for message types.
+	maxTypeLength = 128
+
 	// Capacity of the client outbound queue. A full queue marks the
 	// client as a slow consumer and closes it.
 	sendBufferLength = 256
@@ -51,7 +54,7 @@ const (
 	// connection down.
 	closeWriteWait = time.Second
 
-	// Malformed or unknown frames tolerated before the connection is closed.
+	// Number of invalid frames at which the connection is closed.
 	maxProtocolStrikes = 10
 
 	// A close frame's payload is at most 125 bytes, 2 of which hold the code.
@@ -102,7 +105,7 @@ type client struct {
 	wg         sync.WaitGroup // Tracks all goroutines launched by startPumps.
 
 	done    chan struct{} // Closed when all goroutines have finished exiting.
-	strikes int           // Counts malformed or invalid frames.
+	strikes int           // Counts invalid frames; accessed only by readPump.
 
 	log *slog.Logger // Tags every record with the connection's IDs.
 }
@@ -126,7 +129,7 @@ type errorBody struct {
 	Details []errs.Detail `json:"details,omitempty"`
 }
 
-// newClient initializes a client with a cancellation context derived from hub/caller ctx.
+// newClient returns a ws client whose context is derived from ctx.
 func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *client {
 	clientCtx, cancel := context.WithCancel(ctx)
 	id := uuid.New()
@@ -212,8 +215,8 @@ func (c *client) closeWith(code int, reason string) {
 	})
 }
 
-// enqueue queues a frame for delivery. It returns false if the frame was dropped.
-// A full queue closes the client with a try again later code.
+// enqueue queues a frame without blocking. It returns false if the frame was
+// dropped. A full queue closes the client with 1013 (try again later).
 func (c *client) enqueue(msg []byte) bool {
 	if c.closing.Load() {
 		return false
@@ -251,6 +254,7 @@ func (c *client) readPump() {
 			return
 		}
 
+		// Any inbound frame proves the peer is alive, not just pongs.
 		if err := c.conn.SetReadDeadline(time.Now().Add(pongWait)); err != nil {
 			c.logIOError("failed to refresh read deadline", err)
 			return
@@ -282,7 +286,11 @@ func (c *client) dispatch(raw []byte) bool {
 	}
 
 	if len(msg.RequestID) > maxRequestIDLength {
-		return c.strike(Message{Type: msg.Type}, errInvalidRequestID)
+		return c.strike(Message{}, errInvalidRequestID)
+	}
+
+	if len(msg.Type) > maxTypeLength {
+		return c.strike(Message{RequestID: msg.RequestID}, errUnknownType)
 	}
 
 	if msg.Type == "" {
@@ -322,7 +330,7 @@ func (c *client) strike(req Message, err error) bool {
 	return true
 }
 
-// writePump writes data and ping frames.
+// writePump is the only goroutine that writes data and ping frames.
 func (c *client) writePump() {
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
@@ -393,6 +401,7 @@ func (c *client) executeHandler(frame inboundFrame) {
 		}
 	}()
 
+	// Detached from c.ctx so a disconnect doesn't abort a write halfway.
 	execCtx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), handlerTimeout)
 	defer cancel()
 
@@ -460,8 +469,8 @@ func (c *client) logReadError(err error) {
 	)
 }
 
-// goSafe runs fn on a tracked goroutine. A panic is logged and closes the with CloseInternalServerErr.
-// Cleanup, if non-nil, runs after fn returns or panics.
+// goSafe runs fn on a tracked goroutine. A panic is logged and closes the
+// connection with 1011. cleanup, if non-nil, runs after fn returns or panics.
 func (c *client) goSafe(name string, fn, cleanup func()) {
 	go func() {
 		defer c.wg.Done()

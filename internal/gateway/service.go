@@ -43,25 +43,6 @@ func NewService(
 	}
 }
 
-type PrintTicketParams struct {
-	UserID    uuid.UUID
-	SessionID uuid.UUID
-}
-
-func (s *Service) PrintTicket(ctx context.Context, p PrintTicketParams) (uuid.UUID, error) {
-	ticket := uuid.New()
-
-	if err := s.cache.PrintTicket(ctx, ticket, p.UserID, p.SessionID); err != nil {
-		return uuid.UUID{}, err
-	}
-
-	return ticket, nil
-}
-
-func (s *Service) PunchTicket(ctx context.Context, id uuid.UUID) (uuid.UUID, uuid.UUID, error) {
-	return s.cache.PunchTicket(ctx, id)
-}
-
 // SubscribeToEvents subscribes to the hub's event channel.
 func (s *Service) SubscribeToEvents(ctx context.Context, hubID uuid.UUID) (*redisx.Subscription, error) {
 	return s.pubsub.Subscribe(ctx, EventsChannel(hubID))

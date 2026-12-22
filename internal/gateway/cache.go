@@ -15,27 +15,15 @@ import (
 )
 
 const (
-	// uuidSize is the byte length of a serialized UUID.
-	uuidSize = 16
-	// ticketPayloadSize is the binary layout of a stored ticket: 16-byte userID
-	// followed by 16-byte sessionID.
-	ticketPayloadSize = uuidSize * 2
 	// presenceGracePeriod buffers offline checks so brief reloads or reconnects
 	// do not cause presence flicker.
 	presenceGracePeriod = 10 * time.Second
 )
 
 const (
-	TicketCacheTTL   = 30 * time.Second
 	ConnCacheTTL     = 90 * time.Second
 	PresenceCacheTTL = 3 * time.Minute
 )
-
-// TicketKey returns the Redis key for a single-use WebSocket upgrade ticket.
-// Stores: STRING containing a 32-byte binary payload (16-byte userID + 16-byte sessionID).
-func TicketKey(tid uuid.UUID) string {
-	return "gateway:ticket:" + tid.String() + ":v1"
-}
 
 // ConnKey returns the Redis key for a user's active WebSocket routing map.
 // Stores: HASH mapping sessionID -> hubID with a per-field TTL (HEXPIRE).
@@ -66,36 +54,6 @@ type Cache struct {
 // NewCache constructs a Cache backed by client.
 func NewCache(client redis.Cmdable) *Cache {
 	return &Cache{client: client}
-}
-
-// PrintTicket stores a single-use websocket ticket that binds ticketID to the
-// given user and session for TicketCacheTTL.
-func (c *Cache) PrintTicket(ctx context.Context, ticketID, userID, sessionID uuid.UUID) error {
-	var payload [ticketPayloadSize]byte
-	copy(payload[:uuidSize], userID[:])
-	copy(payload[uuidSize:], sessionID[:])
-
-	if err := c.client.Set(ctx, TicketKey(ticketID), payload[:], TicketCacheTTL).Err(); err != nil {
-		return redisx.MapError(err)
-	}
-	return nil
-}
-
-// PunchTicket atomically redeems and deletes a ticket, so it can be used only
-// once even under concurrent attempts.
-func (c *Cache) PunchTicket(ctx context.Context, id uuid.UUID) (userID, sessionID uuid.UUID, err error) {
-	val, err := c.client.GetDel(ctx, TicketKey(id)).Bytes()
-	if err != nil {
-		return uuid.Nil, uuid.Nil, redisx.MapError(err)
-	}
-	if len(val) != ticketPayloadSize {
-		return uuid.Nil, uuid.Nil, redisx.ErrCorrupted.WithCause(
-			fmt.Errorf("ticket payload is %d bytes, want %d", len(val), ticketPayloadSize))
-	}
-
-	copy(userID[:], val[:uuidSize])
-	copy(sessionID[:], val[uuidSize:])
-	return userID, sessionID, nil
 }
 
 // registerClientScript maps the session to its hub with a per-field TTL and

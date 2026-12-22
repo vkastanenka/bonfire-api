@@ -62,7 +62,7 @@ const (
 var ErrHubClosed = errors.New("gateway: hub is closed")
 
 type clientRegistration struct {
-	Client   *Client
+	Client   *client
 	Presence Presence
 }
 
@@ -91,7 +91,7 @@ type Hub struct {
 	id uuid.UUID
 
 	registerCh   chan clientRegistration
-	unregisterCh chan *Client
+	unregisterCh chan *client
 
 	done    chan struct{}
 	subDone chan struct{}
@@ -100,7 +100,7 @@ type Hub struct {
 	hubCtx    context.Context
 	hubCancel context.CancelFunc
 
-	clients  map[uuid.UUID]*Client
+	clients  map[uuid.UUID]*client
 	handlers map[string]MessageHandler
 	mu       sync.RWMutex
 
@@ -113,12 +113,12 @@ func NewHub(service *Service) *Hub {
 	return &Hub{
 		id:           uuid.New(),
 		registerCh:   make(chan clientRegistration, registrationBufferLength),
-		unregisterCh: make(chan *Client, registrationBufferLength),
+		unregisterCh: make(chan *client, registrationBufferLength),
 		done:         make(chan struct{}),
 		subDone:      make(chan struct{}),
 		hubCtx:       hubCtx,
 		hubCancel:    hubCancel,
-		clients:      make(map[uuid.UUID]*Client),
+		clients:      make(map[uuid.UUID]*client),
 		handlers:     make(map[string]MessageHandler),
 		service:      service,
 	}
@@ -126,17 +126,17 @@ func NewHub(service *Service) *Hub {
 
 // NewClient builds a Client whose lifetime is tied to the hub, not
 // the HTTP request that upgraded the connection.
-func (h *Hub) NewClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *Client {
+func (h *Hub) NewClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
 	return newClient(h.hubCtx, userID, sessionID, h, conn)
 }
 
 // RegisterClient queues client for registration. If the hub has stopped, the
 // client is closed and ErrHubClosed is returned, so callers never leak a live
 // socket or block forever.
-func (h *Hub) RegisterClient(client *Client, presence Presence) error {
+func (h *Hub) RegisterClient(client *client, presence Presence) error {
 	select {
 	case <-h.done:
-		client.CloseWith(websocket.CloseGoingAway, "server shutting down")
+		client.closeWith(websocket.CloseGoingAway, "server shutting down")
 		return ErrHubClosed
 	default:
 	}
@@ -145,14 +145,14 @@ func (h *Hub) RegisterClient(client *Client, presence Presence) error {
 	case h.registerCh <- clientRegistration{Client: client, Presence: presence}:
 		return nil
 	case <-h.done:
-		client.CloseWith(websocket.CloseGoingAway, "server shutting down")
+		client.closeWith(websocket.CloseGoingAway, "server shutting down")
 		return ErrHubClosed
 	}
 }
 
 // UnregisterClient queues client for removal. After shutdown begins it is a
 // no-op, because shutdown removes every client itself.
-func (h *Hub) UnregisterClient(client *Client) {
+func (h *Hub) UnregisterClient(client *client) {
 	select {
 	case h.unregisterCh <- client:
 	case <-h.done:
@@ -177,14 +177,14 @@ func (h *Hub) GetHandler(msgType string) (MessageHandler, bool) {
 
 func (h *Hub) heartbeat(ctx context.Context) {
 	h.mu.RLock()
-	clients := make([]*Client, 0, len(h.clients))
+	clients := make([]*client, 0, len(h.clients))
 	entries := make([]HeartbeatEntry, 0, len(h.clients))
 	for _, c := range h.clients {
 		if !c.registered.Load() {
 			continue
 		}
 		clients = append(clients, c)
-		entries = append(entries, HeartbeatEntry{UserID: c.UserID, SessionID: c.SessionID})
+		entries = append(entries, HeartbeatEntry{UserID: c.userID, SessionID: c.sessionID})
 	}
 	h.mu.RUnlock()
 
@@ -206,10 +206,10 @@ func (h *Hub) heartbeat(ctx context.Context) {
 			}
 		case o.Status == HeartbeatLost:
 			lost++
-			go clients[i].CloseWith(closeCodeResync, "resync")
+			go clients[i].closeWith(closeCodeResync, "resync")
 		case o.Status == HeartbeatReplaced:
 			replaced++
-			go clients[i].CloseWith(closeCodeSessionReplaced, "session replaced")
+			go clients[i].closeWith(closeCodeSessionReplaced, "session replaced")
 		}
 	}
 
@@ -360,7 +360,7 @@ func (h *Hub) resyncAll() {
 
 	for _, c := range h.clients {
 		time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
-			c.CloseWith(closeCodeResync, "resync")
+			c.closeWith(closeCodeResync, "resync")
 		})
 	}
 }
@@ -404,11 +404,11 @@ func (h *Hub) writeEvent(ctx context.Context, payload string) {
 		if event.Close != nil {
 			// CloseWith may block briefly writing the close frame; do not hold
 			// up the fan-out loop.
-			go client.CloseWith(sanitizeCloseCode(event.Close.Code), event.Close.Reason)
+			go client.closeWith(sanitizeCloseCode(event.Close.Code), event.Close.Reason)
 			continue
 		}
 
-		client.Enqueue(event.Message)
+		client.enqueue(event.Message)
 	}
 }
 
@@ -434,7 +434,7 @@ func sanitizeCloseCode(code int) int {
 // Registration
 // ---------------------------------------------------------------------------
 
-func (h *Hub) registerClient(ctx context.Context, client *Client, presence Presence) {
+func (h *Hub) registerClient(ctx context.Context, client *client, presence Presence) {
 	if client.ctx.Err() != nil {
 		return
 	}
@@ -444,11 +444,11 @@ func (h *Hub) registerClient(ctx context.Context, client *Client, presence Prese
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 	defer cancel()
 
-	res, err := h.service.RegisterClient(reqCtx, h.id, client.UserID, client.SessionID, presence)
+	res, err := h.service.RegisterClient(reqCtx, h.id, client.userID, client.sessionID, presence)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to register connection",
-			"user_id", client.UserID, "session_id", client.SessionID, "error", err)
-		go client.CloseWith(closeCodeResync, "resync")
+			"user_id", client.userID, "session_id", client.sessionID, "error", err)
+		go client.closeWith(closeCodeResync, "resync")
 		return
 	}
 	client.registered.Store(true)
@@ -456,66 +456,66 @@ func (h *Hub) registerClient(ctx context.Context, client *Client, presence Prese
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 		defer cancel()
-		h.service.AnnounceRegistration(ctx, client.UserID, client.SessionID, res)
+		h.service.AnnounceRegistration(ctx, client.userID, client.sessionID, res)
 	}()
 
 	slog.InfoContext(ctx, "client connected to gateway hub",
-		"hub_id", h.id, "user_id", client.UserID,
-		"session_id", client.SessionID, "client_id", client.ID)
+		"hub_id", h.id, "user_id", client.userID,
+		"session_id", client.sessionID, "client_id", client.id)
 }
 
 // setClient stores client under its session ID. A previous connection for the
 // same session on this hub is closed asynchronously (its close frame write can
 // block, and this runs on the hub loop).
-func (h *Hub) setClient(client *Client) {
+func (h *Hub) setClient(client *client) {
 	h.mu.Lock()
-	old, exists := h.clients[client.SessionID]
-	h.clients[client.SessionID] = client
+	old, exists := h.clients[client.sessionID]
+	h.clients[client.sessionID] = client
 	h.mu.Unlock()
 
 	if exists && old != client {
-		go old.CloseWith(closeCodeSessionReplaced, "session replaced")
+		go old.closeWith(closeCodeSessionReplaced, "session replaced")
 	}
 }
 
-func (h *Hub) unregisterClient(ctx context.Context, client *Client) {
+func (h *Hub) unregisterClient(ctx context.Context, client *client) {
 	// Identity check: a connection replaced by a newer one for the same
 	// session must not touch the cache, or it would erase the new registration.
 	if removed := h.unsetClient(client); !removed {
 		return
 	}
 
-	client.Close()
+	client.close()
 
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 	defer cancel()
 
-	if err := h.service.UnregisterClient(reqCtx, h.id, client.UserID, client.SessionID); err != nil {
+	if err := h.service.UnregisterClient(reqCtx, h.id, client.userID, client.sessionID); err != nil {
 		slog.ErrorContext(ctx, "failed to untrack user connection",
-			"user_id", client.UserID,
-			"session_id", client.SessionID,
+			"user_id", client.userID,
+			"session_id", client.sessionID,
 			"error", err,
 		)
 	}
 
 	slog.InfoContext(ctx, "client disconnected from gateway",
 		"node_id", h.id,
-		"user_id", client.UserID,
-		"session_id", client.SessionID,
-		"client_id", client.ID,
+		"user_id", client.userID,
+		"session_id", client.sessionID,
+		"client_id", client.id,
 	)
 }
 
-func (h *Hub) unsetClient(client *Client) bool {
+func (h *Hub) unsetClient(client *client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	current, exists := h.clients[client.SessionID]
+	current, exists := h.clients[client.sessionID]
 	if !exists || current != client {
 		return false
 	}
 
-	delete(h.clients, client.SessionID)
+	delete(h.clients, client.sessionID)
 	return true
 }
 
@@ -548,7 +548,7 @@ func (h *Hub) shutdown() {
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, clientWaitTimeout)
 	for _, c := range clients {
-		c.Wait(waitCtx)
+		c.wait(waitCtx)
 	}
 	waitCancel()
 
@@ -559,8 +559,8 @@ func (h *Hub) shutdown() {
 
 // drainPending removes clients that were queued for registration but never
 // processed.
-func (h *Hub) drainPending() []*Client {
-	var pending []*Client
+func (h *Hub) drainPending() []*client {
+	var pending []*client
 	for {
 		select {
 		case reg := <-h.registerCh:
@@ -572,41 +572,41 @@ func (h *Hub) drainPending() []*Client {
 }
 
 // takeClients empties the registry and returns what it held.
-func (h *Hub) takeClients() []*Client {
+func (h *Hub) takeClients() []*client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	clients := make([]*Client, 0, len(h.clients))
+	clients := make([]*client, 0, len(h.clients))
 	for _, c := range h.clients {
 		clients = append(clients, c)
 	}
-	h.clients = make(map[uuid.UUID]*Client)
+	h.clients = make(map[uuid.UUID]*client)
 
 	return clients
 }
 
 // closeAll closes clients concurrently so a few unresponsive peers cannot
 // consume the shutdown budget one close-frame timeout at a time.
-func closeAll(clients []*Client, code int, reason string) {
+func closeAll(clients []*client, code int, reason string) {
 	var wg sync.WaitGroup
 	for _, c := range clients {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.CloseWith(code, reason)
+			c.closeWith(code, reason)
 		}()
 	}
 	wg.Wait()
 }
 
-func (h *Hub) clearCache(ctx context.Context, clients []*Client) {
+func (h *Hub) clearCache(ctx context.Context, clients []*client) {
 	if len(clients) == 0 {
 		return
 	}
 
 	refs := make([]ClientRef, len(clients))
 	for i, c := range clients {
-		refs[i] = ClientRef{UserID: c.UserID, SessionID: c.SessionID}
+		refs[i] = ClientRef{UserID: c.userID, SessionID: c.sessionID}
 	}
 
 	if err := h.service.RemoveBatchClients(ctx, h.id, refs); err != nil {

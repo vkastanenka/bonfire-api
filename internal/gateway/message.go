@@ -31,14 +31,14 @@ type Message struct {
 }
 
 // MessageHandler is the raw frame handler stored in Hub.handlers.
-type MessageHandler func(ctx context.Context, client *Client, msg Message) error
+type MessageHandler func(ctx context.Context, client *client, msg Message) error
 
 // TypedMessageHandler processes strongly typed gateway payloads with client context.
 type TypedMessageHandler[T any] func(ctx context.Context, client ClientContext, payload T) error
 
 // BindMessageHandler adapts a TypedMessageHandler into a MessageHandler.
 func BindMessageHandler[T any](fn TypedMessageHandler[T]) MessageHandler {
-	return func(ctx context.Context, client *Client, msg Message) error {
+	return func(ctx context.Context, client *client, msg Message) error {
 		var payload T
 		if len(msg.Data) > 0 && !bytes.Equal(msg.Data, []byte("null")) {
 			if err := json.Unmarshal(msg.Data, &payload); err != nil {
@@ -47,8 +47,8 @@ func BindMessageHandler[T any](fn TypedMessageHandler[T]) MessageHandler {
 		}
 
 		return fn(ctx, ClientContext{
-			UserID:    client.UserID,
-			SessionID: client.SessionID,
+			UserID:    client.userID,
+			SessionID: client.sessionID,
 			RequestID: msg.RequestID,
 		}, payload)
 	}

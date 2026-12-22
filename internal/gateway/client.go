@@ -44,7 +44,7 @@ const (
 	// Capacity of the inbound queue which absorbs one full burst.
 	inboundBufferLength = inboundBurst
 
-	// Timeout for a singlemessage handler.
+	// Timeout for a single message handler.
 	handlerTimeout = 5 * time.Second
 
 	// How long closeWith waits to deliver the close frame before tearing the
@@ -56,10 +56,10 @@ const (
 
 	// A close frame's payload is at most 125 bytes, 2 of which hold the code.
 	maxCloseReasonLength = 123
-)
 
-// messageTypeError is the frame type used to report problems back to a peer.
-const messageTypeError = "ERROR"
+	// Frame type used to report problems back to a peer.
+	messageTypeError = "ERROR"
+)
 
 var (
 	// errInvalidRequestID means an inbound frame's request ID exceeds maxRequestIDLength.
@@ -98,13 +98,13 @@ type client struct {
 	started    atomic.Bool    // Set by startPumps; makes repeat calls no-ops.
 	registered atomic.Bool    // Set once registration succeeds; gates heartbeats.
 	closeOnce  sync.Once      // Runs closeWith's teardown once.
-	closing    atomic.Bool    // Set when close begins; Enqueue then drops frames.
+	closing    atomic.Bool    // Set when close begins; enqueue then drops frames.
 	wg         sync.WaitGroup // Tracks all goroutines launched by startPumps.
 
 	done    chan struct{} // Closed when all goroutines have finished exiting.
 	strikes int           // Counts malformed or invalid frames.
 
-	log *slog.Logger // Tags every record with the connection's IDs
+	log *slog.Logger // Tags every record with the connection's IDs.
 }
 
 // inboundFrame is a validated inbound message with its resolved handler.
@@ -126,7 +126,7 @@ type errorBody struct {
 	Details []errs.Detail `json:"details,omitempty"`
 }
 
-// newClient initializes a Client with a cancellation context that should come from the hub.
+// newClient initializes a client with a cancellation context derived from hub/caller ctx.
 func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *client {
 	clientCtx, cancel := context.WithCancel(ctx)
 	id := uuid.New()
@@ -151,22 +151,37 @@ func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn 
 	}
 }
 
-// enqueue queues a frame for delivery. It returns false if the frame was dropped.
-// A full queue closes the client with a try again later code.
-func (c *client) enqueue(msg []byte) bool {
-	if c.closing.Load() {
-		return false
+// startPumps launches the background goroutines for the connection. It is a
+// no-op if called more than once.
+func (c *client) startPumps() {
+	if !c.started.CompareAndSwap(false, true) {
+		return
+	}
+
+	c.wg.Add(3)
+	c.goSafe("write pump", c.writePump, c.close)
+	c.goSafe("read pump", c.readPump, func() {
+		c.close()
+		c.hub.UnregisterClient(c)
+	})
+	c.goSafe("handler worker", c.handlerWorker, nil)
+
+	go func() {
+		c.wg.Wait()
+		close(c.done)
+	}()
+}
+
+// wait blocks until every goroutine started by startPumps has exited or ctx
+// is done. It returns immediately if the pumps were never started.
+func (c *client) wait(ctx context.Context) {
+	if !c.started.Load() {
+		return
 	}
 
 	select {
-	case c.send <- msg:
-		return true
-	default:
-		if c.closing.CompareAndSwap(false, true) {
-			c.log.WarnContext(c.ctx, "closing slow websocket consumer")
-			go c.closeWith(websocket.CloseTryAgainLater, "slow consumer")
-		}
-		return false
+	case <-c.done:
+	case <-ctx.Done():
 	}
 }
 
@@ -197,99 +212,23 @@ func (c *client) closeWith(code int, reason string) {
 	})
 }
 
-// startPumps launches the background goroutines for the connection. It is a
-// no-op if called more than once.
-func (c *client) startPumps() {
-	if !c.started.CompareAndSwap(false, true) {
-		return
-	}
-
-	c.wg.Add(3)
-	c.goSafe("write pump", c.writePump, c.close)
-	c.goSafe("read pump", c.readPump, func() {
-		c.close()
-		c.hub.UnregisterClient(c)
-	})
-	c.goSafe("handler worker", c.handlerWorker, nil)
-
-	go func() {
-		c.wg.Wait()
-		close(c.done)
-	}()
-}
-
-// goSafe runs fn on a tracked goroutine. A panic is logged and closes the with CloseInternalServerErr.
-// Cleanup, if non-nil, runs after fn returns or panics.
-func (c *client) goSafe(name string, fn, cleanup func()) {
-	go func() {
-		defer c.wg.Done()
-		defer func() {
-			if r := recover(); r != nil {
-				c.log.ErrorContext(c.ctx, "recovered panic in websocket goroutine",
-					"goroutine", name,
-					"panic", r,
-					"stack", string(debug.Stack()),
-				)
-				c.closeWith(websocket.CloseInternalServerErr, "internal error")
-			}
-			if cleanup != nil {
-				cleanup()
-			}
-		}()
-
-		fn()
-	}()
-}
-
-// wait blocks until every goroutine started by startPumps has exited or ctx
-// is done. It returns immediately if the pumps were never started.
-func (c *client) wait(ctx context.Context) {
-	if !c.started.Load() {
-		return
+// enqueue queues a frame for delivery. It returns false if the frame was dropped.
+// A full queue closes the client with a try again later code.
+func (c *client) enqueue(msg []byte) bool {
+	if c.closing.Load() {
+		return false
 	}
 
 	select {
-	case <-c.done:
-	case <-ctx.Done():
-	}
-}
-
-// writePump writes data and ping frames.
-func (c *client) writePump() {
-	ticker := time.NewTicker(pingInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
-
-		case msg := <-c.send:
-			if err := c.write(websocket.TextMessage, msg); err != nil {
-				return
-			}
-
-		case <-ticker.C:
-			if err := c.write(websocket.PingMessage, nil); err != nil {
-				return
-			}
+	case c.send <- msg:
+		return true
+	default:
+		if c.closing.CompareAndSwap(false, true) {
+			c.log.WarnContext(c.ctx, "closing slow websocket consumer")
+			go c.closeWith(websocket.CloseTryAgainLater, "slow consumer")
 		}
+		return false
 	}
-}
-
-// write sends one frame under a fresh write deadline.
-func (c *client) write(frameType int, data []byte) error {
-	if err := c.conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
-		c.logIOError("failed to set websocket write deadline", err)
-		return err
-	}
-
-	if err := c.conn.WriteMessage(frameType, data); err != nil {
-		c.logIOError("failed to write websocket frame", err, "frame_type", frameType)
-		return err
-	}
-
-	return nil
 }
 
 // readPump reads frames, keeps the read deadline fresh, enforces limits, and
@@ -381,6 +320,44 @@ func (c *client) strike(req Message, err error) bool {
 
 	c.sendError(req, err)
 	return true
+}
+
+// writePump writes data and ping frames.
+func (c *client) writePump() {
+	ticker := time.NewTicker(pingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+
+		case msg := <-c.send:
+			if err := c.write(websocket.TextMessage, msg); err != nil {
+				return
+			}
+
+		case <-ticker.C:
+			if err := c.write(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// write sends one frame under a fresh write deadline.
+func (c *client) write(frameType int, data []byte) error {
+	if err := c.conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+		c.logIOError("failed to set websocket write deadline", err)
+		return err
+	}
+
+	if err := c.conn.WriteMessage(frameType, data); err != nil {
+		c.logIOError("failed to write websocket frame", err, "frame_type", frameType)
+		return err
+	}
+
+	return nil
 }
 
 // handlerWorker runs inbound handlers one at a time, so frames from a single
@@ -481,4 +458,27 @@ func (c *client) logReadError(err error) {
 	c.log.Log(c.ctx, level, "websocket read ended",
 		"error", err,
 	)
+}
+
+// goSafe runs fn on a tracked goroutine. A panic is logged and closes the with CloseInternalServerErr.
+// Cleanup, if non-nil, runs after fn returns or panics.
+func (c *client) goSafe(name string, fn, cleanup func()) {
+	go func() {
+		defer c.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				c.log.ErrorContext(c.ctx, "recovered panic in websocket goroutine",
+					"goroutine", name,
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+				c.closeWith(websocket.CloseInternalServerErr, "internal error")
+			}
+			if cleanup != nil {
+				cleanup()
+			}
+		}()
+
+		fn()
+	}()
 }

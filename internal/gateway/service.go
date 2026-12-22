@@ -3,6 +3,7 @@ package gateway
 import (
 	"bonfire-api/internal/redisx"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"time"
 
@@ -191,4 +192,13 @@ func (s *Service) UpdatePresence(ctx context.Context, userID uuid.UUID, p Presen
 	}
 	payload.Presence = p.Public()
 	return s.broadcaster.ToUsers(ctx, friendIDs, EventUserPresenceUpdated, payload)
+}
+
+// encodeMessage builds a wire frame carrying payload as its data.
+func encodeMessage(msgType, requestID string, payload any) ([]byte, error) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(Message{Type: msgType, Data: data, RequestID: requestID})
 }

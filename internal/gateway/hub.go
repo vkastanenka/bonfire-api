@@ -46,6 +46,9 @@ const (
 	// for two consecutive failures before the key expires.
 	heartbeatPollInterval = ConnCacheTTL / 4
 
+	// Bounds a whole tick, during which registrations wait.
+	heartbeatTickTimeout = 3 * time.Second
+
 	sweepPeriod  = 2 * time.Second
 	sweepTimeout = 10 * time.Second // Must be shorter than sweepLease.
 

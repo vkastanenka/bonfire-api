@@ -11,6 +11,11 @@ import (
 	"github.com/google/uuid"
 )
 
+var (
+	// ErrInvalidPayload means an inbound frame's payload fails validation or unmarshaling.
+	ErrInvalidPayload = errs.InvalidArgument("INVALID_PAYLOAD", "Payload is malformed.")
+)
+
 // ClientContext contains metadata about the frame and the connection that sent it.
 type ClientContext struct {
 	UserID    uuid.UUID

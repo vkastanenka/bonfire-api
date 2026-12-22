@@ -137,10 +137,6 @@ type inboundFrame struct {
 	msg     Message
 }
 
-/*
-TODO: Change RequestID to Error? Already has request id detail.
-*/
-
 // ErrorPayload is the data of an ERROR frame.
 type ErrorPayload struct {
 	ForType   string    `json:"for,omitempty"`

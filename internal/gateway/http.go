@@ -4,7 +4,9 @@ import (
 	"bonfire-api/internal/appctx"
 	"bonfire-api/internal/errs"
 	"bonfire-api/internal/httpio"
+	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -23,29 +25,48 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
-// Handler manages WebSocket connection upgrades, query verification, and client lifecycle registration.
-type Handler struct {
-	hub  *Hub
-	ts   *TicketStore
-	res  httpio.ErrorResponder
-	bind *httpio.Bind
+// HTTPHandler manages WebSocket connection upgrades, query verification, and client lifecycle registration.
+type HTTPHandler struct {
+	hub      *Hub
+	ts       *TicketStore
+	res      httpio.ErrorResponder
+	bind     *httpio.Bind
+	upgrader websocket.Upgrader
 }
 
-// NewHandler initializes and returns a new gateway Handler instance.
-func NewHandler(hub *Hub, ts *TicketStore, res httpio.ErrorResponder, bind *httpio.Bind) *Handler {
-	return &Handler{
-		hub:  hub,
-		ts:   ts,
-		res:  res,
-		bind: bind,
+// NewHTTPHandler initializes and returns a new gateway HTTPHandler instance.
+func NewHTTPHandler(hub *Hub, ts *TicketStore, res httpio.ErrorResponder, bind *httpio.Bind, allowedOrigins []string) *HTTPHandler {
+	return &HTTPHandler{
+		hub:      hub,
+		ts:       ts,
+		res:      res,
+		bind:     bind,
+		upgrader: websocket.Upgrader{CheckOrigin: originChecker(allowedOrigins)},
 	}
 }
 
-func (h *Handler) RegisterPublicRoutes(r chi.Router) {
+// originChecker allows listed origins and non-browser clients, which send none.
+func originChecker(allowed []string) func(*http.Request) bool {
+	set := make(map[string]struct{}, len(allowed))
+	for _, o := range allowed {
+		set[strings.ToLower(strings.TrimRight(strings.TrimSpace(o), "/"))] = struct{}{}
+	}
+
+	return func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		_, ok := set[strings.ToLower(origin)]
+		return ok
+	}
+}
+
+func (h *HTTPHandler) RegisterPublicRoutes(r chi.Router) {
 	r.Get("/gateway/ws", h.res.HandlerFunc(h.ServeWS))
 }
 
-func (h *Handler) RegisterAuthenticatedRoutes(r chi.Router) {
+func (h *HTTPHandler) RegisterAuthenticatedRoutes(r chi.Router) {
 	r.Post("/gateway/ticket", h.res.HandlerFunc(h.PrintTicket))
 }
 
@@ -53,7 +74,7 @@ type PrintTicketResponse struct {
 	Ticket uuid.UUID `json:"ticket"`
 }
 
-func (h *Handler) PrintTicket(w http.ResponseWriter, r *http.Request) error {
+func (h *HTTPHandler) PrintTicket(w http.ResponseWriter, r *http.Request) error {
 	claims, err := appctx.GetClaims(r.Context())
 	if err != nil {
 		return err
@@ -76,7 +97,7 @@ type ServeWSQuery struct {
 
 // ServeWS validates incoming query parameters, punches the connection ticket, upgrades the HTTP
 // connection to a WebSocket, and registers the active client with the hub.
-func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
+func (h *HTTPHandler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 	var query ServeWSQuery
 	if err := h.bind.Query(r, &query); err != nil {
 		return err
@@ -97,13 +118,17 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		return errUpgradeFailed.WithCause(err)
+		slog.WarnContext(r.Context(), "websocket upgrade failed", "error", err)
+		return nil
 	}
 
 	client := h.hub.newClient(userID, sessionID, conn)
-	h.hub.queueRegister(client, presence)
+	if err := h.hub.queueRegister(client, presence); err != nil {
+		slog.DebugContext(r.Context(), "websocket registration rejected", "error", err)
+		return nil
+	}
 	client.run()
 
 	return nil

@@ -17,6 +17,18 @@ type Sender struct {
 	UserID    uuid.UUID
 	SessionID uuid.UUID
 	RequestID string
+
+	reply func([]byte) bool
+}
+
+// Reply sends a message to the requesting connection with its request ID.
+func (s Sender) Reply(msgType string, payload any) error {
+	frame, err := encodeMessage(msgType, s.RequestID, payload)
+	if err != nil {
+		return fmt.Errorf("gateway: encode %s reply: %w", msgType, err)
+	}
+	s.reply(frame) // enqueue handles slow or closed clients
+	return nil
 }
 
 type typedMessageHandler[T any] func(ctx context.Context, from Sender, payload T) error

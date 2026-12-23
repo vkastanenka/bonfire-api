@@ -56,11 +56,6 @@ type pubSub interface {
 	Subscribe(ctx context.Context, channel string) (*redisx.Subscription, error)
 }
 
-type registration struct {
-	c        *client
-	presence Presence
-}
-
 type hubOp struct {
 	c        *client
 	presence Presence
@@ -212,7 +207,7 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 		go c.closeWith(closeCodeResync, "resync")
 		return
 	}
-	c.registered.Store(true)
+	c.markReady()
 
 	go func() {
 		defer func() {

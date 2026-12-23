@@ -15,9 +15,9 @@ type presenceUpdateIn struct {
 	Presence Presence `json:"presence"`
 }
 
-func RegisterMessageHandlers(r *MessageHandlers, b *Broadcaster, p *PresenceService) {
-	RegisterMessageHandler(r, msgHeartbeat, func(ctx context.Context, s Sender, _ struct{}) error {
-		return b.ToUserSession(ctx, s.UserID, s.SessionID, msgHeartbeatAck, struct{}{})
+func RegisterMessageHandlers(r *MessageHandlers, p *PresenceService) {
+	RegisterMessageHandler(r, msgHeartbeat, func(_ context.Context, s Sender, _ struct{}) error {
+		return s.Reply(msgHeartbeatAck, struct{}{})
 	})
 
 	RegisterMessageHandler(r, msgPresenceUpdated, func(ctx context.Context, c Sender, in presenceUpdateIn) error {

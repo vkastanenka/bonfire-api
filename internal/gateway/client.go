@@ -378,6 +378,7 @@ func (c *client) executeHandler(frame inboundFrame) {
 		UserID:    c.userID,
 		SessionID: c.sessionID,
 		RequestID: frame.msg.RequestID,
+		reply:     c.enqueue,
 	}, frame.msg.Data)
 	if err == nil {
 		return

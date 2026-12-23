@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/binary"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -16,12 +15,12 @@ import (
 )
 
 const (
-	shardCount        = 32
+	shardCount        = 8
 	shardBufferLength = 64
 
-	sessionStoreTimeout = 3 * time.Second
+	sessionStoreTimeout = 2 * time.Second
 	shutdownTimeout     = 5 * time.Second
-	clientWaitTimeout   = 2 * time.Second
+	clientTimeout       = 2 * time.Second
 
 	closeCodeSessionReplaced = 4001
 	closeCodeResync          = 4002
@@ -55,7 +54,7 @@ type (
 		Subscribe(ctx context.Context, channel string) (*redisx.Subscription, error)
 	}
 
-	hubOp struct {
+	sessionOp struct {
 		c        *client
 		presence Presence
 		remove   bool
@@ -73,7 +72,7 @@ type Hub struct {
 	handlers     hubHandlers
 	errFormatter errs.Formatter
 
-	shards  [shardCount]chan hubOp
+	shards  [shardCount]chan sessionOp
 	shardWG sync.WaitGroup
 
 	ctx         context.Context
@@ -118,7 +117,7 @@ func NewHub(
 	}
 
 	for i := range h.shards {
-		h.shards[i] = make(chan hubOp, shardBufferLength)
+		h.shards[i] = make(chan sessionOp, shardBufferLength)
 	}
 
 	return h
@@ -156,13 +155,9 @@ func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *clie
 	return newClient(h.ctx, userID, sessionID, h, h.handlers, h.errFormatter, conn)
 }
 
-func (h *Hub) shardFor(sessionID uuid.UUID) chan hubOp {
-	return h.shards[binary.BigEndian.Uint64(sessionID[8:])%shardCount]
-}
-
 func (h *Hub) queueRegister(c *client, presence Presence) error {
 	select {
-	case h.shardFor(c.sessionID) <- hubOp{c: c, presence: presence}:
+	case h.queueFor(c.sessionID) <- sessionOp{c: c, presence: presence}:
 	case <-h.stopping:
 		return rejectClient(c)
 	}
@@ -177,9 +172,13 @@ func (h *Hub) queueRegister(c *client, presence Presence) error {
 
 func (h *Hub) queueUnregister(c *client) {
 	select {
-	case h.shardFor(c.sessionID) <- hubOp{c: c, remove: true}:
+	case h.queueFor(c.sessionID) <- sessionOp{c: c, remove: true}:
 	case <-h.stopping:
 	}
+}
+
+func (h *Hub) queueFor(sessionID uuid.UUID) chan sessionOp {
+	return h.shards[sessionID[15]%shardCount]
 }
 
 func rejectClient(c *client) error {
@@ -187,22 +186,22 @@ func rejectClient(c *client) error {
 	return errHubClosed
 }
 
-func (h *Hub) runShard(ctx context.Context, ops <-chan hubOp) {
+func (h *Hub) runShard(ctx context.Context, ops <-chan sessionOp) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case op := <-ops:
 			if op.remove {
-				h.unregisterClient(ctx, op.c)
+				h.disconnectClient(ctx, op.c)
 			} else {
-				h.registerClient(ctx, op.c, op.presence)
+				h.connectClient(ctx, op.c, op.presence)
 			}
 		}
 	}
 }
 
-func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) {
+func (h *Hub) connectClient(ctx context.Context, c *client, presence Presence) {
 	if c.ctx.Err() != nil {
 		return
 	}
@@ -214,7 +213,7 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 
 	res, err := h.sessions.register(reqCtx, h.id, c.userID, c.sessionID, presence)
 	if err != nil {
-		c.log.ErrorContext(reqCtx, "failed to register connection", "hub_id", h.id, "error", err)
+		c.log.ErrorContext(reqCtx, "failed to register connection", "error", err)
 		go c.closeWith(closeCodeResync, "resync")
 		return
 	}
@@ -223,7 +222,7 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 
 	h.shardWG.Go(func() { h.finishRegistration(ctx, c, res) })
 
-	c.log.InfoContext(reqCtx, "client connected to gateway hub", "hub_id", h.id)
+	c.log.InfoContext(reqCtx, "client connected to gateway hub")
 }
 
 func (h *Hub) finishRegistration(parentCtx context.Context, c *client, res registerResult) {
@@ -240,7 +239,7 @@ func (h *Hub) finishRegistration(parentCtx context.Context, c *client, res regis
 	h.presence.announce(postCtx, c.userID, res)
 }
 
-func (h *Hub) unregisterClient(ctx context.Context, c *client) {
+func (h *Hub) disconnectClient(ctx context.Context, c *client) {
 	if !h.unsetClient(c) {
 		return
 	}
@@ -249,10 +248,10 @@ func (h *Hub) unregisterClient(ctx context.Context, c *client) {
 	defer cancel()
 
 	if err := h.sessions.unregister(reqCtx, h.id, c.userID, c.sessionID); err != nil {
-		c.log.ErrorContext(reqCtx, "failed to unregister connection", "hub_id", h.id, "error", err)
+		c.log.ErrorContext(reqCtx, "failed to unregister connection", "error", err)
 	}
 
-	c.log.InfoContext(reqCtx, "client disconnected from gateway hub", "hub_id", h.id)
+	c.log.InfoContext(reqCtx, "client disconnected from gateway hub")
 }
 
 func (h *Hub) setClient(c *client) {
@@ -294,7 +293,7 @@ func (h *Hub) shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	clients := append(h.drainPending(), h.takeClients()...)
+	clients := h.collectShutdownClients()
 	closeAll(clients, websocket.CloseGoingAway, "server shutting down")
 
 	select {
@@ -303,7 +302,7 @@ func (h *Hub) shutdown() {
 		h.log.Warn("timed out waiting for hub workers to stop")
 	}
 
-	waitCtx, waitCancel := context.WithTimeout(ctx, clientWaitTimeout)
+	waitCtx, waitCancel := context.WithTimeout(ctx, clientTimeout)
 	defer waitCancel()
 	for _, c := range clients {
 		c.wait(waitCtx)
@@ -314,6 +313,30 @@ func (h *Hub) shutdown() {
 
 	h.unregisterAll(cleanupCtx, clients)
 	h.cancel()
+}
+
+func (h *Hub) collectShutdownClients() []*client {
+	seen := make(map[uuid.UUID]struct{})
+	var clients []*client
+
+	add := func(c *client) {
+		if c == nil {
+			return
+		}
+		if _, ok := seen[c.sessionID]; ok {
+			return
+		}
+		seen[c.sessionID] = struct{}{}
+		clients = append(clients, c)
+	}
+
+	for _, c := range h.drainPending() {
+		add(c)
+	}
+	for _, c := range h.takeClients() {
+		add(c)
+	}
+	return clients
 }
 
 func (h *Hub) drainPending() []*client {

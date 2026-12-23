@@ -22,10 +22,6 @@ const (
 	testLease = time.Minute
 )
 
-// ---------------------------------------------------------------------------
-// Test Environment & Database Inspection
-// ---------------------------------------------------------------------------
-
 // env bundles the Postgres pool, SQLC/db store, and outbox repository for a
 // single integration test.
 type env struct {
@@ -119,10 +115,6 @@ func (e *env) get(t *testing.T, id uuid.UUID) row {
 	require.NoError(t, err)
 	return r
 }
-
-// ---------------------------------------------------------------------------
-// Event Fixtures & Lease Helpers
-// ---------------------------------------------------------------------------
 
 // mustNew constructs a sample NewEvent with the default test payload.
 func mustNew(t *testing.T) *NewEvent {
@@ -219,10 +211,6 @@ func (e *env) expireLease(t *testing.T, id uuid.UUID) {
 	require.EqualValues(t, 1, tag.RowsAffected())
 }
 
-// ---------------------------------------------------------------------------
-// Repository Claim Helpers
-// ---------------------------------------------------------------------------
-
 // claim leases up to limit pending test events for worker.
 func (e *env) claim(t *testing.T, worker uuid.UUID, limit int32) []*Event {
 	t.Helper()
@@ -240,10 +228,6 @@ func (e *env) claimOne(t *testing.T, worker uuid.UUID) *Event {
 	require.Len(t, evs, 1)
 	return evs[0]
 }
-
-// ---------------------------------------------------------------------------
-// Predicates & Async Synchronization
-// ---------------------------------------------------------------------------
 
 func isProcessed(r row) bool    { return r.ProcessedAt != nil }
 func isDeadLettered(r row) bool { return r.DeadLetteredAt != nil }
@@ -270,10 +254,6 @@ func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Worker & Janitor Lifecycle Helpers
-// ---------------------------------------------------------------------------
 
 // newWorker constructs a Worker with fast polling/sweep defaults and optional
 // config overrides.
@@ -346,10 +326,6 @@ func startJanitor(t *testing.T, j *Janitor) {
 		j.Stop(ctx)
 	})
 }
-
-// ---------------------------------------------------------------------------
-// Structured Log Capture
-// ---------------------------------------------------------------------------
 
 // logCapture is a thread-safe slog.Handler that records emitted log records
 // for assertions.

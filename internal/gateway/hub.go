@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -58,6 +57,7 @@ type Hub struct {
 	presence     hubPresence
 	broadcaster  hubBroadcaster
 	pubsub       pubSub
+	router       *Router
 	errFormatter errs.Formatter
 
 	register   chan registration
@@ -70,17 +70,17 @@ type Hub struct {
 	done    chan struct{} // Closed when shutdown begins.
 	subDone chan struct{} // Closed when subscribeLoop exits.
 
-	mu       sync.RWMutex
-	clients  map[uuid.UUID]*client // Keyed by session ID; guarded by mu.
-	handlers map[string]messageHandler
+	mu      sync.RWMutex
+	clients map[uuid.UUID]*client // Keyed by session ID; guarded by mu.
 
 	log *slog.Logger
 }
 
 // NewHub returns a Hub.
-func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, errFormatter errs.Formatter) *Hub {
+func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, router *Router, errFormatter errs.Formatter) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	id := uuid.New()
+	router.freeze()
 
 	return &Hub{
 		id:           id,
@@ -88,6 +88,7 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 		broadcaster:  broadcaster,
 		presence:     presence,
 		pubsub:       pubsub,
+		router:       router,
 		errFormatter: errFormatter,
 		register:     make(chan registration, registrationBufferLength),
 		unregister:   make(chan *client, registrationBufferLength),
@@ -96,7 +97,6 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 		ctx:          ctx,
 		cancel:       cancel,
 		clients:      make(map[uuid.UUID]*client),
-		handlers:     make(map[string]messageHandler),
 		log: slog.With(
 			"hub_id", id,
 		),
@@ -165,22 +165,6 @@ func (h *Hub) queueUnregister(c *client) {
 	case h.unregister <- c:
 	case <-h.done:
 	}
-}
-
-// registerHandler must be called before Run. It panics on late or duplicate registration.
-func (h *Hub) registerHandler(msgType string, handler messageHandler) {
-	if h.started.Load() {
-		panic("gateway hub: registerHandler called after Run")
-	}
-	if _, exists := h.handlers[msgType]; exists {
-		panic(fmt.Sprintf("gateway hub: handler for %q already registered", msgType))
-	}
-	h.handlers[msgType] = handler
-}
-
-func (h *Hub) getHandler(msgType string) (messageHandler, bool) {
-	handler, ok := h.handlers[msgType]
-	return handler, ok
 }
 
 func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) {

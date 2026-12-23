@@ -297,7 +297,7 @@ func (c *client) dispatch(raw []byte) bool {
 		return c.strike(msg, errMissingType)
 	}
 
-	handler, ok := c.hub.getHandler(msg.Type)
+	handler, ok := c.hub.router.handlers[msg.Type]
 	if !ok {
 		return c.strike(msg, errUnknownType)
 	}
@@ -405,7 +405,11 @@ func (c *client) executeHandler(frame inboundFrame) {
 	execCtx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), handlerTimeout)
 	defer cancel()
 
-	err := frame.handler(execCtx, c, frame.msg)
+	err := frame.handler(execCtx, ClientContext{
+		UserID:    c.userID,
+		SessionID: c.sessionID,
+		RequestID: frame.msg.RequestID,
+	}, frame.msg)
 	if err == nil {
 		return
 	}

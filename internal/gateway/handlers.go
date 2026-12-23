@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	errInvalidPayload = errs.Internal("GATEWAY_INVALID_MESSAGE_PAYLOAD", "Invalid message payload.")
+	errInvalidPayload = errs.InvalidArgument("GATEWAY_INVALID_MESSAGE_PAYLOAD", "Invalid message payload.")
 )
 
 // clientContext identifies the sender of a message.

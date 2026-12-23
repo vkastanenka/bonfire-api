@@ -165,7 +165,7 @@ func (c *client) startPumps() {
 	c.goSafe("write pump", c.writePump, c.close)
 	c.goSafe("read pump", c.readPump, func() {
 		c.close()
-		c.hub.UnregisterClient(c)
+		c.hub.queueUnregister(c)
 	})
 	c.goSafe("handler worker", c.handlerWorker, nil)
 
@@ -297,7 +297,7 @@ func (c *client) dispatch(raw []byte) bool {
 		return c.strike(msg, errMissingType)
 	}
 
-	handler, ok := c.hub.GetHandler(msg.Type)
+	handler, ok := c.hub.getHandler(msg.Type)
 	if !ok {
 		return c.strike(msg, errUnknownType)
 	}

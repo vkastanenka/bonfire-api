@@ -1,11 +1,7 @@
 package gateway
 
 import (
-	"bonfire-api/internal/errs"
-	"bonfire-api/internal/redisx"
-	"bonfire-api/internal/util"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,151 +9,144 @@ import (
 	"sync/atomic"
 	"time"
 
+	"bonfire-api/internal/errs"
+
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
-// Delivery contract: events are fire-and-forget over Redis pub/sub. A client
-// that is disconnected, or a hub that is between subscriptions, misses events.
-// Clients must treat a (re)connect as a fresh start and refetch state through
-// the bootstrap endpoint rather than expecting replay.
-
 const (
-	// registrationBufferLength is the capacity of the register/unregister queues.
-	registrationBufferLength = 256
+	registrationBufferLength = 256             // Capacity of the register/unregister queues.
+	hubOpTimeout             = 3 * time.Second // Per store call during (un)registration.
+	shutdownTimeout          = 5 * time.Second // Bounds the whole shutdown.
+	clientWaitTimeout        = 2 * time.Second // Wait for client goroutines during shutdown.
 
-	// hubOpTimeout bounds each cache call made while (un)registering a client.
-	hubOpTimeout = 3 * time.Second
-
-	// shutdownTimeout bounds the whole hub shutdown.
-	shutdownTimeout = 5 * time.Second
-
-	// clientWaitTimeout bounds how long shutdown waits for client goroutines
-	// before cleaning the cache anyway.
-	clientWaitTimeout = 2 * time.Second
-
-	// closeCodeSessionReplaced is an application close code (4000-4999 range)
-	// sent to a connection superseded by a newer one for the same session.
-	closeCodeSessionReplaced = 4001
-
-	closeCodeResync = 4002
-
-	// Redis registration is refreshed this often. A quarter of the TTL leaves room
-	// for two consecutive failures before the key expires.
-	heartbeatPollInterval = ConnCacheTTL / 4
-
-	// Bounds a whole tick, during which registrations wait.
-	heartbeatTickTimeout = 3 * time.Second
-
-	resyncSpread = 5 * time.Second
-
-	resubscribeBase = 500 * time.Millisecond
-	resubscribeMax  = 30 * time.Second
+	// Application close codes (4000-4999).
+	closeCodeSessionReplaced = 4001 // A newer connection took over the session.
+	closeCodeResync          = 4002 // Client must reconnect and refetch state.
 )
 
-// ErrHubClosed is returned when a client is offered to a hub that has stopped.
-var ErrHubClosed = errors.New("gateway: hub is closed")
+var (
+	errHubClosed = errors.New("gateway: hub is closed")
+)
+
+// hubStore is the session storage a Hub needs.
+type hubStore interface {
+	register(ctx context.Context, hubID, userID, sessionID uuid.UUID, p Presence) (registerResult, error)
+	unregister(ctx context.Context, hubID, userID, sessionID uuid.UUID) error
+	unregisterAll(ctx context.Context, hubID uuid.UUID, refs []clientRef) error
+	heartbeat(ctx context.Context, hubID uuid.UUID, entries []heartbeatEntry) []heartbeatOutcome
+}
 
 type clientRegistration struct {
-	Client   *client
-	Presence Presence
+	c        *client
+	presence Presence
 }
 
-type ClientRef struct {
-	UserID    uuid.UUID
-	SessionID uuid.UUID
-}
-
-// CloseDirective tells a hub to close the target sessions instead of
-// delivering a message, e.g. on logout, session revocation, or when a session
-// reconnects through a different node.
-type CloseDirective struct {
-	Code   int    `json:"code"`
-	Reason string `json:"reason,omitempty"`
-}
-
-// Event is the pub/sub envelope delivered to one hub. It carries either a
-// Message to deliver to SessionIDs, or a Close directive for them.
-type Event struct {
-	SessionIDs []uuid.UUID     `json:"session_ids"`
-	Message    json.RawMessage `json:"message,omitempty"`
-	Close      *CloseDirective `json:"close,omitempty"`
-}
-
+// Hub manages the WebSocket connections on this node.
 type Hub struct {
 	id uuid.UUID
 
+	sessions     hubStore
+	broadcaster  *Broadcaster
+	presence     *PresenceService
+	pubsub       pubSub
+	errFormatter errs.Formatter
+
 	registerCh   chan clientRegistration
 	unregisterCh chan *client
+	done         chan struct{} // Closed when shutdown begins.
+	subDone      chan struct{} // Closed when subscribeLoop exits.
+	started      atomic.Bool
 
-	done    chan struct{}
-	subDone chan struct{}
-	started atomic.Bool
+	ctx    context.Context // Parent of all client contexts.
+	cancel context.CancelFunc
 
-	hubCtx    context.Context
-	hubCancel context.CancelFunc
-
-	clients  map[uuid.UUID]*client
-	handlers map[string]MessageHandler
 	mu       sync.RWMutex
-
-	service      *Service
-	errFormatter errs.Formatter
+	clients  map[uuid.UUID]*client     // Keyed by session ID; guarded by mu.
+	handlers map[string]messageHandler // Read-only once Run starts.
 }
 
-func NewHub(service *Service) *Hub {
-	hubCtx, hubCancel := context.WithCancel(context.Background())
+// NewHub returns a Hub. Call Run to start it.
+func NewHub(sessions hubStore, broadcaster *Broadcaster, presence *PresenceService, pubsub pubSub, errFormatter errs.Formatter) *Hub {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Hub{
 		id:           uuid.New(),
+		sessions:     sessions,
+		broadcaster:  broadcaster,
+		presence:     presence,
+		pubsub:       pubsub,
+		errFormatter: errFormatter,
 		registerCh:   make(chan clientRegistration, registrationBufferLength),
 		unregisterCh: make(chan *client, registrationBufferLength),
 		done:         make(chan struct{}),
 		subDone:      make(chan struct{}),
-		hubCtx:       hubCtx,
-		hubCancel:    hubCancel,
+		ctx:          ctx,
+		cancel:       cancel,
 		clients:      make(map[uuid.UUID]*client),
-		handlers:     make(map[string]MessageHandler),
-		service:      service,
+		handlers:     make(map[string]messageHandler),
 	}
 }
 
-// NewClient builds a Client whose lifetime is tied to the hub, not
-// the HTTP request that upgraded the connection.
-func (h *Hub) NewClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
-	return newClient(h.hubCtx, userID, sessionID, h, conn)
+// Run processes registrations until ctx is canceled, then shuts the hub down.
+// It panics if called more than once.
+//
+// Registration and unregistration are serialized on this goroutine. The store
+// only compares hub IDs, so a session's unregister racing its replacement's
+// register could erase the new route.
+func (h *Hub) Run(ctx context.Context) {
+	if !h.started.CompareAndSwap(false, true) {
+		panic("gateway hub: Run called more than once")
+	}
+
+	go h.subscribeLoop(ctx)
+	go h.heartbeatLoop(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			h.shutdown()
+			return
+		case reg := <-h.registerCh:
+			h.registerClient(ctx, reg.c, reg.presence)
+		case c := <-h.unregisterCh:
+			h.unregisterClient(ctx, c)
+		}
+	}
 }
 
-// RegisterClient queues client for registration. If the hub has stopped, the
-// client is closed and ErrHubClosed is returned, so callers never leak a live
-// socket or block forever.
-func (h *Hub) RegisterClient(client *client, presence Presence) error {
+// newClient builds a client whose lifetime is tied to the hub, not the
+// HTTP request that upgraded the connection.
+func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
+	return newClient(h.ctx, userID, sessionID, h, conn)
+}
+
+// queueRegister queues c for registration. If the hub has stopped, c is
+// closed and errHubClosed is returned.
+func (h *Hub) queueRegister(c *client, presence Presence) error {
 	select {
 	case <-h.done:
-		client.closeWith(websocket.CloseGoingAway, "server shutting down")
-		return ErrHubClosed
 	default:
+		select {
+		case h.registerCh <- clientRegistration{c: c, presence: presence}:
+			return nil
+		case <-h.done:
+		}
 	}
-
-	select {
-	case h.registerCh <- clientRegistration{Client: client, Presence: presence}:
-		return nil
-	case <-h.done:
-		client.closeWith(websocket.CloseGoingAway, "server shutting down")
-		return ErrHubClosed
-	}
+	c.closeWith(websocket.CloseGoingAway, "server shutting down")
+	return errHubClosed
 }
 
-// UnregisterClient queues client for removal. After shutdown begins it is a
-// no-op, because shutdown removes every client itself.
-func (h *Hub) UnregisterClient(client *client) {
+// queueUnregister queues c for removal. It is a no-op during shutdown.
+func (h *Hub) queueUnregister(c *client) {
 	select {
-	case h.unregisterCh <- client:
+	case h.unregisterCh <- c:
 	case <-h.done:
 	}
 }
 
 // registerHandler must be called before Run. It panics on late or duplicate registration.
-func (h *Hub) registerHandler(msgType string, handler MessageHandler) {
+func (h *Hub) registerHandler(msgType string, handler messageHandler) {
 	if h.started.Load() {
 		panic("gateway hub: registerHandler called after Run")
 	}
@@ -167,376 +156,105 @@ func (h *Hub) registerHandler(msgType string, handler MessageHandler) {
 	h.handlers[msgType] = handler
 }
 
-func (h *Hub) GetHandler(msgType string) (MessageHandler, bool) {
+func (h *Hub) getHandler(msgType string) (messageHandler, bool) {
 	handler, ok := h.handlers[msgType]
 	return handler, ok
 }
 
-func (h *Hub) heartbeat(ctx context.Context) {
-	h.mu.RLock()
-	clients := make([]*client, 0, len(h.clients))
-	entries := make([]HeartbeatEntry, 0, len(h.clients))
-	for _, c := range h.clients {
-		if !c.registered.Load() {
-			continue
-		}
-		clients = append(clients, c)
-		entries = append(entries, HeartbeatEntry{UserID: c.userID, SessionID: c.sessionID})
-	}
-	h.mu.RUnlock()
-
-	if len(entries) == 0 {
+func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) {
+	if c.ctx.Err() != nil {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heartbeatTickTimeout)
-	defer cancel()
-
-	var failed, lost, replaced int
-	var firstErr error
-	for i, o := range h.service.Heartbeat(ctx, h.id, entries) {
-		switch {
-		case o.Err != nil:
-			failed++
-			if firstErr == nil {
-				firstErr = o.Err
-			}
-		case o.Status == HeartbeatLost:
-			lost++
-			go clients[i].closeWith(closeCodeResync, "resync")
-		case o.Status == HeartbeatReplaced:
-			replaced++
-			go clients[i].closeWith(closeCodeSessionReplaced, "session replaced")
-		}
-	}
-
-	if failed > 0 {
-		slog.WarnContext(ctx, "heartbeat tick had failures",
-			"hub_id", h.id, "clients", len(entries), "failed", failed, "first_error", firstErr)
-	}
-	if lost > 0 || replaced > 0 {
-		slog.InfoContext(ctx, "heartbeat closed stale connections",
-			"hub_id", h.id, "lost", lost, "replaced", replaced)
-	}
-}
-
-func (h *Hub) heartbeatLoop(ctx context.Context) {
-	ticker := time.NewTicker(heartbeatPollInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			h.heartbeat(ctx)
-		}
-	}
-}
-
-func (h *Hub) sweepLoop(ctx context.Context) {
-	ticker := time.NewTicker(sweepPeriod)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			sweepCtx, cancel := context.WithTimeout(ctx, sweepTimeout)
-			if err := h.service.SweepPresence(sweepCtx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "presence sweep failed", "hub_id", h.id, "error", err)
-			}
-			cancel()
-		}
-	}
-}
-
-// Run processes registrations until ctx is canceled, then shuts the hub down.
-// It panics if called more than once.
-//
-// Registration and unregistration are deliberately serialized on this
-// goroutine: the cache scripts only compare hub IDs, so interleaving a
-// session's unregister with its replacement's register could erase the new
-// registration.
-func (h *Hub) Run(ctx context.Context) {
-	if !h.started.CompareAndSwap(false, true) {
-		panic("gateway hub: Run called more than once")
-	}
-
-	go h.subscribeLoop(ctx)
-	go h.heartbeatLoop(ctx)
-	go h.sweepLoop(ctx)
-
-	for {
-		select {
-		case <-ctx.Done():
-			h.shutdown()
-			return
-
-		case reg := <-h.registerCh:
-			h.registerClient(ctx, reg.Client, reg.Presence)
-
-		case client := <-h.unregisterCh:
-			h.unregisterClient(ctx, client)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Event subscription
-// ---------------------------------------------------------------------------
-
-// subscribeLoop keeps the hub subscribed to its events channel until ctx ends.
-func (h *Hub) subscribeLoop(ctx context.Context) {
-	defer close(h.subDone)
-
-	attempt := 0
-	for ctx.Err() == nil {
-		sub, err := h.service.SubscribeToEvents(ctx, h.id)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			attempt++
-			delay := util.Backoff(attempt, resubscribeBase, resubscribeMax)
-			slog.ErrorContext(ctx, "failed to subscribe to gateway events",
-				"hub_id", h.id, "attempt", attempt,
-				"retry_in", delay.Round(time.Millisecond), "error", err)
-			if !util.SleepCtx(ctx, delay) {
-				return
-			}
-			continue
-		}
-
-		attempt = 0
-		slog.InfoContext(ctx, "subscribed to gateway events", "hub_id", h.id)
-
-		// Clients connected while unsubscribed may have missed events.
-		h.resyncAll()
-		h.listen(ctx, sub)
-
-		if err := sub.Close(); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "failed to close subscription", "hub_id", h.id, "error", err)
-		}
-
-		if !util.SleepCtx(ctx, resubscribeBase) {
-			return
-		}
-	}
-}
-
-// listen delivers events from sub until ctx is canceled or the subscription closes.
-func (h *Hub) listen(ctx context.Context, sub *redisx.Subscription) {
-	ch := sub.Channel()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case msg, ok := <-ch:
-			if !ok {
-				if ctx.Err() == nil {
-					slog.WarnContext(ctx, "gateway hub subscription closed", "hub_id", h.id)
-				}
-				return
-			}
-			if msg.Gap {
-				h.resyncAll()
-				continue
-			}
-			h.safelyWriteEvent(ctx, msg.Payload)
-		}
-	}
-}
-
-// resyncAll closes every client so it reconnects and refetches state.
-func (h *Hub) resyncAll() {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	for _, c := range h.clients {
-		time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
-			c.closeWith(closeCodeResync, "resync")
-		})
-	}
-}
-func (h *Hub) safelyWriteEvent(ctx context.Context, payload string) {
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "recovered from panic during gateway hub event write",
-				"hub_id", h.id,
-				"error", r,
-			)
-		}
-	}()
-	h.writeEvent(ctx, payload)
-}
-
-// writeEvent fans one pub/sub event out to the local sessions it targets.
-// Enqueue never blocks, so holding the read lock here is cheap.
-func (h *Hub) writeEvent(ctx context.Context, payload string) {
-	var event Event
-	if err := json.Unmarshal([]byte(payload), &event); err != nil {
-		slog.ErrorContext(ctx, "failed to unmarshal node event payload", "error", err)
-		return
-	}
-
-	if len(event.SessionIDs) == 0 {
-		return
-	}
-	if event.Close == nil && len(event.Message) == 0 {
-		return
-	}
-
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	for _, sessionID := range event.SessionIDs {
-		client, exists := h.clients[sessionID]
-		if !exists {
-			continue
-		}
-
-		if event.Close != nil {
-			// CloseWith may block briefly writing the close frame; do not hold
-			// up the fan-out loop.
-			go client.closeWith(sanitizeCloseCode(event.Close.Code), event.Close.Reason)
-			continue
-		}
-
-		client.enqueue(event.Message)
-	}
-}
-
-// sanitizeCloseCode restricts directive close codes to ones that may legally
-// appear on the wire (RFC 6455 reserves 1005, 1006, and 1015).
-func sanitizeCloseCode(code int) int {
-	switch {
-	case code == websocket.CloseNormalClosure,
-		code == websocket.CloseGoingAway,
-		code == websocket.ClosePolicyViolation,
-		code == websocket.CloseInternalServerErr,
-		code == websocket.CloseServiceRestart,
-		code == websocket.CloseTryAgainLater:
-		return code
-	case code >= 4000 && code <= 4999:
-		return code
-	default:
-		return websocket.ClosePolicyViolation
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Registration
-// ---------------------------------------------------------------------------
-
-func (h *Hub) registerClient(ctx context.Context, client *client, presence Presence) {
-	if client.ctx.Err() != nil {
-		return
-	}
-
-	h.setClient(client)
+	h.setClient(c)
 
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 	defer cancel()
 
-	res, err := h.service.RegisterClient(reqCtx, h.id, client.userID, client.sessionID, presence)
+	res, err := h.sessions.register(reqCtx, h.id, c.userID, c.sessionID, presence)
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to register connection",
-			"user_id", client.userID, "session_id", client.sessionID, "error", err)
-		go client.closeWith(closeCodeResync, "resync")
+		c.log.ErrorContext(ctx, "failed to register connection", "hub_id", h.id, "error", err)
+		go c.closeWith(closeCodeResync, "resync")
 		return
 	}
-	client.registered.Store(true)
+	c.registered.Store(true)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 		defer cancel()
-		h.service.AnnounceRegistration(ctx, client.userID, client.sessionID, res)
+		h.closeReplaced(ctx, c, res.prevHubID)
+		h.presence.announce(ctx, c.userID, res)
 	}()
 
-	slog.InfoContext(ctx, "client connected to gateway hub",
-		"hub_id", h.id, "user_id", client.userID,
-		"session_id", client.sessionID, "client_id", client.id)
+	c.log.InfoContext(ctx, "client connected to gateway hub", "hub_id", h.id)
 }
 
-// setClient stores client under its session ID. A previous connection for the
-// same session on this hub is closed asynchronously (its close frame write can
-// block, and this runs on the hub loop).
-func (h *Hub) setClient(client *client) {
+// setClient stores c under its session ID, closing any connection it replaces.
+// The close is asynchronous because it can block and this runs on the hub loop.
+func (h *Hub) setClient(c *client) {
 	h.mu.Lock()
-	old, exists := h.clients[client.sessionID]
-	h.clients[client.sessionID] = client
+	old, exists := h.clients[c.sessionID]
+	h.clients[c.sessionID] = c
 	h.mu.Unlock()
 
-	if exists && old != client {
+	if exists && old != c {
 		go old.closeWith(closeCodeSessionReplaced, "session replaced")
 	}
 }
 
-func (h *Hub) unregisterClient(ctx context.Context, client *client) {
-	// Identity check: a connection replaced by a newer one for the same
-	// session must not touch the cache, or it would erase the new registration.
-	if removed := h.unsetClient(client); !removed {
+// closeReplaced closes the session's old connection on another hub.
+func (h *Hub) closeReplaced(ctx context.Context, c *client, prevHubID uuid.UUID) {
+	if prevHubID == uuid.Nil {
+		return
+	}
+	if err := h.broadcaster.CloseSession(ctx, prevHubID, c.sessionID,
+		closeCodeSessionReplaced, "session replaced"); err != nil {
+		c.log.ErrorContext(ctx, "failed to close replaced session", "error", err)
+	}
+}
+
+func (h *Hub) unregisterClient(ctx context.Context, c *client) {
+	// A replaced connection must not erase its replacement's route.
+	if !h.unsetClient(c) {
 		return
 	}
 
-	client.close()
+	c.close()
 
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
 	defer cancel()
 
-	if err := h.service.UnregisterClient(reqCtx, h.id, client.userID, client.sessionID); err != nil {
-		slog.ErrorContext(ctx, "failed to untrack user connection",
-			"user_id", client.userID,
-			"session_id", client.sessionID,
-			"error", err,
-		)
+	if err := h.sessions.unregister(reqCtx, h.id, c.userID, c.sessionID); err != nil {
+		c.log.ErrorContext(ctx, "failed to unregister connection", "hub_id", h.id, "error", err)
 	}
 
-	slog.InfoContext(ctx, "client disconnected from gateway",
-		"node_id", h.id,
-		"user_id", client.userID,
-		"session_id", client.sessionID,
-		"client_id", client.id,
-	)
+	c.log.InfoContext(ctx, "client disconnected from gateway hub", "hub_id", h.id)
 }
 
-func (h *Hub) unsetClient(client *client) bool {
+// unsetClient removes c and reports whether it was the session's current connection.
+func (h *Hub) unsetClient(c *client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	current, exists := h.clients[client.sessionID]
-	if !exists || current != client {
+	if h.clients[c.sessionID] != c {
 		return false
 	}
-
-	delete(h.clients, client.sessionID)
+	delete(h.clients, c.sessionID)
 	return true
 }
 
-// ---------------------------------------------------------------------------
-// Shutdown
-// ---------------------------------------------------------------------------
-
-// shutdown stops accepting registrations, closes every client, waits briefly
-// for their goroutines, and then removes their cache entries. The cache cleanup
-// comes after the wait so a straggling heartbeat cannot resurrect a session.
+// shutdown closes every client, waits briefly for their goroutines, and then
+// removes their routes.
 func (h *Hub) shutdown() {
-	// From here on, RegisterClient and UnregisterClient stop blocking.
-	close(h.done)
+	close(h.done) // Unblocks queueRegister and queueUnregister.
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	// Clients that were queued but never registered still hold live sockets.
-	clients := h.drainPending()
-	clients = append(clients, h.takeClients()...)
-
+	// Queued clients that never registered still hold live sockets.
+	clients := append(h.drainPending(), h.takeClients()...)
 	closeAll(clients, websocket.CloseGoingAway, "server shutting down")
 
-	// The subscription loop exits on its own once the Run context is canceled.
 	select {
 	case <-h.subDone:
 	case <-ctx.Done():
@@ -544,24 +262,22 @@ func (h *Hub) shutdown() {
 	}
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, clientWaitTimeout)
+	defer waitCancel()
 	for _, c := range clients {
 		c.wait(waitCtx)
 	}
-	waitCancel()
 
-	h.clearCache(ctx, clients)
-
-	h.hubCancel()
+	h.unregisterAll(ctx, clients)
+	h.cancel()
 }
 
-// drainPending removes clients that were queued for registration but never
-// processed.
+// drainPending empties the registration queue.
 func (h *Hub) drainPending() []*client {
 	var pending []*client
 	for {
 		select {
 		case reg := <-h.registerCh:
-			pending = append(pending, reg.Client)
+			pending = append(pending, reg.c)
 		default:
 			return pending
 		}
@@ -577,13 +293,26 @@ func (h *Hub) takeClients() []*client {
 	for _, c := range h.clients {
 		clients = append(clients, c)
 	}
-	h.clients = make(map[uuid.UUID]*client)
-
+	clear(h.clients)
 	return clients
 }
 
-// closeAll closes clients concurrently so a few unresponsive peers cannot
-// consume the shutdown budget one close-frame timeout at a time.
+func (h *Hub) unregisterAll(ctx context.Context, clients []*client) {
+	if len(clients) == 0 {
+		return
+	}
+
+	refs := make([]clientRef, len(clients))
+	for i, c := range clients {
+		refs[i] = clientRef{userID: c.userID, sessionID: c.sessionID}
+	}
+
+	if err := h.sessions.unregisterAll(ctx, h.id, refs); err != nil {
+		slog.ErrorContext(ctx, "failed to unregister hub clients", "hub_id", h.id, "error", err)
+	}
+}
+
+// closeAll closes clients concurrently so slow peers don't use up the shutdown budget.
 func closeAll(clients []*client, code int, reason string) {
 	var wg sync.WaitGroup
 	for _, c := range clients {
@@ -594,22 +323,4 @@ func closeAll(clients []*client, code int, reason string) {
 		}()
 	}
 	wg.Wait()
-}
-
-func (h *Hub) clearCache(ctx context.Context, clients []*client) {
-	if len(clients) == 0 {
-		return
-	}
-
-	refs := make([]ClientRef, len(clients))
-	for i, c := range clients {
-		refs[i] = ClientRef{UserID: c.userID, SessionID: c.sessionID}
-	}
-
-	if err := h.service.RemoveBatchClients(ctx, h.id, refs); err != nil {
-		slog.ErrorContext(ctx, "failed to cleanup hub clients in redis",
-			"hub_id", h.id,
-			"error", err,
-		)
-	}
 }

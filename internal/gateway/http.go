@@ -102,8 +102,8 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 		return errUpgradeFailed.WithCause(err)
 	}
 
-	client := h.hub.NewClient(userID, sessionID, conn)
-	h.hub.RegisterClient(client, presence)
+	client := h.hub.newClient(userID, sessionID, conn)
+	h.hub.queueRegister(client, presence)
 	client.startPumps()
 
 	return nil

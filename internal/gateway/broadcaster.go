@@ -48,10 +48,10 @@ func (b *Broadcaster) ToUserSessions(ctx context.Context, userID uuid.UUID, sess
 
 // CloseSession tells a hub to close one session.
 func (b *Broadcaster) CloseSession(ctx context.Context, hubID, sessionID uuid.UUID, code int, reason string) error {
-	return b.publishToHubs(ctx, map[uuid.UUID]Event{
+	return b.publishToHubs(ctx, map[uuid.UUID]hubEvent{
 		hubID: {
 			SessionIDs: []uuid.UUID{sessionID},
-			Close:      &CloseDirective{Code: code, Reason: reason},
+			Close:      &closeDirective{Code: code, Reason: reason},
 		},
 	})
 }
@@ -94,14 +94,14 @@ func (b *Broadcaster) publish(
 		return fmt.Errorf("gateway: marshal %s message: %w", messageType, err)
 	}
 
-	events := make(map[uuid.UUID]Event, len(hubSessions))
+	events := make(map[uuid.UUID]hubEvent, len(hubSessions))
 	for hubID, sessionIDs := range hubSessions {
-		events[hubID] = Event{SessionIDs: sessionIDs, Message: message}
+		events[hubID] = hubEvent{SessionIDs: sessionIDs, Message: message}
 	}
 	return b.publishToHubs(ctx, events)
 }
 
-func (b *Broadcaster) publishToHubs(ctx context.Context, events map[uuid.UUID]Event) error {
+func (b *Broadcaster) publishToHubs(ctx context.Context, events map[uuid.UUID]hubEvent) error {
 	messages := make(map[string][]byte, len(events))
 	for hubID, event := range events {
 		data, err := json.Marshal(event)

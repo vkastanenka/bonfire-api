@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"time"
 
 	"bonfire-api/internal/redisx"
@@ -18,8 +17,8 @@ const (
 	resubscribeMax  = 30 * time.Second
 )
 
-// subscribeLoop keeps the hub subscribed to its events channel until ctx ends.
-func (h *Hub) subscribeLoop(ctx context.Context) {
+// subscribeWorker keeps the hub subscribed to its events channel until ctx ends.
+func (h *Hub) subscribeWorker(ctx context.Context) {
 	attempt := 0
 	for ctx.Err() == nil {
 		sub, err := h.pubsub.Subscribe(ctx, hubEventsChannel(h.id))
@@ -29,8 +28,8 @@ func (h *Hub) subscribeLoop(ctx context.Context) {
 			}
 			attempt++
 			delay := util.Backoff(attempt, resubscribeBase, resubscribeMax)
-			slog.ErrorContext(ctx, "failed to subscribe to hub events",
-				"hub_id", h.id, "attempt", attempt,
+			h.log.ErrorContext(ctx, "failed to subscribe to hub events",
+				"attempt", attempt,
 				"retry_in", delay.Round(time.Millisecond), "error", err)
 			if !util.SleepCtx(ctx, delay) {
 				return
@@ -39,13 +38,13 @@ func (h *Hub) subscribeLoop(ctx context.Context) {
 		}
 
 		attempt = 0
-		slog.InfoContext(ctx, "subscribed to hub events", "hub_id", h.id)
+		h.log.InfoContext(ctx, "subscribed to hub events")
 
 		h.resyncAll() // Clients connected while unsubscribed may have missed events.
 		h.listen(ctx, sub)
 
 		if err := sub.Close(); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "failed to close subscription", "hub_id", h.id, "error", err)
+			h.log.WarnContext(ctx, "failed to close subscription", "error", err)
 		}
 
 		if !util.SleepCtx(ctx, resubscribeBase) {
@@ -65,7 +64,7 @@ func (h *Hub) listen(ctx context.Context, sub *redisx.Subscription) {
 		case msg, ok := <-ch:
 			if !ok {
 				if ctx.Err() == nil {
-					slog.WarnContext(ctx, "hub subscription closed", "hub_id", h.id)
+					h.log.WarnContext(ctx, "hub subscription closed")
 				}
 				return
 			}
@@ -94,13 +93,13 @@ func (h *Hub) resyncAll() {
 func (h *Hub) deliver(ctx context.Context, payload string) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "recovered panic delivering hub event", "hub_id", h.id, "panic", r)
+			h.log.ErrorContext(ctx, "recovered panic delivering hub event", "panic", r)
 		}
 	}()
 
 	var event hubEvent
 	if err := json.Unmarshal([]byte(payload), &event); err != nil {
-		slog.ErrorContext(ctx, "failed to unmarshal hub event", "hub_id", h.id, "error", err)
+		h.log.ErrorContext(ctx, "failed to unmarshal hub event", "error", err)
 		return
 	}
 	if event.Close == nil && len(event.Message) == 0 {
@@ -116,23 +115,28 @@ func (h *Hub) deliver(ctx context.Context, payload string) {
 			continue
 		}
 		if event.Close != nil {
-			code, reason := sanitizeCloseCode(event.Close.Code), event.Close.Reason
-			go func() {
-				if code == closeCodeSessionReplaced {
-					if !c.registered.Load() {
-						return // Still registering; this close is likely stale.
-					}
-					out := h.sessions.heartbeat(ctx, h.id, []heartbeatEntry{{userID: c.userID, sessionID: c.sessionID}})
-					if out[0].err != nil || out[0].status != heartbeatReplaced {
-						return // The regular heartbeat will catch a missed replacement.
-					}
-				}
-				c.closeWith(code, reason)
-			}()
+			go h.closeSession(ctx, c, sanitizeCloseCode(event.Close.Code), event.Close.Reason)
 			continue
 		}
 		c.enqueue(event.Message) // Never blocks.
 	}
+}
+
+// closeSession applies a close directive, ignoring stale replacements.
+func (h *Hub) closeSession(ctx context.Context, c *client, code int, reason string) {
+	if code == closeCodeSessionReplaced && !h.isReplaced(ctx, c) {
+		return
+	}
+	c.closeWith(code, reason)
+}
+
+// isReplaced reports whether another hub now owns the session.
+func (h *Hub) isReplaced(ctx context.Context, c *client) bool {
+	if !c.registered.Load() {
+		return false
+	}
+	out := h.sessions.heartbeat(ctx, h.id, []clientRef{{userID: c.userID, sessionID: c.sessionID}})
+	return out[0].err == nil && out[0].status == heartbeatReplaced
 }
 
 // sanitizeCloseCode restricts codes to ones that may be sent on the wire.

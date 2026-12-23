@@ -22,9 +22,7 @@ const (
 	presenceGracePeriod = 10 * time.Second
 
 	// Global ZSET of userID -> next offline check, in Unix milliseconds.
-	presenceDueKey = "gateway:presence-due:v1"
-
-	// Maximum items per pipeline, bounding the size of each round trip.
+	presenceDueKey     = "gateway:presence-due:v1"
 	heartbeatBatchSize = 500
 	removeBatchSize    = 500
 	readBatchSize      = 500
@@ -170,8 +168,8 @@ func (h heartbeatStatus) String() string {
 	}
 }
 
-// heartbeatEntry identifies a session to renew.
-type heartbeatEntry struct {
+// clientRef identifies a session to remove.
+type clientRef struct {
 	userID    uuid.UUID
 	sessionID uuid.UUID
 }
@@ -180,12 +178,6 @@ type heartbeatEntry struct {
 type heartbeatOutcome struct {
 	status heartbeatStatus
 	err    error
-}
-
-// clientRef identifies a session to remove.
-type clientRef struct {
-	userID    uuid.UUID
-	sessionID uuid.UUID
 }
 
 // register records a session's route and presence, then schedules a
@@ -278,12 +270,15 @@ func (s *SessionStore) unregisterAll(ctx context.Context, hubID uuid.UUID, refs 
 func (s *SessionStore) heartbeat(
 	ctx context.Context,
 	hubID uuid.UUID,
-	entries []heartbeatEntry,
+	entries []clientRef,
 ) []heartbeatOutcome {
 	out := make([]heartbeatOutcome, len(entries))
 	for start := 0; start < len(entries); start += heartbeatBatchSize {
 		end := min(start+heartbeatBatchSize, len(entries))
-		s.heartbeatBatch(ctx, hubID, entries[start:end], out[start:end])
+
+		batchCtx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
+		s.heartbeatBatch(batchCtx, hubID, entries[start:end], out[start:end])
+		cancel()
 	}
 	return out
 }
@@ -295,17 +290,17 @@ func (s *SessionStore) heartbeat(
 func (s *SessionStore) heartbeatBatch(
 	ctx context.Context,
 	hubID uuid.UUID,
-	entries []heartbeatEntry,
+	entries []clientRef,
 	out []heartbeatOutcome,
 ) {
 	hub := hubID.String()
 	connSecs := int(connKeyTTL / time.Second)
 	presenceSecs := int(presenceKeyTTL / time.Second)
 
-	keysFor := func(e heartbeatEntry) []string {
+	keysFor := func(e clientRef) []string {
 		return []string{connKey(e.userID), presenceKey(e.userID)}
 	}
-	argsFor := func(e heartbeatEntry) []any {
+	argsFor := func(e clientRef) []any {
 		return []any{hub, e.sessionID.String(), connSecs, presenceSecs}
 	}
 

@@ -35,7 +35,7 @@ type hubSessions interface {
 	register(ctx context.Context, hubID, userID, sessionID uuid.UUID, p Presence) (registerResult, error)
 	unregister(ctx context.Context, hubID, userID, sessionID uuid.UUID) error
 	unregisterAll(ctx context.Context, hubID uuid.UUID, refs []clientRef) error
-	heartbeat(ctx context.Context, hubID uuid.UUID, entries []heartbeatEntry) []heartbeatOutcome
+	heartbeat(ctx context.Context, hubID uuid.UUID, entries []clientRef) []heartbeatOutcome
 }
 
 type hubPresence interface {
@@ -124,8 +124,8 @@ func (h *Hub) Run(ctx context.Context) {
 		panic("gateway hub: Run called more than once")
 	}
 
-	h.wg.Go(func() { h.subscribeLoop(ctx) })
-	h.wg.Go(func() { h.heartbeatLoop(ctx) })
+	h.wg.Go(func() { h.subscribeWorker(ctx) })
+	h.wg.Go(func() { h.heartbeatWorker(ctx) })
 
 	go func() {
 		h.wg.Wait()

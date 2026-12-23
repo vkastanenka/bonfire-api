@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -19,6 +20,50 @@ const (
 type Message struct {
 	Payload string
 	Gap     bool // True if earlier messages may have been dropped or missed.
+}
+
+// Subscription streams messages from a single Redis channel.
+type Subscription struct {
+	pubsub *redis.PubSub
+	ch     chan Message
+	done   chan struct{}
+	stop   func()
+}
+
+// Channel returns the message stream; it closes after Close.
+func (s *Subscription) Channel() <-chan Message {
+	return s.ch
+}
+
+// Close ends the subscription.
+func (s *Subscription) Close() error {
+	s.stop()
+	return s.pubsub.Close()
+}
+
+// listen forwards messages, reporting a gap when one is dropped.
+func (s *Subscription) listen() {
+	defer close(s.ch)
+
+	for v := range s.pubsub.ChannelWithSubscriptions() {
+		msg, ok := toMessage(v)
+		if !ok {
+			continue
+		}
+
+		select {
+		case s.ch <- msg:
+			continue
+		default:
+		}
+
+		slog.Warn("redisx: subscription buffer full, dropping message")
+		select {
+		case s.ch <- Message{Gap: true}:
+		case <-s.done:
+			return
+		}
+	}
 }
 
 // PubSub publishes and subscribes to Redis channels.
@@ -55,52 +100,15 @@ func (ps *PubSub) Subscribe(ctx context.Context, channel string) (*Subscription,
 		return nil, fmt.Errorf("redisx: subscribe %s: %w", channel, err)
 	}
 
+	done := make(chan struct{})
 	sub := &Subscription{
 		pubsub: pb,
 		ch:     make(chan Message, channelBuffer),
+		done:   done,
+		stop:   sync.OnceFunc(func() { close(done) }),
 	}
 	go sub.listen()
 	return sub, nil
-}
-
-// Subscription streams messages from a single Redis channel.
-type Subscription struct {
-	pubsub *redis.PubSub
-	ch     chan Message
-}
-
-// Channel returns the message stream; it closes after Close.
-func (s *Subscription) Channel() <-chan Message {
-	return s.ch
-}
-
-// Close closes the underlying Redis subscription.
-func (s *Subscription) Close() error {
-	return s.pubsub.Close()
-}
-
-// listen drains go-redis events and forwards normalized messages to s.ch.
-// It closes s.ch when the underlying pub/sub channel exits.
-func (s *Subscription) listen() {
-	defer close(s.ch)
-
-	var gap bool
-	for v := range s.pubsub.ChannelWithSubscriptions() {
-		msg, ok := toMessage(v)
-		if !ok {
-			continue
-		}
-
-		msg.Gap = msg.Gap || gap
-		select {
-		case s.ch <- msg:
-			gap = false
-		default:
-			// Buffer full: drop this delivery and carry gap forward to the next send.
-			gap = true
-			slog.Warn("redisx: subscription buffer full, dropping message")
-		}
-	}
 }
 
 // toMessage normalizes go-redis pub/sub events into Message values.

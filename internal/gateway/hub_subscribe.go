@@ -8,6 +8,7 @@ import (
 	"bonfire-api/internal/redisx"
 	"bonfire-api/internal/util"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -20,8 +21,9 @@ const (
 // subscribeWorker keeps the hub subscribed to its events channel until ctx ends.
 func (h *Hub) subscribeWorker(ctx context.Context) {
 	attempt := 0
+
 	for ctx.Err() == nil {
-		sub, err := h.pubsub.Subscribe(ctx, hubEventsChannel(h.id))
+		connected, err := h.subscribeOnce(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -30,27 +32,42 @@ func (h *Hub) subscribeWorker(ctx context.Context) {
 			delay := util.Backoff(attempt, resubscribeBase, resubscribeMax)
 			h.log.ErrorContext(ctx, "failed to subscribe to hub events",
 				"attempt", attempt,
-				"retry_in", delay.Round(time.Millisecond), "error", err)
+				"retry_in", delay.Round(time.Millisecond),
+				"error", err,
+			)
 			if !util.SleepCtx(ctx, delay) {
 				return
 			}
 			continue
 		}
 
-		attempt = 0
-		h.log.InfoContext(ctx, "subscribed to hub events")
-
-		h.resyncAll() // Clients connected while unsubscribed may have missed events.
-		h.listen(ctx, sub)
-
-		if err := sub.Close(); err != nil && ctx.Err() == nil {
-			h.log.WarnContext(ctx, "failed to close subscription", "error", err)
+		if connected {
+			attempt = 0
 		}
 
 		if !util.SleepCtx(ctx, resubscribeBase) {
 			return
 		}
 	}
+}
+
+func (h *Hub) subscribeOnce(ctx context.Context) (bool, error) {
+	sub, err := h.pubsub.Subscribe(ctx, hubEventsChannel(h.id))
+	if err != nil {
+		return false, err
+	}
+
+	h.log.InfoContext(ctx, "subscribed to hub events")
+
+	// Clients connected while unsubscribed may have missed events.
+	h.resyncAll()
+	h.listen(ctx, sub)
+
+	if err := sub.Close(); err != nil && ctx.Err() == nil {
+		h.log.WarnContext(ctx, "failed to close subscription", "error", err)
+	}
+
+	return true, nil
 }
 
 // listen delivers events until ctx is canceled or the subscription closes.
@@ -77,18 +94,6 @@ func (h *Hub) listen(ctx context.Context, sub *redisx.Subscription) {
 	}
 }
 
-// resyncAll closes every client, spread over time, so each refetches state.
-func (h *Hub) resyncAll() {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	for _, c := range h.clients {
-		time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
-			c.closeWith(closeCodeResync, "resync")
-		})
-	}
-}
-
 // deliver applies one hub event to the local sessions it targets.
 func (h *Hub) deliver(ctx context.Context, payload string) {
 	defer func() {
@@ -106,19 +111,44 @@ func (h *Hub) deliver(ctx context.Context, payload string) {
 		return
 	}
 
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	for _, sessionID := range event.SessionIDs {
-		c, ok := h.clients[sessionID]
-		if !ok {
-			continue
-		}
+	targets := h.lookupClients(event.SessionIDs)
+	for _, c := range targets {
 		if event.Close != nil {
-			go h.closeSession(ctx, c, sanitizeCloseCode(event.Close.Code), event.Close.Reason)
+			code := sanitizeCloseCode(event.Close.Code)
+			reason := event.Close.Reason
+			go h.closeSession(ctx, c, code, reason)
 			continue
 		}
 		c.enqueue(event.Message) // Never blocks.
+	}
+}
+
+func (h *Hub) lookupClients(sessionIDs []uuid.UUID) []*client {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	targets := make([]*client, 0, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		if c, ok := h.clients[sessionID]; ok {
+			targets = append(targets, c)
+		}
+	}
+	return targets
+}
+
+// resyncAll closes every client, spread over time, so each refetches state.
+func (h *Hub) resyncAll() {
+	h.mu.RLock()
+	clients := make([]*client, 0, len(h.clients))
+	for _, c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.RUnlock()
+
+	for _, c := range clients {
+		time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
+			c.closeWith(closeCodeResync, "resync")
+		})
 	}
 }
 
@@ -136,7 +166,7 @@ func (h *Hub) isReplaced(ctx context.Context, c *client) bool {
 		return false
 	}
 	out := h.sessions.heartbeat(ctx, h.id, []clientRef{{userID: c.userID, sessionID: c.sessionID}})
-	return out[0].err == nil && out[0].status == heartbeatReplaced
+	return len(out) > 0 && out[0].err == nil && out[0].status == heartbeatReplaced
 }
 
 // sanitizeCloseCode restricts codes to ones that may be sent on the wire.

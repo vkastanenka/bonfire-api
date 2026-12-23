@@ -219,7 +219,7 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 		return
 	}
 
-	c.markReady()
+	c.register()
 
 	h.shardWG.Go(func() { h.finishRegistration(ctx, c, res) })
 

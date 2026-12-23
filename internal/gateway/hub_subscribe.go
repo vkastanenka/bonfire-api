@@ -12,9 +12,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Delivery is fire-and-forget over Redis pub/sub. Disconnected clients miss
-// events, so on every (re)connect they must refetch state from bootstrap.
-
 const (
 	resyncSpread    = 5 * time.Second
 	resubscribeBase = 500 * time.Millisecond

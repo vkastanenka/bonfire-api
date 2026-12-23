@@ -90,24 +90,24 @@ type client struct {
 	userID    uuid.UUID
 	sessionID uuid.UUID
 
-	hub     *Hub              // Hub instance that the client belongs to.
-	conn    *websocket.Conn   // WebSocket connection.
-	send    chan []byte       // Buffers outbound frames for writes.
-	inbound chan inboundFrame // Buffers inbound frames for handler execution.
-	limiter *rate.Limiter     // Enforces inbound frame rate and burst.
+	hub     *Hub
+	conn    *websocket.Conn
+	send    chan []byte
+	inbound chan inboundFrame
+	limiter *rate.Limiter
 
 	ctx        context.Context
 	ctxCancel  context.CancelFunc
-	started    atomic.Bool    // Set by startPumps; makes repeat calls no-ops.
-	registered atomic.Bool    // Set once registration succeeds; gates heartbeats.
-	closeOnce  sync.Once      // Runs closeWith's teardown once.
-	closing    atomic.Bool    // Set when close begins; enqueue then drops frames.
-	wg         sync.WaitGroup // Tracks all goroutines launched by startPumps.
+	started    atomic.Bool
+	registered atomic.Bool
+	closeOnce  sync.Once
+	closing    atomic.Bool
+	wg         sync.WaitGroup
 
 	done    chan struct{} // Closed when all goroutines have finished exiting.
-	strikes int           // Counts invalid frames; accessed only by readPump.
+	strikes int           // Counts invalid frames.
 
-	log *slog.Logger // Tags every record with the connection's IDs.
+	log *slog.Logger
 }
 
 // inboundFrame is a validated inbound message with its resolved handler.

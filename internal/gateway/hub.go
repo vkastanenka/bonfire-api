@@ -38,7 +38,7 @@ type hubStore interface {
 	heartbeat(ctx context.Context, hubID uuid.UUID, entries []heartbeatEntry) []heartbeatOutcome
 }
 
-type clientRegistration struct {
+type registration struct {
 	c        *client
 	presence Presence
 }
@@ -53,22 +53,22 @@ type Hub struct {
 	pubsub       pubSub
 	errFormatter errs.Formatter
 
-	registerCh   chan clientRegistration
+	registerCh   chan registration
 	unregisterCh chan *client
+	started      atomic.Bool
 	done         chan struct{} // Closed when shutdown begins.
 	subDone      chan struct{} // Closed when subscribeLoop exits.
-	started      atomic.Bool
 
-	ctx    context.Context // Parent of all client contexts.
+	ctx    context.Context
 	cancel context.CancelFunc
 
 	mu       sync.RWMutex
-	clients  map[uuid.UUID]*client     // Keyed by session ID; guarded by mu.
-	handlers map[string]messageHandler // Read-only once Run starts.
+	clients  map[uuid.UUID]*client // Keyed by session ID; guarded by mu.
+	handlers map[string]messageHandler
 }
 
-// NewHub returns a Hub. Call Run to start it.
-func NewHub(sessions hubStore, broadcaster *Broadcaster, presence *PresenceService, pubsub pubSub, errFormatter errs.Formatter) *Hub {
+// NewHub returns a Hub.
+func NewHub(sessions hubStore, presence *PresenceService, broadcaster *Broadcaster, pubsub pubSub, errFormatter errs.Formatter) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Hub{
 		id:           uuid.New(),
@@ -77,7 +77,7 @@ func NewHub(sessions hubStore, broadcaster *Broadcaster, presence *PresenceServi
 		presence:     presence,
 		pubsub:       pubsub,
 		errFormatter: errFormatter,
-		registerCh:   make(chan clientRegistration, registrationBufferLength),
+		registerCh:   make(chan registration, registrationBufferLength),
 		unregisterCh: make(chan *client, registrationBufferLength),
 		done:         make(chan struct{}),
 		subDone:      make(chan struct{}),
@@ -115,8 +115,7 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
-// newClient builds a client whose lifetime is tied to the hub, not the
-// HTTP request that upgraded the connection.
+// newClient builds a client whose lifetime is tied to the hub.
 func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
 	return newClient(h.ctx, userID, sessionID, h, conn)
 }
@@ -124,15 +123,23 @@ func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *clie
 // queueRegister queues c for registration. If the hub has stopped, c is
 // closed and errHubClosed is returned.
 func (h *Hub) queueRegister(c *client, presence Presence) error {
+	// Checked first: select picks randomly if the queue also has room.
 	select {
 	case <-h.done:
+		return rejectClient(c)
 	default:
-		select {
-		case h.registerCh <- clientRegistration{c: c, presence: presence}:
-			return nil
-		case <-h.done:
-		}
 	}
+
+	select {
+	case h.registerCh <- registration{c: c, presence: presence}:
+		return nil
+	case <-h.done:
+		return rejectClient(c)
+	}
+}
+
+// rejectClient closes a client offered to a stopped hub.
+func rejectClient(c *client) error {
 	c.closeWith(websocket.CloseGoingAway, "server shutting down")
 	return errHubClosed
 }

@@ -131,7 +131,7 @@ type errorBody struct {
 
 // newClient returns a ws client whose context is derived from ctx.
 func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *client {
-	clientCtx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
 	id := uuid.New()
 
 	return &client{
@@ -143,7 +143,7 @@ func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn 
 		send:      make(chan []byte, sendBufferLength),
 		inbound:   make(chan inboundFrame, inboundBufferLength),
 		limiter:   rate.NewLimiter(inboundRate, inboundBurst),
-		ctx:       clientCtx,
+		ctx:       ctx,
 		ctxCancel: cancel,
 		done:      make(chan struct{}),
 		log: slog.With(

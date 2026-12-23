@@ -30,12 +30,19 @@ var (
 	errHubClosed = errors.New("gateway: hub is closed")
 )
 
-// hubStore is the session storage a Hub needs.
-type hubStore interface {
+type hubSessions interface {
 	register(ctx context.Context, hubID, userID, sessionID uuid.UUID, p Presence) (registerResult, error)
 	unregister(ctx context.Context, hubID, userID, sessionID uuid.UUID) error
 	unregisterAll(ctx context.Context, hubID uuid.UUID, refs []clientRef) error
 	heartbeat(ctx context.Context, hubID uuid.UUID, entries []heartbeatEntry) []heartbeatOutcome
+}
+
+type hubPresence interface {
+	announce(ctx context.Context, userID uuid.UUID, res registerResult)
+}
+
+type hubBroadcaster interface {
+	CloseSession(ctx context.Context, hubID uuid.UUID, sessionID uuid.UUID, code int, reason string) error
 }
 
 type registration struct {
@@ -47,44 +54,52 @@ type registration struct {
 type Hub struct {
 	id uuid.UUID
 
-	sessions     hubStore
-	broadcaster  *Broadcaster
-	presence     *PresenceService
+	sessions     hubSessions
+	presence     hubPresence
+	broadcaster  hubBroadcaster
 	pubsub       pubSub
 	errFormatter errs.Formatter
 
-	registerCh   chan registration
-	unregisterCh chan *client
-	started      atomic.Bool
-	done         chan struct{} // Closed when shutdown begins.
-	subDone      chan struct{} // Closed when subscribeLoop exits.
+	register   chan registration
+	unregister chan *client
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	// TODO: Align between client?
+	ctx     context.Context
+	cancel  context.CancelFunc
+	started atomic.Bool
+	done    chan struct{} // Closed when shutdown begins.
+	subDone chan struct{} // Closed when subscribeLoop exits.
 
 	mu       sync.RWMutex
 	clients  map[uuid.UUID]*client // Keyed by session ID; guarded by mu.
 	handlers map[string]messageHandler
+
+	log *slog.Logger
 }
 
 // NewHub returns a Hub.
-func NewHub(sessions hubStore, presence *PresenceService, broadcaster *Broadcaster, pubsub pubSub, errFormatter errs.Formatter) *Hub {
+func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, errFormatter errs.Formatter) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
+	id := uuid.New()
+
 	return &Hub{
-		id:           uuid.New(),
+		id:           id,
 		sessions:     sessions,
 		broadcaster:  broadcaster,
 		presence:     presence,
 		pubsub:       pubsub,
 		errFormatter: errFormatter,
-		registerCh:   make(chan registration, registrationBufferLength),
-		unregisterCh: make(chan *client, registrationBufferLength),
+		register:     make(chan registration, registrationBufferLength),
+		unregister:   make(chan *client, registrationBufferLength),
 		done:         make(chan struct{}),
 		subDone:      make(chan struct{}),
 		ctx:          ctx,
 		cancel:       cancel,
 		clients:      make(map[uuid.UUID]*client),
 		handlers:     make(map[string]messageHandler),
+		log: slog.With(
+			"hub_id", id,
+		),
 	}
 }
 
@@ -107,9 +122,9 @@ func (h *Hub) Run(ctx context.Context) {
 		case <-ctx.Done():
 			h.shutdown()
 			return
-		case reg := <-h.registerCh:
+		case reg := <-h.register:
 			h.registerClient(ctx, reg.c, reg.presence)
-		case c := <-h.unregisterCh:
+		case c := <-h.unregister:
 			h.unregisterClient(ctx, c)
 		}
 	}
@@ -131,7 +146,7 @@ func (h *Hub) queueRegister(c *client, presence Presence) error {
 	}
 
 	select {
-	case h.registerCh <- registration{c: c, presence: presence}:
+	case h.register <- registration{c: c, presence: presence}:
 		return nil
 	case <-h.done:
 		return rejectClient(c)
@@ -147,7 +162,7 @@ func rejectClient(c *client) error {
 // queueUnregister queues c for removal. It is a no-op during shutdown.
 func (h *Hub) queueUnregister(c *client) {
 	select {
-	case h.unregisterCh <- c:
+	case h.unregister <- c:
 	case <-h.done:
 	}
 }
@@ -283,7 +298,7 @@ func (h *Hub) drainPending() []*client {
 	var pending []*client
 	for {
 		select {
-		case reg := <-h.registerCh:
+		case reg := <-h.register:
 			pending = append(pending, reg.c)
 		default:
 			return pending

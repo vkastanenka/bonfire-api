@@ -17,6 +17,10 @@ const (
 	sweepConcurrency = 10
 )
 
+type relationCache interface {
+	GetFriendChannels(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, map[uuid.UUID]uuid.UUID, error)
+}
+
 // PresenceService manages presence changes and notifies those affected.
 type PresenceService struct {
 	sessions    *SessionStore

@@ -2,31 +2,30 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"bonfire-api/internal/errs"
+	"bonfire-api/internal/redisx"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
 const (
-	registrationBufferLength = 256             // Capacity of the register/unregister queues.
-	hubOpTimeout             = 3 * time.Second // Per store call during (un)registration.
-	shutdownTimeout          = 5 * time.Second // Bounds the whole shutdown.
-	clientWaitTimeout        = 2 * time.Second // Wait for client goroutines during shutdown.
+	registrationBufferLength = 256
+	sessionStoreTimeout      = 3 * time.Second
+	shutdownTimeout          = 5 * time.Second
+	clientWaitTimeout        = 2 * time.Second
 
-	// Application close codes (4000-4999).
-	closeCodeSessionReplaced = 4001 // A newer connection took over the session.
-	closeCodeResync          = 4002 // Client must reconnect and refetch state.
+	closeCodeSessionReplaced = 4001
+	closeCodeResync          = 4002
 )
 
 var (
-	errHubClosed = errors.New("gateway: hub is closed")
+	errHubClosed = errs.Internal("GATEWAY_HUB_CLOSED", "Gateway hub is closed.")
 )
 
 type hubSessions interface {
@@ -49,12 +48,17 @@ type hubHandlers interface {
 	freeze()
 }
 
+type pubSub interface {
+	Publish(ctx context.Context, messages map[string][]byte) error
+	Subscribe(ctx context.Context, channel string) (*redisx.Subscription, error)
+}
+
 type registration struct {
 	c        *client
 	presence Presence
 }
 
-// Hub manages client Websocket connection lifecycles.
+// Hub manages client ws connection lifecycles.
 type Hub struct {
 	id uuid.UUID
 
@@ -68,11 +72,12 @@ type Hub struct {
 	register   chan registration
 	unregister chan *client
 
-	ctx            context.Context
-	cancel         context.CancelFunc
-	started        atomic.Bool
-	stopping       chan struct{}
-	subscriberDone chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
+	started     atomic.Bool
+	stopping    chan struct{}
+	wg          sync.WaitGroup
+	workersDone chan struct{}
 
 	mu      sync.RWMutex
 	clients map[uuid.UUID]*client
@@ -80,46 +85,44 @@ type Hub struct {
 	log *slog.Logger
 }
 
-// NewHub returns a Hub.
 func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, handlers hubHandlers, errFormatter errs.Formatter) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	id := uuid.New()
 	handlers.freeze()
 
 	return &Hub{
-		id:             id,
-		sessions:       sessions,
-		broadcaster:    broadcaster,
-		presence:       presence,
-		pubsub:         pubsub,
-		handlers:       handlers,
-		errFormatter:   errFormatter,
-		register:       make(chan registration, registrationBufferLength),
-		unregister:     make(chan *client, registrationBufferLength),
-		ctx:            ctx,
-		cancel:         cancel,
-		stopping:       make(chan struct{}),
-		subscriberDone: make(chan struct{}),
-		clients:        make(map[uuid.UUID]*client),
+		id:           id,
+		sessions:     sessions,
+		broadcaster:  broadcaster,
+		presence:     presence,
+		pubsub:       pubsub,
+		handlers:     handlers,
+		errFormatter: errFormatter,
+		register:     make(chan registration, registrationBufferLength),
+		unregister:   make(chan *client, registrationBufferLength),
+		ctx:          ctx,
+		cancel:       cancel,
+		stopping:     make(chan struct{}),
+		workersDone:  make(chan struct{}),
+		clients:      make(map[uuid.UUID]*client),
 		log: slog.With(
 			"hub_id", id,
 		),
 	}
 }
 
-// Run processes registrations until ctx is canceled, then shuts the hub down.
-// It panics if called more than once.
-//
-// Registration and unregistration are serialized on this goroutine. The store
-// only compares hub IDs, so a session's unregister racing its replacement's
-// register could erase the new route.
 func (h *Hub) Run(ctx context.Context) {
 	if !h.started.CompareAndSwap(false, true) {
 		panic("gateway hub: Run called more than once")
 	}
 
-	go h.subscribeLoop(ctx)
-	go h.heartbeatLoop(ctx)
+	h.wg.Go(func() { h.subscribeLoop(ctx) })
+	h.wg.Go(func() { h.heartbeatLoop(ctx) })
+
+	go func() {
+		h.wg.Wait()
+		close(h.workersDone)
+	}()
 
 	for {
 		select {
@@ -134,35 +137,30 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
-// newClient builds a client whose lifetime is tied to the hub.
 func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
 	return newClient(h.ctx, userID, sessionID, h, h.handlers, h.errFormatter, conn)
 }
 
-// queueRegister queues c for registration. If the hub has stopped, c is
-// closed and errHubClosed is returned. 2 checks since queue might have room.
 func (h *Hub) queueRegister(c *client, presence Presence) error {
 	select {
+	case h.register <- registration{c: c, presence: presence}:
 	case <-h.stopping:
-		return rejectClient(c)
-	default:
+		return reject(c)
 	}
 
 	select {
-	case h.register <- registration{c: c, presence: presence}:
-		return nil
 	case <-h.stopping:
-		return rejectClient(c)
+		return reject(c)
+	default:
+		return nil
 	}
 }
 
-// rejectClient closes a client offered to a stopped hub.
-func rejectClient(c *client) error {
+func reject(c *client) error {
 	c.closeWith(websocket.CloseGoingAway, "server shutting down")
 	return errHubClosed
 }
 
-// queueUnregister queues c for removal. It is a no-op during shutdown.
 func (h *Hub) queueUnregister(c *client) {
 	select {
 	case h.unregister <- c:
@@ -177,7 +175,7 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 
 	h.setClient(c)
 
-	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
+	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionStoreTimeout)
 	defer cancel()
 
 	res, err := h.sessions.register(reqCtx, h.id, c.userID, c.sessionID, presence)
@@ -189,7 +187,13 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 	c.registered.Store(true)
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
+		defer func() {
+			if r := recover(); r != nil {
+				c.log.ErrorContext(ctx, "recovered panic after registration", "panic", r)
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionStoreTimeout)
 		defer cancel()
 		h.closeReplaced(ctx, c, res.prevHubID)
 		h.presence.announce(ctx, c.userID, res)
@@ -198,8 +202,6 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 	c.log.InfoContext(ctx, "client connected to gateway hub", "hub_id", h.id)
 }
 
-// setClient stores c under its session ID, closing any connection it replaces.
-// The close is asynchronous because it can block and this runs on the hub loop.
 func (h *Hub) setClient(c *client) {
 	h.mu.Lock()
 	old, exists := h.clients[c.sessionID]
@@ -211,7 +213,6 @@ func (h *Hub) setClient(c *client) {
 	}
 }
 
-// closeReplaced closes the session's old connection on another hub.
 func (h *Hub) closeReplaced(ctx context.Context, c *client, prevHubID uuid.UUID) {
 	if prevHubID == uuid.Nil {
 		return
@@ -223,14 +224,11 @@ func (h *Hub) closeReplaced(ctx context.Context, c *client, prevHubID uuid.UUID)
 }
 
 func (h *Hub) unregisterClient(ctx context.Context, c *client) {
-	// A replaced connection must not erase its replacement's route.
 	if !h.unsetClient(c) {
 		return
 	}
 
-	c.close()
-
-	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hubOpTimeout)
+	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionStoreTimeout)
 	defer cancel()
 
 	if err := h.sessions.unregister(reqCtx, h.id, c.userID, c.sessionID); err != nil {
@@ -240,7 +238,6 @@ func (h *Hub) unregisterClient(ctx context.Context, c *client) {
 	c.log.InfoContext(ctx, "client disconnected from gateway hub", "hub_id", h.id)
 }
 
-// unsetClient removes c and reports whether it was the session's current connection.
 func (h *Hub) unsetClient(c *client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -252,22 +249,19 @@ func (h *Hub) unsetClient(c *client) bool {
 	return true
 }
 
-// shutdown closes every client, waits briefly for their goroutines, and then
-// removes their routes.
 func (h *Hub) shutdown() {
-	close(h.stopping) // Unblocks queueRegister and queueUnregister.
+	close(h.stopping)
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	// Queued clients that never registered still hold live sockets.
 	clients := append(h.drainPending(), h.takeClients()...)
 	closeAll(clients, websocket.CloseGoingAway, "server shutting down")
 
 	select {
-	case <-h.subscriberDone:
+	case <-h.workersDone:
 	case <-ctx.Done():
-		slog.Warn("timed out waiting for hub subscription to stop", "hub_id", h.id)
+		slog.Warn("timed out waiting for hub workers to stop", "hub_id", h.id)
 	}
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, clientWaitTimeout)
@@ -276,11 +270,13 @@ func (h *Hub) shutdown() {
 		c.wait(waitCtx)
 	}
 
-	h.unregisterAll(ctx, clients)
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), sessionStoreTimeout)
+	defer cleanupCancel()
+
+	h.unregisterAll(cleanupCtx, clients)
 	h.cancel()
 }
 
-// drainPending empties the registration queue.
 func (h *Hub) drainPending() []*client {
 	var pending []*client
 	for {
@@ -293,7 +289,6 @@ func (h *Hub) drainPending() []*client {
 	}
 }
 
-// takeClients empties the registry and returns what it held.
 func (h *Hub) takeClients() []*client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -317,19 +312,14 @@ func (h *Hub) unregisterAll(ctx context.Context, clients []*client) {
 	}
 
 	if err := h.sessions.unregisterAll(ctx, h.id, refs); err != nil {
-		slog.ErrorContext(ctx, "failed to unregister hub clients", "hub_id", h.id, "error", err)
+		h.log.ErrorContext(ctx, "failed to unregister hub clients", "error", err)
 	}
 }
 
-// closeAll closes clients concurrently so slow peers don't use up the shutdown budget.
 func closeAll(clients []*client, code int, reason string) {
 	var wg sync.WaitGroup
 	for _, c := range clients {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c.closeWith(code, reason)
-		}()
+		wg.Go(func() { c.closeWith(code, reason) })
 	}
 	wg.Wait()
 }

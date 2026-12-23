@@ -20,8 +20,6 @@ const (
 
 // subscribeLoop keeps the hub subscribed to its events channel until ctx ends.
 func (h *Hub) subscribeLoop(ctx context.Context) {
-	defer close(h.subscriberDone)
-
 	attempt := 0
 	for ctx.Err() == nil {
 		sub, err := h.pubsub.Subscribe(ctx, hubEventsChannel(h.id))
@@ -118,8 +116,19 @@ func (h *Hub) deliver(ctx context.Context, payload string) {
 			continue
 		}
 		if event.Close != nil {
-			// closeWith can block, so don't hold up the fan-out.
-			go c.closeWith(sanitizeCloseCode(event.Close.Code), event.Close.Reason)
+			code, reason := sanitizeCloseCode(event.Close.Code), event.Close.Reason
+			go func() {
+				if code == closeCodeSessionReplaced {
+					if !c.registered.Load() {
+						return // Still registering; this close is likely stale.
+					}
+					out := h.sessions.heartbeat(ctx, h.id, []heartbeatEntry{{userID: c.userID, sessionID: c.sessionID}})
+					if out[0].err != nil || out[0].status != heartbeatReplaced {
+						return // The regular heartbeat will catch a missed replacement.
+					}
+				}
+				c.closeWith(code, reason)
+			}()
 			continue
 		}
 		c.enqueue(event.Message) // Never blocks.

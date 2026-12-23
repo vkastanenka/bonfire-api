@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 )
 
+var (
+	msgError = "ERROR"
+)
+
 // Message is the JSON frame exchanged with clients.
 type Message struct {
 	Type      string          `json:"t"`

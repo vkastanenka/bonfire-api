@@ -104,7 +104,7 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 
 	client := h.hub.newClient(userID, sessionID, conn)
 	h.hub.queueRegister(client, presence)
-	client.startPumps()
+	client.run()
 
 	return nil
 }

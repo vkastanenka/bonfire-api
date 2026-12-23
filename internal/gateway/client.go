@@ -77,6 +77,10 @@ type clientHub interface {
 	queueUnregister(c *client)
 }
 
+type clientHandlers interface {
+	get(msgType string) (messageHandler, bool)
+}
+
 // client represents a single active WebSocket connection.
 type client struct {
 	id        uuid.UUID
@@ -84,9 +88,10 @@ type client struct {
 	sessionID uuid.UUID
 
 	hub          clientHub
-	router       *Router
+	handlers     clientHandlers
 	errFormatter errs.Formatter
-	conn         *websocket.Conn
+
+	conn *websocket.Conn
 
 	inbound  chan inboundFrame
 	outbound chan []byte
@@ -126,22 +131,24 @@ type errorBody struct {
 }
 
 // newClient returns a ws client whose context is derived from ctx.
-func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub *Hub, conn *websocket.Conn) *client {
+func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub clientHub, handlers clientHandlers, errFormatter errs.Formatter, conn *websocket.Conn) *client {
 	ctx, cancel := context.WithCancel(ctx)
 	id := uuid.New()
 
 	return &client{
-		id:        id,
-		userID:    userID,
-		sessionID: sessionID,
-		hub:       hub,
-		conn:      conn,
-		send:      make(chan []byte, sendBufferLength),
-		inbound:   make(chan inboundFrame, inboundBufferLength),
-		limiter:   rate.NewLimiter(inboundRate, inboundBurst),
-		ctx:       ctx,
-		ctxCancel: cancel,
-		done:      make(chan struct{}),
+		id:           id,
+		userID:       userID,
+		sessionID:    sessionID,
+		hub:          hub,
+		handlers:     handlers,
+		errFormatter: errFormatter,
+		conn:         conn,
+		inbound:      make(chan inboundFrame, inboundBufferLength),
+		outbound:     make(chan []byte, sendBufferLength),
+		ctx:          ctx,
+		cancel:       cancel,
+		pumpsDone:    make(chan struct{}),
+		limiter:      rate.NewLimiter(inboundRate, inboundBurst),
 		log: slog.With(
 			"client_id", id,
 			"user_id", userID,
@@ -167,7 +174,7 @@ func (c *client) startPumps() {
 
 	go func() {
 		c.wg.Wait()
-		close(c.done)
+		close(c.pumpsDone)
 	}()
 }
 
@@ -179,7 +186,7 @@ func (c *client) wait(ctx context.Context) {
 	}
 
 	select {
-	case <-c.done:
+	case <-c.pumpsDone:
 	case <-ctx.Done():
 	}
 }
@@ -194,7 +201,7 @@ func (c *client) close() {
 func (c *client) closeWith(code int, reason string) {
 	c.closeOnce.Do(func() {
 		c.closing.Store(true)
-		c.ctxCancel()
+		c.cancel()
 
 		if len(reason) > maxCloseReasonLength {
 			reason = strings.ToValidUTF8(reason[:maxCloseReasonLength], "")
@@ -219,7 +226,7 @@ func (c *client) enqueue(msg []byte) bool {
 	}
 
 	select {
-	case c.send <- msg:
+	case c.outbound <- msg:
 		return true
 	default:
 		if c.closing.CompareAndSwap(false, true) {
@@ -293,7 +300,7 @@ func (c *client) dispatch(raw []byte) bool {
 		return c.strike(msg, errMissingType)
 	}
 
-	handler, ok := c.hub.router.handlers[msg.Type]
+	handler, ok := c.handlers.get(msg.Type)
 	if !ok {
 		return c.strike(msg, errUnknownType)
 	}
@@ -336,7 +343,7 @@ func (c *client) writePump() {
 		case <-c.ctx.Done():
 			return
 
-		case msg := <-c.send:
+		case msg := <-c.outbound:
 			if err := c.write(websocket.TextMessage, msg); err != nil {
 				return
 			}
@@ -401,11 +408,11 @@ func (c *client) executeHandler(frame inboundFrame) {
 	execCtx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), handlerTimeout)
 	defer cancel()
 
-	err := frame.handler(execCtx, ClientContext{
+	err := frame.handler(execCtx, Sender{
 		UserID:    c.userID,
 		SessionID: c.sessionID,
 		RequestID: frame.msg.RequestID,
-	}, frame.msg)
+	}, frame.msg.Data)
 	if err == nil {
 		return
 	}
@@ -429,7 +436,7 @@ func (c *client) executeHandler(frame inboundFrame) {
 
 // sendError reports err to the client.
 func (c *client) sendError(req Message, err error) {
-	s := c.hub.errFormatter.Format(errs.From(err), "")
+	s := c.errFormatter.Format(errs.From(err), "")
 	frame, err := encodeMessage(messageTypeError, req.RequestID, errorPayload{
 		ForType: req.Type,
 		Error:   errorBody{Status: s.Code.String(), Message: s.Message, Details: s.Details},

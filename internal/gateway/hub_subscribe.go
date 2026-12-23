@@ -20,7 +20,7 @@ const (
 
 // subscribeLoop keeps the hub subscribed to its events channel until ctx ends.
 func (h *Hub) subscribeLoop(ctx context.Context) {
-	defer close(h.subDone)
+	defer close(h.subscriberDone)
 
 	attempt := 0
 	for ctx.Err() == nil {

@@ -21,6 +21,7 @@ type Sender struct {
 
 type typedMessageHandler[T any] func(ctx context.Context, from Sender, payload T) error
 type messageHandler func(ctx context.Context, from Sender, data json.RawMessage) error
+type getMessageHandler func(msgType string) (messageHandler, bool)
 
 // MessageHandlers maps message types to their handlers.
 type MessageHandlers struct {

@@ -62,7 +62,7 @@ func (p *PresenceService) announce(ctx context.Context, userID uuid.UUID, res re
 // update applies a user's chosen presence and notifies those affected.
 func (p *PresenceService) update(ctx context.Context, userID uuid.UUID, presence Presence) error {
 	if !presence.IsValid() || presence.IsOffline() {
-		return errInvalidPayload
+		return errInvalidMessagePayload
 	}
 	prev, err := p.sessions.setPresence(ctx, userID, presence)
 	if err != nil || prev == PresenceOffline { // Offline: no live presence.

@@ -44,6 +44,11 @@ type hubBroadcaster interface {
 	CloseSession(ctx context.Context, hubID uuid.UUID, sessionID uuid.UUID, code int, reason string) error
 }
 
+type hubHandlers interface {
+	get(msgType string) (messageHandler, bool)
+	freeze()
+}
+
 type registration struct {
 	c        *client
 	presence Presence
@@ -57,7 +62,7 @@ type Hub struct {
 	presence     hubPresence
 	broadcaster  hubBroadcaster
 	pubsub       pubSub
-	router       *Router
+	handlers     hubHandlers
 	errFormatter errs.Formatter
 
 	register   chan registration
@@ -76,10 +81,10 @@ type Hub struct {
 }
 
 // NewHub returns a Hub.
-func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, router *Router, errFormatter errs.Formatter) *Hub {
+func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, handlers hubHandlers, errFormatter errs.Formatter) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	id := uuid.New()
-	router.freeze()
+	handlers.freeze()
 
 	return &Hub{
 		id:             id,
@@ -87,7 +92,7 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 		broadcaster:    broadcaster,
 		presence:       presence,
 		pubsub:         pubsub,
-		router:         router,
+		handlers:       handlers,
 		errFormatter:   errFormatter,
 		register:       make(chan registration, registrationBufferLength),
 		unregister:     make(chan *client, registrationBufferLength),
@@ -131,14 +136,14 @@ func (h *Hub) Run(ctx context.Context) {
 
 // newClient builds a client whose lifetime is tied to the hub.
 func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
-	return newClient(h.ctx, userID, sessionID, h, conn)
+	return newClient(h.ctx, userID, sessionID, h, h.handlers, h.errFormatter, conn)
 }
 
 // queueRegister queues c for registration. If the hub has stopped, c is
 // closed and errHubClosed is returned. 2 checks since queue might have room.
 func (h *Hub) queueRegister(c *client, presence Presence) error {
 	select {
-	case <-h.done:
+	case <-h.stopping:
 		return rejectClient(c)
 	default:
 	}
@@ -146,7 +151,7 @@ func (h *Hub) queueRegister(c *client, presence Presence) error {
 	select {
 	case h.register <- registration{c: c, presence: presence}:
 		return nil
-	case <-h.done:
+	case <-h.stopping:
 		return rejectClient(c)
 	}
 }
@@ -161,7 +166,7 @@ func rejectClient(c *client) error {
 func (h *Hub) queueUnregister(c *client) {
 	select {
 	case h.unregister <- c:
-	case <-h.done:
+	case <-h.stopping:
 	}
 }
 
@@ -250,7 +255,7 @@ func (h *Hub) unsetClient(c *client) bool {
 // shutdown closes every client, waits briefly for their goroutines, and then
 // removes their routes.
 func (h *Hub) shutdown() {
-	close(h.done) // Unblocks queueRegister and queueUnregister.
+	close(h.stopping) // Unblocks queueRegister and queueUnregister.
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
@@ -260,7 +265,7 @@ func (h *Hub) shutdown() {
 	closeAll(clients, websocket.CloseGoingAway, "server shutting down")
 
 	select {
-	case <-h.subDone:
+	case <-h.subscriberDone:
 	case <-ctx.Done():
 		slog.Warn("timed out waiting for hub subscription to stop", "hub_id", h.id)
 	}

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/binary"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -15,10 +16,12 @@ import (
 )
 
 const (
-	registrationBufferLength = 256
-	sessionStoreTimeout      = 3 * time.Second
-	shutdownTimeout          = 5 * time.Second
-	clientWaitTimeout        = 2 * time.Second
+	shardCount        = 32
+	shardBufferLength = 64
+
+	sessionStoreTimeout = 3 * time.Second
+	shutdownTimeout     = 5 * time.Second
+	clientWaitTimeout   = 2 * time.Second
 
 	closeCodeSessionReplaced = 4001
 	closeCodeResync          = 4002
@@ -58,6 +61,12 @@ type registration struct {
 	presence Presence
 }
 
+type hubOp struct {
+	c        *client
+	presence Presence
+	remove   bool
+}
+
 // Hub manages client ws connection lifecycles.
 type Hub struct {
 	id uuid.UUID
@@ -69,8 +78,8 @@ type Hub struct {
 	handlers     hubHandlers
 	errFormatter errs.Formatter
 
-	register   chan registration
-	unregister chan *client
+	shards  [shardCount]chan hubOp
+	shardWG sync.WaitGroup
 
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -90,7 +99,7 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 	id := uuid.New()
 	handlers.freeze()
 
-	return &Hub{
+	h := &Hub{
 		id:           id,
 		sessions:     sessions,
 		broadcaster:  broadcaster,
@@ -98,8 +107,6 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 		pubsub:       pubsub,
 		handlers:     handlers,
 		errFormatter: errFormatter,
-		register:     make(chan registration, registrationBufferLength),
-		unregister:   make(chan *client, registrationBufferLength),
 		ctx:          ctx,
 		cancel:       cancel,
 		stopping:     make(chan struct{}),
@@ -109,6 +116,12 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 			"hub_id", id,
 		),
 	}
+
+	for i := range h.shards {
+		h.shards[i] = make(chan hubOp, shardBufferLength)
+	}
+
+	return h
 }
 
 func (h *Hub) Run(ctx context.Context) {
@@ -124,17 +137,32 @@ func (h *Hub) Run(ctx context.Context) {
 		close(h.workersDone)
 	}()
 
+	for _, ops := range h.shards {
+		h.shardWG.Go(func() { h.runShard(ctx, ops) })
+	}
+
+	<-ctx.Done()
+	h.shutdown()
+}
+
+// runShard applies one shard's operations in order.
+func (h *Hub) runShard(ctx context.Context, ops <-chan hubOp) {
 	for {
 		select {
 		case <-ctx.Done():
-			h.shutdown()
 			return
-		case reg := <-h.register:
-			h.registerClient(ctx, reg.c, reg.presence)
-		case c := <-h.unregister:
-			h.unregisterClient(ctx, c)
+		case op := <-ops:
+			if op.remove {
+				h.unregisterClient(ctx, op.c)
+			} else {
+				h.registerClient(ctx, op.c, op.presence)
+			}
 		}
 	}
+}
+
+func (h *Hub) shardFor(sessionID uuid.UUID) chan hubOp {
+	return h.shards[binary.BigEndian.Uint64(sessionID[8:])%shardCount]
 }
 
 func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
@@ -143,7 +171,7 @@ func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *clie
 
 func (h *Hub) queueRegister(c *client, presence Presence) error {
 	select {
-	case h.register <- registration{c: c, presence: presence}:
+	case h.shardFor(c.sessionID) <- hubOp{c: c, presence: presence}:
 	case <-h.stopping:
 		return reject(c)
 	}
@@ -163,7 +191,7 @@ func reject(c *client) error {
 
 func (h *Hub) queueUnregister(c *client) {
 	select {
-	case h.unregister <- c:
+	case h.shardFor(c.sessionID) <- hubOp{c: c, remove: true}:
 	case <-h.stopping:
 	}
 }
@@ -251,6 +279,7 @@ func (h *Hub) unsetClient(c *client) bool {
 
 func (h *Hub) shutdown() {
 	close(h.stopping)
+	h.shardWG.Wait()
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
@@ -279,14 +308,14 @@ func (h *Hub) shutdown() {
 
 func (h *Hub) drainPending() []*client {
 	var pending []*client
-	for {
-		select {
-		case reg := <-h.register:
-			pending = append(pending, reg.c)
-		default:
-			return pending
+	for _, ops := range h.shards {
+		for len(ops) > 0 {
+			if op := <-ops; !op.remove {
+				pending = append(pending, op.c)
+			}
 		}
 	}
+	return pending
 }
 
 func (h *Hub) takeClients() []*client {

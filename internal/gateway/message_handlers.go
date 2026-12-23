@@ -1,14 +1,17 @@
 package gateway
 
-import "context"
+import (
+	"context"
+)
 
 const (
+	msgReady           = "gateway.ready.v1"
 	msgHeartbeat       = "gateway.heartbeat.v1"
 	msgHeartbeatAck    = "gateway.heartbeat_ack.v1"
 	msgPresenceUpdated = "gateway.presence_updated.v1"
 )
 
-type presenceUpdate struct {
+type presenceUpdateIn struct {
 	Presence Presence `json:"presence"`
 }
 
@@ -17,7 +20,7 @@ func RegisterMessageHandlers(r *MessageHandlers, b *Broadcaster, p *PresenceServ
 		return b.ToUserSession(ctx, s.UserID, s.SessionID, msgHeartbeatAck, struct{}{})
 	})
 
-	RegisterMessageHandler(r, msgPresenceUpdated, func(ctx context.Context, c Sender, in presenceUpdate) error {
+	RegisterMessageHandler(r, msgPresenceUpdated, func(ctx context.Context, c Sender, in presenceUpdateIn) error {
 		return p.update(ctx, c.UserID, in.Presence)
 	})
 }

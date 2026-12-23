@@ -77,6 +77,7 @@ type client struct {
 	closing   atomic.Bool
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+	ready     chan struct{}
 	done      chan struct{}
 
 	registered atomic.Bool
@@ -118,6 +119,7 @@ func newClient(ctx context.Context, userID, sessionID uuid.UUID, hub clientHub, 
 		outbound:     make(chan []byte, outboundBufferLength),
 		ctx:          ctx,
 		cancel:       cancel,
+		ready:        make(chan struct{}),
 		done:         make(chan struct{}),
 		limiter:      rate.NewLimiter(inboundRate, inboundBurst),
 		log: slog.With(
@@ -321,7 +323,28 @@ func (c *client) write(frameType int, data []byte) error {
 	return nil
 }
 
+// markReady announces that the client is routable and starts handling its frames.
+// It must be called at most once.
+func (c *client) markReady() {
+	c.registered.Store(true)
+
+	frame, err := encodeMessage(msgReady, "", struct{}{})
+	if err != nil {
+		c.log.ErrorContext(c.ctx, "failed to encode ready frame", "error", err)
+		go c.closeWith(websocket.CloseInternalServerErr, "internal error")
+		return
+	}
+	c.enqueue(frame) // queued before any handler reply
+	close(c.ready)
+}
+
 func (c *client) handlerWorker() {
+	select {
+	case <-c.ctx.Done():
+		return
+	case <-c.ready:
+	}
+
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -334,7 +357,6 @@ func (c *client) handlerWorker() {
 		}
 	}
 }
-
 func (c *client) executeHandler(frame inboundFrame) {
 	msgType := frame.msg.Type
 

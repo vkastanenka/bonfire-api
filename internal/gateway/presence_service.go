@@ -28,6 +28,11 @@ type PresenceService struct {
 	relations   relationCache
 }
 
+type presenceUpdateOut struct {
+	UserID   uuid.UUID `json:"user_id"`
+	Presence Presence  `json:"presence"`
+}
+
 // NewPresenceService returns a PresenceService.
 func NewPresenceService(sessions *SessionStore, broadcaster *Broadcaster, relations relationCache) *PresenceService {
 	return &PresenceService{sessions: sessions, broadcaster: broadcaster, relations: relations}
@@ -69,11 +74,11 @@ func (p *PresenceService) update(ctx context.Context, userID uuid.UUID, presence
 		return errInvalidMessagePayload
 	}
 	prev, err := p.sessions.setPresence(ctx, userID, presence)
-	if err != nil || prev == PresenceOffline { // Offline: no live presence.
+	if err != nil || prev == PresenceOffline {
 		return err
 	}
 
-	payload := presenceUpdate{Presence: presence}
+	payload := presenceUpdateOut{UserID: userID, Presence: presence}
 	if err := p.broadcaster.ToUser(ctx, userID, msgPresenceUpdated, payload); err != nil {
 		return err
 	}
@@ -133,5 +138,5 @@ func (p *PresenceService) notifyFriends(ctx context.Context, userID uuid.UUID, p
 		return err
 	}
 	return p.broadcaster.ToUsers(ctx, friendIDs, msgPresenceUpdated,
-		presenceUpdate{Presence: presence})
+		presenceUpdateOut{UserID: userID, Presence: presence})
 }

@@ -23,14 +23,6 @@ var presenceNames = [presenceMax]string{
 	PresenceInvisible: "INVISIBLE",
 }
 
-func ParsePresenceInt(i int) (Presence, error) {
-	return parse.EnumInt(i, presenceMax, "presence")
-}
-
-func ParsePresenceString(s string) (Presence, error) {
-	return parse.EnumString[Presence](s, presenceNames[:], "presence")
-}
-
 func (p Presence) IsValid() bool   { return p > PresenceUnknown && p < presenceMax }
 func (p Presence) IsOffline() bool { return p == PresenceOffline }
 
@@ -66,4 +58,12 @@ func (p *Presence) UnmarshalText(text []byte) error {
 	}
 	*p = parsed
 	return nil
+}
+
+func ParsePresenceInt(i int) (Presence, error) {
+	return parse.EnumInt(i, presenceMax, "presence")
+}
+
+func ParsePresenceString(s string) (Presence, error) {
+	return parse.EnumString[Presence](s, presenceNames[:], "presence")
 }

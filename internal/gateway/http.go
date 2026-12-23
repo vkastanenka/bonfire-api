@@ -12,11 +12,11 @@ import (
 )
 
 var (
-	ErrTicketInvalid = errs.InvalidArgument("TICKET_FORMAT_INVALID", "Invalid ticket format.").
+	errTicketInvalid = errs.InvalidArgument("GATEWAY_TICKET_FORMAT_INVALID", "Invalid ticket format.").
 				WithDetails(errs.NewBadRequest(errs.NewFieldViolation(
 			"ticket", "Invalid ticket.", "INVALID_TICKET",
 		)))
-	ErrWSUpgradeFailed = errs.Internal("WS_UPGRADE_FAILED", "Websocket connection upgrade failed.")
+	errUpgradeFailed = errs.Internal("GATEWAY_WS_UPGRADE_FAILED", "Websocket connection upgrade failed.")
 )
 
 var upgrader = websocket.Upgrader{
@@ -25,19 +25,19 @@ var upgrader = websocket.Upgrader{
 
 // Handler manages WebSocket connection upgrades, query verification, and client lifecycle registration.
 type Handler struct {
-	hub     *Hub
-	service *Service
-	res     httpio.ErrorResponder
-	bind    *httpio.Bind
+	hub  *Hub
+	ts   *TicketStore
+	res  httpio.ErrorResponder
+	bind *httpio.Bind
 }
 
 // NewHandler initializes and returns a new gateway Handler instance.
-func NewHandler(hub *Hub, service *Service, res httpio.ErrorResponder, bind *httpio.Bind) *Handler {
+func NewHandler(hub *Hub, ts *TicketStore, res httpio.ErrorResponder, bind *httpio.Bind) *Handler {
 	return &Handler{
-		hub:     hub,
-		service: service,
-		res:     res,
-		bind:    bind,
+		hub:  hub,
+		ts:   ts,
+		res:  res,
+		bind: bind,
 	}
 }
 
@@ -59,10 +59,7 @@ func (h *Handler) PrintTicket(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	ticket, err := h.service.PrintTicket(r.Context(), PrintTicketParams{
-		UserID:    claims.UserID,
-		SessionID: claims.SessionID,
-	})
+	ticket, err := h.ts.printTicket(r.Context(), claims.UserID, claims.SessionID)
 	if err != nil {
 		return err
 	}
@@ -87,7 +84,7 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 
 	ticket, err := uuid.Parse(query.Ticket)
 	if err != nil {
-		return ErrTicketInvalid.WithCause(err)
+		return errTicketInvalid.WithCause(err)
 	}
 
 	presence, err := ParsePresenceString(query.Presence)
@@ -95,14 +92,14 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	userID, sessionID, err := h.service.PunchTicket(r.Context(), ticket)
+	userID, sessionID, err := h.ts.punchTicket(r.Context(), ticket)
 	if err != nil {
 		return err
 	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		return ErrWSUpgradeFailed.WithCause(err)
+		return errUpgradeFailed.WithCause(err)
 	}
 
 	client := h.hub.NewClient(userID, sessionID, conn)

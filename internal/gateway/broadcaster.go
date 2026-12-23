@@ -11,12 +11,12 @@ import (
 
 // Broadcaster delivers events to users' sessions through the hubs that own them.
 type Broadcaster struct {
-	cache  *Cache
+	store  *SessionStore
 	pubsub pubSub
 }
 
-func NewBroadcaster(cache *Cache, pubsub pubSub) *Broadcaster {
-	return &Broadcaster{cache: cache, pubsub: pubsub}
+func NewBroadcaster(store *SessionStore, pubsub pubSub) *Broadcaster {
+	return &Broadcaster{store: store, pubsub: pubsub}
 }
 
 // ToUser sends an event to all of a user's sessions except those excluded.
@@ -68,7 +68,7 @@ func (b *Broadcaster) publish(
 		return nil
 	}
 
-	routes, err := b.cache.GetSessionRoutes(ctx, userIDs)
+	routes, err := b.store.getSessionRoutes(ctx, userIDs)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func (b *Broadcaster) publishToHubs(ctx context.Context, events map[uuid.UUID]Ev
 		if err != nil {
 			return fmt.Errorf("gateway: marshal hub event: %w", err)
 		}
-		messages[EventsChannel(hubID)] = data
+		messages[hubEventsChannel(hubID)] = data
 	}
 	return b.pubsub.Publish(ctx, messages)
 }

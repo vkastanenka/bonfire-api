@@ -49,9 +49,6 @@ const (
 	// Bounds a whole tick, during which registrations wait.
 	heartbeatTickTimeout = 3 * time.Second
 
-	sweepPeriod  = 2 * time.Second
-	sweepTimeout = 10 * time.Second // Must be shorter than sweepLease.
-
 	resyncSpread = 5 * time.Second
 
 	resubscribeBase = 500 * time.Millisecond
@@ -159,10 +156,10 @@ func (h *Hub) UnregisterClient(client *client) {
 	}
 }
 
-// RegisterHandler must be called before Run. It panics on late or duplicate registration.
-func (h *Hub) RegisterHandler(msgType string, handler MessageHandler) {
+// registerHandler must be called before Run. It panics on late or duplicate registration.
+func (h *Hub) registerHandler(msgType string, handler MessageHandler) {
 	if h.started.Load() {
-		panic("gateway hub: RegisterHandler called after Run")
+		panic("gateway hub: registerHandler called after Run")
 	}
 	if _, exists := h.handlers[msgType]; exists {
 		panic(fmt.Sprintf("gateway hub: handler for %q already registered", msgType))

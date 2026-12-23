@@ -112,7 +112,7 @@ type client struct {
 
 // inboundFrame is a validated inbound message with its resolved handler.
 type inboundFrame struct {
-	handler MessageHandler
+	handler messageHandler
 	msg     Message
 }
 

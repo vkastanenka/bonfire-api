@@ -27,42 +27,42 @@ const (
 	closeCodeResync          = 4002
 )
 
-var (
-	errHubClosed = errs.Internal("GATEWAY_HUB_CLOSED", "Gateway hub is closed.")
+var errHubClosed = errs.Internal("GATEWAY_HUB_CLOSED", "Gateway hub is closed.")
+
+type (
+	hubSessions interface {
+		register(ctx context.Context, hubID, userID, sessionID uuid.UUID, p Presence) (registerResult, error)
+		unregister(ctx context.Context, hubID, userID, sessionID uuid.UUID) error
+		unregisterAll(ctx context.Context, hubID uuid.UUID, refs []clientRef) error
+		heartbeat(ctx context.Context, hubID uuid.UUID, entries []clientRef) []heartbeatOutcome
+	}
+
+	hubPresence interface {
+		announce(ctx context.Context, userID uuid.UUID, res registerResult)
+	}
+
+	hubBroadcaster interface {
+		CloseSession(ctx context.Context, hubID uuid.UUID, sessionID uuid.UUID, code int, reason string) error
+	}
+
+	hubHandlers interface {
+		get(msgType string) (messageHandler, bool)
+		freeze()
+	}
+
+	pubSub interface {
+		Publish(ctx context.Context, messages map[string][]byte) error
+		Subscribe(ctx context.Context, channel string) (*redisx.Subscription, error)
+	}
+
+	hubOp struct {
+		c        *client
+		presence Presence
+		remove   bool
+	}
 )
 
-type hubSessions interface {
-	register(ctx context.Context, hubID, userID, sessionID uuid.UUID, p Presence) (registerResult, error)
-	unregister(ctx context.Context, hubID, userID, sessionID uuid.UUID) error
-	unregisterAll(ctx context.Context, hubID uuid.UUID, refs []clientRef) error
-	heartbeat(ctx context.Context, hubID uuid.UUID, entries []clientRef) []heartbeatOutcome
-}
-
-type hubPresence interface {
-	announce(ctx context.Context, userID uuid.UUID, res registerResult)
-}
-
-type hubBroadcaster interface {
-	CloseSession(ctx context.Context, hubID uuid.UUID, sessionID uuid.UUID, code int, reason string) error
-}
-
-type hubHandlers interface {
-	get(msgType string) (messageHandler, bool)
-	freeze()
-}
-
-type pubSub interface {
-	Publish(ctx context.Context, messages map[string][]byte) error
-	Subscribe(ctx context.Context, channel string) (*redisx.Subscription, error)
-}
-
-type hubOp struct {
-	c        *client
-	presence Presence
-	remove   bool
-}
-
-// Hub manages client ws connection lifecycles.
+// Hub manages client WebSocket connection lifecycles.
 type Hub struct {
 	id uuid.UUID
 
@@ -89,7 +89,14 @@ type Hub struct {
 	log *slog.Logger
 }
 
-func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcaster, pubsub pubSub, handlers hubHandlers, errFormatter errs.Formatter) *Hub {
+func NewHub(
+	sessions hubSessions,
+	presence hubPresence,
+	broadcaster hubBroadcaster,
+	pubsub pubSub,
+	handlers hubHandlers,
+	errFormatter errs.Formatter,
+) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	id := uuid.New()
 	handlers.freeze()
@@ -97,8 +104,8 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 	h := &Hub{
 		id:           id,
 		sessions:     sessions,
-		broadcaster:  broadcaster,
 		presence:     presence,
+		broadcaster:  broadcaster,
 		pubsub:       pubsub,
 		handlers:     handlers,
 		errFormatter: errFormatter,
@@ -107,9 +114,7 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 		stopping:     make(chan struct{}),
 		workersDone:  make(chan struct{}),
 		clients:      make(map[uuid.UUID]*client),
-		log: slog.With(
-			"hub_id", id,
-		),
+		log:          slog.With("hub_id", id),
 	}
 
 	for i := range h.shards {
@@ -124,6 +129,14 @@ func (h *Hub) Run(ctx context.Context) {
 		panic("gateway hub: Run called more than once")
 	}
 
+	h.startWorkers(ctx)
+	h.startShards(ctx)
+
+	<-ctx.Done()
+	h.shutdown()
+}
+
+func (h *Hub) startWorkers(ctx context.Context) {
 	h.wg.Go(func() { h.subscribeWorker(ctx) })
 	h.wg.Go(func() { h.heartbeatWorker(ctx) })
 
@@ -131,16 +144,49 @@ func (h *Hub) Run(ctx context.Context) {
 		h.wg.Wait()
 		close(h.workersDone)
 	}()
+}
 
+func (h *Hub) startShards(ctx context.Context) {
 	for _, ops := range h.shards {
 		h.shardWG.Go(func() { h.runShard(ctx, ops) })
 	}
-
-	<-ctx.Done()
-	h.shutdown()
 }
 
-// runShard applies one shard's operations in order.
+func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
+	return newClient(h.ctx, userID, sessionID, h, h.handlers, h.errFormatter, conn)
+}
+
+func (h *Hub) shardFor(sessionID uuid.UUID) chan hubOp {
+	return h.shards[binary.BigEndian.Uint64(sessionID[8:])%shardCount]
+}
+
+func (h *Hub) queueRegister(c *client, presence Presence) error {
+	select {
+	case h.shardFor(c.sessionID) <- hubOp{c: c, presence: presence}:
+	case <-h.stopping:
+		return rejectClient(c)
+	}
+
+	select {
+	case <-h.stopping:
+		return rejectClient(c)
+	default:
+		return nil
+	}
+}
+
+func (h *Hub) queueUnregister(c *client) {
+	select {
+	case h.shardFor(c.sessionID) <- hubOp{c: c, remove: true}:
+	case <-h.stopping:
+	}
+}
+
+func rejectClient(c *client) error {
+	c.closeWith(websocket.CloseGoingAway, "server shutting down")
+	return errHubClosed
+}
+
 func (h *Hub) runShard(ctx context.Context, ops <-chan hubOp) {
 	for {
 		select {
@@ -156,41 +202,6 @@ func (h *Hub) runShard(ctx context.Context, ops <-chan hubOp) {
 	}
 }
 
-func (h *Hub) shardFor(sessionID uuid.UUID) chan hubOp {
-	return h.shards[binary.BigEndian.Uint64(sessionID[8:])%shardCount]
-}
-
-func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *client {
-	return newClient(h.ctx, userID, sessionID, h, h.handlers, h.errFormatter, conn)
-}
-
-func (h *Hub) queueRegister(c *client, presence Presence) error {
-	select {
-	case h.shardFor(c.sessionID) <- hubOp{c: c, presence: presence}:
-	case <-h.stopping:
-		return reject(c)
-	}
-
-	select {
-	case <-h.stopping:
-		return reject(c)
-	default:
-		return nil
-	}
-}
-
-func reject(c *client) error {
-	c.closeWith(websocket.CloseGoingAway, "server shutting down")
-	return errHubClosed
-}
-
-func (h *Hub) queueUnregister(c *client) {
-	select {
-	case h.shardFor(c.sessionID) <- hubOp{c: c, remove: true}:
-	case <-h.stopping:
-	}
-}
-
 func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) {
 	if c.ctx.Err() != nil {
 		return
@@ -203,26 +214,45 @@ func (h *Hub) registerClient(ctx context.Context, c *client, presence Presence) 
 
 	res, err := h.sessions.register(reqCtx, h.id, c.userID, c.sessionID, presence)
 	if err != nil {
-		c.log.ErrorContext(ctx, "failed to register connection", "hub_id", h.id, "error", err)
+		c.log.ErrorContext(reqCtx, "failed to register connection", "hub_id", h.id, "error", err)
 		go c.closeWith(closeCodeResync, "resync")
 		return
 	}
+
 	c.markReady()
 
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				c.log.ErrorContext(ctx, "recovered panic after registration", "panic", r)
-			}
-		}()
+	h.shardWG.Go(func() { h.finishRegistration(ctx, c, res) })
 
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionStoreTimeout)
-		defer cancel()
-		h.closeReplaced(ctx, c, res.prevHubID)
-		h.presence.announce(ctx, c.userID, res)
+	c.log.InfoContext(reqCtx, "client connected to gateway hub", "hub_id", h.id)
+}
+
+func (h *Hub) finishRegistration(parentCtx context.Context, c *client, res registerResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.log.ErrorContext(context.WithoutCancel(parentCtx), "recovered panic after registration", "panic", r)
+		}
 	}()
 
-	c.log.InfoContext(ctx, "client connected to gateway hub", "hub_id", h.id)
+	postCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), sessionStoreTimeout)
+	defer cancel()
+
+	h.closeReplaced(postCtx, c, res.prevHubID)
+	h.presence.announce(postCtx, c.userID, res)
+}
+
+func (h *Hub) unregisterClient(ctx context.Context, c *client) {
+	if !h.unsetClient(c) {
+		return
+	}
+
+	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionStoreTimeout)
+	defer cancel()
+
+	if err := h.sessions.unregister(reqCtx, h.id, c.userID, c.sessionID); err != nil {
+		c.log.ErrorContext(reqCtx, "failed to unregister connection", "hub_id", h.id, "error", err)
+	}
+
+	c.log.InfoContext(reqCtx, "client disconnected from gateway hub", "hub_id", h.id)
 }
 
 func (h *Hub) setClient(c *client) {
@@ -236,31 +266,6 @@ func (h *Hub) setClient(c *client) {
 	}
 }
 
-func (h *Hub) closeReplaced(ctx context.Context, c *client, prevHubID uuid.UUID) {
-	if prevHubID == uuid.Nil {
-		return
-	}
-	if err := h.broadcaster.CloseSession(ctx, prevHubID, c.sessionID,
-		closeCodeSessionReplaced, "session replaced"); err != nil {
-		c.log.ErrorContext(ctx, "failed to close replaced session", "error", err)
-	}
-}
-
-func (h *Hub) unregisterClient(ctx context.Context, c *client) {
-	if !h.unsetClient(c) {
-		return
-	}
-
-	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionStoreTimeout)
-	defer cancel()
-
-	if err := h.sessions.unregister(reqCtx, h.id, c.userID, c.sessionID); err != nil {
-		c.log.ErrorContext(ctx, "failed to unregister connection", "hub_id", h.id, "error", err)
-	}
-
-	c.log.InfoContext(ctx, "client disconnected from gateway hub", "hub_id", h.id)
-}
-
 func (h *Hub) unsetClient(c *client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -270,6 +275,16 @@ func (h *Hub) unsetClient(c *client) bool {
 	}
 	delete(h.clients, c.sessionID)
 	return true
+}
+
+func (h *Hub) closeReplaced(ctx context.Context, c *client, prevHubID uuid.UUID) {
+	if prevHubID == uuid.Nil {
+		return
+	}
+	if err := h.broadcaster.CloseSession(ctx, prevHubID, c.sessionID,
+		closeCodeSessionReplaced, "session replaced"); err != nil {
+		c.log.ErrorContext(ctx, "failed to close replaced session", "error", err)
+	}
 }
 
 func (h *Hub) shutdown() {
@@ -285,7 +300,7 @@ func (h *Hub) shutdown() {
 	select {
 	case <-h.workersDone:
 	case <-ctx.Done():
-		slog.Warn("timed out waiting for hub workers to stop", "hub_id", h.id)
+		h.log.Warn("timed out waiting for hub workers to stop")
 	}
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, clientWaitTimeout)

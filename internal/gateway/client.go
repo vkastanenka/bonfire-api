@@ -65,47 +65,43 @@ const (
 )
 
 var (
-	// errInvalidRequestID means an inbound frame's request ID exceeds maxRequestIDLength.
 	errInvalidRequestID = errs.InvalidArgument("INVALID_REQUEST_ID", "Request ID is too long.")
-
-	// errInvalidFrame means an inbound frame cannot be decoded as valid JSON.
-	errInvalidFrame = errs.InvalidArgument("INVALID_FRAME", "Frame is not valid JSON.")
-
-	// errMissingType means an inbound frame has no message type.
-	errMissingType = errs.InvalidArgument("MISSING_TYPE", "Frame is missing its type.")
-
-	// errUnknownType means an inbound frame's type has no registered handler on the hub.
-	errUnknownType = errs.InvalidArgument("UNKNOWN_TYPE", "Unknown frame type.")
-
-	// errBusy means a client's inbound queue is full.
-	errBusy = errs.Unavailable("SERVER_BUSY", "Server is busy, try again.")
-
-	// errInternal means a handler panics or fails unexpectedly.
-	errInternal = errs.Internal("INTERNAL", "Request could not be processed.")
+	errInvalidFrame     = errs.InvalidArgument("INVALID_FRAME", "Frame is not valid JSON.")
+	errMissingType      = errs.InvalidArgument("MISSING_TYPE", "Frame is missing its type.")
+	errUnknownType      = errs.InvalidArgument("UNKNOWN_TYPE", "Unknown frame type.")
+	errBusy             = errs.Unavailable("SERVER_BUSY", "Server is busy, try again.")
+	errInternal         = errs.Internal("INTERNAL", "Request could not be processed.")
 )
 
-// client represents a single active, bidirectional WebSocket connection.
+type clientHub interface {
+	queueUnregister(c *client)
+}
+
+// client represents a single active WebSocket connection.
 type client struct {
 	id        uuid.UUID
 	userID    uuid.UUID
 	sessionID uuid.UUID
 
-	hub     *Hub
-	conn    *websocket.Conn
-	send    chan []byte
-	inbound chan inboundFrame
-	limiter *rate.Limiter
+	hub          clientHub
+	router       *Router
+	errFormatter errs.Formatter
+	conn         *websocket.Conn
 
-	ctx        context.Context
-	ctxCancel  context.CancelFunc
-	started    atomic.Bool
+	inbound  chan inboundFrame
+	outbound chan []byte
+
+	ctx       context.Context
+	cancel    context.CancelFunc
+	started   atomic.Bool
+	closing   atomic.Bool
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	pumpsDone chan struct{}
+
 	registered atomic.Bool
-	closeOnce  sync.Once
-	closing    atomic.Bool
-	wg         sync.WaitGroup
-
-	done    chan struct{} // Closed when all goroutines have finished exiting.
-	strikes int           // Counts invalid frames.
+	limiter    *rate.Limiter
+	strikes    int
 
 	log *slog.Logger
 }

@@ -49,7 +49,7 @@ type registration struct {
 	presence Presence
 }
 
-// Hub manages the WebSocket connections on this node.
+// Hub manages client Websocket connection lifecycles.
 type Hub struct {
 	id uuid.UUID
 
@@ -63,15 +63,14 @@ type Hub struct {
 	register   chan registration
 	unregister chan *client
 
-	// TODO: Align between client?
-	ctx     context.Context
-	cancel  context.CancelFunc
-	started atomic.Bool
-	done    chan struct{} // Closed when shutdown begins.
-	subDone chan struct{} // Closed when subscribeLoop exits.
+	ctx            context.Context
+	cancel         context.CancelFunc
+	started        atomic.Bool
+	stopping       chan struct{}
+	subscriberDone chan struct{}
 
 	mu      sync.RWMutex
-	clients map[uuid.UUID]*client // Keyed by session ID; guarded by mu.
+	clients map[uuid.UUID]*client
 
 	log *slog.Logger
 }
@@ -83,20 +82,20 @@ func NewHub(sessions hubSessions, presence hubPresence, broadcaster hubBroadcast
 	router.freeze()
 
 	return &Hub{
-		id:           id,
-		sessions:     sessions,
-		broadcaster:  broadcaster,
-		presence:     presence,
-		pubsub:       pubsub,
-		router:       router,
-		errFormatter: errFormatter,
-		register:     make(chan registration, registrationBufferLength),
-		unregister:   make(chan *client, registrationBufferLength),
-		done:         make(chan struct{}),
-		subDone:      make(chan struct{}),
-		ctx:          ctx,
-		cancel:       cancel,
-		clients:      make(map[uuid.UUID]*client),
+		id:             id,
+		sessions:       sessions,
+		broadcaster:    broadcaster,
+		presence:       presence,
+		pubsub:         pubsub,
+		router:         router,
+		errFormatter:   errFormatter,
+		register:       make(chan registration, registrationBufferLength),
+		unregister:     make(chan *client, registrationBufferLength),
+		ctx:            ctx,
+		cancel:         cancel,
+		stopping:       make(chan struct{}),
+		subscriberDone: make(chan struct{}),
+		clients:        make(map[uuid.UUID]*client),
 		log: slog.With(
 			"hub_id", id,
 		),
@@ -136,9 +135,8 @@ func (h *Hub) newClient(userID, sessionID uuid.UUID, conn *websocket.Conn) *clie
 }
 
 // queueRegister queues c for registration. If the hub has stopped, c is
-// closed and errHubClosed is returned.
+// closed and errHubClosed is returned. 2 checks since queue might have room.
 func (h *Hub) queueRegister(c *client, presence Presence) error {
-	// Checked first: select picks randomly if the queue also has room.
 	select {
 	case <-h.done:
 		return rejectClient(c)

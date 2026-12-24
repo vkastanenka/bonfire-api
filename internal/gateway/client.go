@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"bonfire-api/internal/errs"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -157,6 +158,12 @@ func (c *client) closeWith(code int, reason string) {
 		if err := c.conn.Close(); err != nil {
 			c.log.DebugContext(c.ctx, "failed to close websocket connection cleanly", "error", err)
 		}
+	})
+}
+
+func (c *client) scheduleResync() {
+	time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
+		c.closeWith(closeCodeResync, "resync")
 	})
 }
 

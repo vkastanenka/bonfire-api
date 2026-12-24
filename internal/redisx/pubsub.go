@@ -68,11 +68,11 @@ func (s *Subscription) listen() {
 
 // PubSub publishes and subscribes to Redis channels.
 type PubSub struct {
-	client *redis.Client
+	client redis.UniversalClient
 }
 
 // NewPubSub returns a PubSub backed by client.
-func NewPubSub(client *redis.Client) *PubSub {
+func NewPubSub(client redis.UniversalClient) *PubSub {
 	return &PubSub{client: client}
 }
 

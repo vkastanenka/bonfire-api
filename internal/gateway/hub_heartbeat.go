@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bonfire-api/internal/util"
 	"context"
 	"time"
 )
@@ -50,9 +49,7 @@ func (h *Hub) heartbeat(ctx context.Context) {
 			failed, lastErr = failed+1, o.err
 		case o.status == heartbeatLost:
 			c := clients[i]
-			time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
-				c.closeWith(closeCodeResync, "resync")
-			})
+			c.scheduleResync()
 		case o.status == heartbeatReplaced:
 			go clients[i].closeWith(closeCodeSessionReplaced, "session replaced")
 		}

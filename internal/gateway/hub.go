@@ -22,6 +22,8 @@ const (
 	shutdownTimeout     = 5 * time.Second
 	clientTimeout       = 2 * time.Second
 
+	resyncSpread = 5 * time.Second
+
 	closeCodeSessionReplaced = 4001
 	closeCodeResync          = 4002
 )

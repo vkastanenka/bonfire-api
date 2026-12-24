@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	resyncSpread    = 5 * time.Second
 	resubscribeBase = 500 * time.Millisecond
-	resubscribeMax  = 30 * time.Second
+	resubscribeMax  = 10 * time.Second
 )
 
 // subscribeWorker keeps the hub subscribed to its events channel until ctx ends.
@@ -23,7 +22,7 @@ func (h *Hub) subscribeWorker(ctx context.Context) {
 	attempt := 0
 
 	for ctx.Err() == nil {
-		connected, err := h.subscribeOnce(ctx)
+		err := h.subscribe(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -41,9 +40,7 @@ func (h *Hub) subscribeWorker(ctx context.Context) {
 			continue
 		}
 
-		if connected {
-			attempt = 0
-		}
+		attempt = 0
 
 		if !util.SleepCtx(ctx, resubscribeBase) {
 			return
@@ -51,15 +48,14 @@ func (h *Hub) subscribeWorker(ctx context.Context) {
 	}
 }
 
-func (h *Hub) subscribeOnce(ctx context.Context) (bool, error) {
+func (h *Hub) subscribe(ctx context.Context) error {
 	sub, err := h.pubsub.Subscribe(ctx, hubEventsChannel(h.id))
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	h.log.InfoContext(ctx, "subscribed to hub events")
 
-	// Clients connected while unsubscribed may have missed events.
 	h.resyncAll()
 	h.listen(ctx, sub)
 
@@ -67,10 +63,9 @@ func (h *Hub) subscribeOnce(ctx context.Context) (bool, error) {
 		h.log.WarnContext(ctx, "failed to close subscription", "error", err)
 	}
 
-	return true, nil
+	return nil
 }
 
-// listen delivers events until ctx is canceled or the subscription closes.
 func (h *Hub) listen(ctx context.Context, sub *redisx.Subscription) {
 	ch := sub.Channel()
 
@@ -94,7 +89,6 @@ func (h *Hub) listen(ctx context.Context, sub *redisx.Subscription) {
 	}
 }
 
-// deliver applies one hub event to the local sessions it targets.
 func (h *Hub) deliver(ctx context.Context, payload string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -119,7 +113,7 @@ func (h *Hub) deliver(ctx context.Context, payload string) {
 			go h.closeSession(ctx, c, code, reason)
 			continue
 		}
-		c.enqueue(event.Message) // Never blocks.
+		c.enqueue(event.Message)
 	}
 }
 
@@ -136,7 +130,6 @@ func (h *Hub) lookupClients(sessionIDs []uuid.UUID) []*client {
 	return targets
 }
 
-// resyncAll closes every client, spread over time, so each refetches state.
 func (h *Hub) resyncAll() {
 	h.mu.RLock()
 	clients := make([]*client, 0, len(h.clients))
@@ -146,13 +139,10 @@ func (h *Hub) resyncAll() {
 	h.mu.RUnlock()
 
 	for _, c := range clients {
-		time.AfterFunc(util.Jitter(resyncSpread, resyncSpread), func() {
-			c.closeWith(closeCodeResync, "resync")
-		})
+		c.scheduleResync()
 	}
 }
 
-// closeSession applies a close directive, ignoring stale replacements.
 func (h *Hub) closeSession(ctx context.Context, c *client, code int, reason string) {
 	if code == closeCodeSessionReplaced && !h.isReplaced(ctx, c) {
 		return
@@ -160,7 +150,6 @@ func (h *Hub) closeSession(ctx context.Context, c *client, code int, reason stri
 	c.closeWith(code, reason)
 }
 
-// isReplaced reports whether another hub now owns the session.
 func (h *Hub) isReplaced(ctx context.Context, c *client) bool {
 	if !c.registered.Load() {
 		return false
@@ -169,7 +158,6 @@ func (h *Hub) isReplaced(ctx context.Context, c *client) bool {
 	return len(out) > 0 && out[0].err == nil && out[0].status == heartbeatReplaced
 }
 
-// sanitizeCloseCode restricts codes to ones that may be sent on the wire.
 func sanitizeCloseCode(code int) int {
 	switch {
 	case code == websocket.CloseNormalClosure,

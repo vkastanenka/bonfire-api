@@ -1,0 +1,16 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+BenchmarkCreate/events=1/single-32         	     511	   1052898 ns/op	       949.8 events/s	   1052898 ns/event	     962 B/op	      31 allocs/op
+--- BENCH: BenchmarkCreate/events=1/single-32
+    bench_integration_test.go:44: postgres 18.4, shared_buffers=256MB, max_connections=200; go go1.26.4, GOMAXPROCS=32
+BenchmarkCreate/events=1/batch-32          	     536	   1300789 ns/op	       768.8 events/s	   1300789 ns/event	    3349 B/op	      61 allocs/op
+BenchmarkCreate/events=10/single-32        	     176	   3374840 ns/op	      2963 events/s	    337484 ns/event	    8174 B/op	     265 allocs/op
+BenchmarkCreate/events=10/batch-32         	     364	   1433340 ns/op	      6977 events/s	    143334 ns/event	   14171 B/op	     279 allocs/op
+BenchmarkCreate/events=100/single-32       	      21	  25321714 ns/op	      3949 events/s	    253217 ns/event	   80806 B/op	    2606 allocs/op
+BenchmarkCreate/events=100/batch-32        	     100	  38472109 ns/op	      2599 events/s	    384721 ns/event	  146638 B/op	    2448 allocs/op
+BenchmarkCreate/events=1000/single-32      	       3	 244352067 ns/op	      4092 events/s	    244352 ns/event	  805112 B/op	   26022 allocs/op
+BenchmarkCreate/events=1000/batch-32       	      10	  52627880 ns/op	     19001 events/s	     52628 ns/event	 1101045 B/op	   24070 allocs/op
+PASS
+ok  	bonfire-api/internal/outbox	11.420s

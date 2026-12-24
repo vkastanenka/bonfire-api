@@ -2,8 +2,8 @@ package relation
 
 import (
 	"bonfire-api/internal/channel"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/gateway"
-	"bonfire-api/internal/pkg/errs"
 	"bonfire-api/internal/user"
 	"context"
 	"log/slog"

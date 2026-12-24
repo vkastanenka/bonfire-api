@@ -1,11 +1,8 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
-	"slices"
-	"time"
 
 	"bonfire-api/internal/channel"
 	"bonfire-api/internal/gateway"
@@ -17,660 +14,175 @@ import (
 )
 
 type Service struct {
-	cache        *Cache
-	channelRepo  ChannelRepository
-	memberRepo   ChannelMemberRepository
-	relationRepo RelationRepository
-	userRepo     UserRepository
+	gatewayCache      gatewayCache
+	channelMemberRepo channelMemberRepository
+	relationRepo      relationRepository
+	userRepo          userRepository
+	userBlockRepo     userBlockRepository
 }
 
 func NewService(
-	cache *Cache,
-	channelRepo ChannelRepository,
-	memberRepo ChannelMemberRepository,
-	relationRepo RelationRepository,
-	userRepo UserRepository,
+	gatewayCache gatewayCache,
+	channelMemberRepo channelMemberRepository,
+	relationRepo relationRepository,
+	userRepo userRepository,
+	userBlockRepo userBlockRepository,
 ) *Service {
 	return &Service{
-		cache:        cache,
-		channelRepo:  channelRepo,
-		memberRepo:   memberRepo,
-		relationRepo: relationRepo,
-		userRepo:     userRepo,
+		gatewayCache:      gatewayCache,
+		channelMemberRepo: channelMemberRepo,
+		relationRepo:      relationRepo,
+		userRepo:          userRepo,
+		userBlockRepo:     userBlockRepo,
 	}
-}
-
-type Params struct {
-	UserID uuid.UUID
 }
 
 type Result struct {
-	User               *user.User
-	OutgoingPendingIDs []uuid.UUID
-	IncomingPendingIDs []uuid.UUID
-	FriendIDs          []uuid.UUID
-	FriendChannelIDs   map[uuid.UUID]uuid.UUID
-	OutgoingBlockIDs   []uuid.UUID
-	UserMembers        map[uuid.UUID]*channel.Member
-	Channels           map[uuid.UUID]*channel.Channel
-	ChannelMemberIDs   map[uuid.UUID][]uuid.UUID
-	SidebarIDs         []uuid.UUID
-	Peers              map[uuid.UUID]*user.User
-	PeerPresences      map[uuid.UUID]gateway.Presence
+	Me             *user.Me
+	Relations      []*relation.Relation
+	Channels       []*channel.Membership
+	Peers          []*user.Peer
+	BlockedPeerIDs []uuid.UUID
 }
 
-func (s *Service) Bootstrap(ctx context.Context, p Params) (*Result, error) {
-	backfill := BackfillParams{UserID: p.UserID}
-
-	s1, err := s.hydrateUserData(ctx, p.UserID, &backfill)
-	if err != nil {
-		return nil, err
-	}
-
-	s2, err := s.hydrateChannelsAndMembers(ctx, s1.userMembers, &backfill)
-	if err != nil {
-		return nil, err
-	}
-
-	s3, err := s.hydrateUsersAndPresences(
-		ctx,
-		p.UserID,
-		s1.outgoingPendingIDs,
-		s1.incomingPendingIDs,
-		s1.friendIDs,
-		s1.outgoingBlockIDs,
-		s2.channelMemberIDs,
-		&backfill,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if backfill.hasWrites() {
-		s.backfillCache(ctx, backfill)
-	}
-
-	return s.buildResult(
-		p.UserID,
-		s1.outgoingPendingIDs,
-		s1.incomingPendingIDs,
-		s1.friendIDs,
-		s1.friendChannelIDs,
-		s1.outgoingBlockIDs,
-		s1.userMembers,
-		s2.channels,
-		s2.channelMemberIDs,
-		s3.users,
-		s3.presences,
-	), nil
-}
-
-type step1Data struct {
-	outgoingPendingIDs []uuid.UUID
-	incomingPendingIDs []uuid.UUID
-	friendIDs          []uuid.UUID
-	friendChannelIDs   map[uuid.UUID]uuid.UUID
-	outgoingBlockIDs   []uuid.UUID
-	userMembers        map[uuid.UUID]*channel.Member
-}
-
-func (s *Service) hydrateUserData(
-	ctx context.Context,
-	userID uuid.UUID,
-	backfill *BackfillParams,
-) (*step1Data, error) {
-	userData, err := s.cache.GetUserData(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	outgoingPendingIDs := userData.OutgoingPendingIDs
-	incomingPendingIDs := userData.IncomingPendingIDs
-	friendIDs := userData.FriendIDs
-	// Read cached friendChannelIDs up front so full hits and partial misses preserve it.
-	friendChannelIDs := userData.FriendChannelIDs
-	if friendChannelIDs == nil {
-		friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
-	}
-	outgoingBlockIDs := userData.OutgoingBlockIDs
-	userMembers := userData.ChannelMembers
-	if userMembers == nil {
-		userMembers = make(map[uuid.UUID]*channel.Member)
-	}
-
-	needPendingOrFriend := userData.OutgoingPendingMiss || userData.IncomingPendingMiss || userData.FriendMiss
-	hasMiss := needPendingOrFriend || userData.OutgoingBlockMiss || userData.ChannelMemberMiss
-
-	if !hasMiss {
-		return &step1Data{
-			outgoingPendingIDs: outgoingPendingIDs,
-			incomingPendingIDs: incomingPendingIDs,
-			friendIDs:          friendIDs,
-			friendChannelIDs:   friendChannelIDs, // Pass cached map instead of empty map.
-			outgoingBlockIDs:   outgoingBlockIDs,
-			userMembers:        userMembers,
-		}, nil
-	}
-
+func (s *Service) Bootstrap(ctx context.Context, userID uuid.UUID) (*Result, error) {
 	var (
-		dbOutgoing         []uuid.UUID
-		dbIncoming         []uuid.UUID
-		dbFriends          []uuid.UUID
-		dbFriendChannelIDs map[uuid.UUID]uuid.UUID
-		dbBlocks           []uuid.UUID
-		dbUserMems         map[uuid.UUID]*channel.Member
+		me        *user.Me
+		relations []*relation.Relation
+		channels  []*channel.Membership
 	)
 
-	g, gCtx := errgroup.WithContext(ctx)
+	g, gctx := errgroup.WithContext(ctx)
 
-	if needPendingOrFriend {
-		g.Go(func() error {
-			rels, qErr := s.relationRepo.ListPendingsAndFriendsByUserID(gCtx, userID, relation.MaxTypeLimit*2)
-			if qErr != nil {
-				return qErr
-			}
-			dbOutgoing, dbIncoming, dbFriends, dbFriendChannelIDs = partitionPendingAndFriendRelations(userID, rels)
-			return nil
-		})
-	}
+	g.Go(func() (err error) {
+		me, err = s.userRepo.GetMe(gctx, userID)
+		return err
+	})
 
-	if userData.OutgoingBlockMiss {
-		g.Go(func() error {
-			rels, qErr := s.relationRepo.ListOutgoingBlocksByUserID(gCtx, userID, relation.MaxTypeLimit)
-			if qErr != nil {
-				return qErr
-			}
-			dbBlocks = relation.ExtractPeerIDs(userID, rels)
-			return nil
-		})
-	}
+	g.Go(func() (err error) {
+		relations, err = s.relationRepo.ListByUserID(gctx, userID, relation.MaxRelations)
+		return err
+	})
 
-	if userData.ChannelMemberMiss {
-		g.Go(func() error {
-			members, qErr := s.memberRepo.ListVisibleByUserID(gCtx, userID, channel.ChannelMaxSidebarItems)
-			if qErr != nil {
-				return qErr
-			}
-			mapped := make(map[uuid.UUID]*channel.Member, len(members))
-			for _, m := range members {
-				if m == nil {
-					continue
-				}
-				mapped[m.ChannelID] = m
-			}
-			dbUserMems = mapped
-			return nil
-		})
-	}
+	g.Go(func() (err error) {
+		channels, err = s.channelMemberRepo.ListVisibleByUserID(gctx, userID, channel.MaxMemberships)
+		return err
+	})
 
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 
-	if userData.OutgoingPendingMiss {
-		outgoingPendingIDs = dbOutgoing
-		backfill.SetOutgoingPendings = true
-		backfill.OutgoingPendingIDs = outgoingPendingIDs
-	}
-	if userData.IncomingPendingMiss {
-		incomingPendingIDs = dbIncoming
-		backfill.SetIncomingPendings = true
-		backfill.IncomingPendingIDs = incomingPendingIDs
-	}
-	if userData.FriendMiss {
-		friendIDs = dbFriends
-		// Overwrite friendChannelIDs from DB and backfill the friend_channels hash.
-		friendChannelIDs = dbFriendChannelIDs
-		if friendChannelIDs == nil {
-			friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
-		}
-		backfill.SetFriends = true
-		backfill.FriendChannelIDs = friendChannelIDs
-	}
-	if userData.OutgoingBlockMiss {
-		outgoingBlockIDs = dbBlocks
-		backfill.SetOutgoingBlocks = true
-		backfill.OutgoingBlockIDs = outgoingBlockIDs
-	}
-	if userData.ChannelMemberMiss {
-		userMembers = dbUserMems
-		backfill.SetUserMembers = true
-		backfill.UserMembers = userMembers
-	}
-
-	return &step1Data{
-		outgoingPendingIDs: outgoingPendingIDs,
-		incomingPendingIDs: incomingPendingIDs,
-		friendIDs:          friendIDs,
-		friendChannelIDs:   friendChannelIDs, // Uses cached or DB map depending on FriendMiss.
-		outgoingBlockIDs:   outgoingBlockIDs,
-		userMembers:        userMembers,
-	}, nil
-}
-
-func partitionPendingAndFriendRelations(
-	userID uuid.UUID,
-	rels []*relation.Relation,
-) (
-	outgoingPending []uuid.UUID,
-	incomingPending []uuid.UUID,
-	friends []uuid.UUID,
-	friendChannelIDs map[uuid.UUID]uuid.UUID,
-) {
-	friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
-
-	for _, rel := range rels {
-		if rel == nil {
-			continue
-		}
-
-		var peerID uuid.UUID
-		switch userID {
-		case rel.User1ID:
-			peerID = rel.User2ID
-		case rel.User2ID:
-			peerID = rel.User1ID
-		default:
-			continue
-		}
-
-		switch rel.Type {
-		case relation.TypePending:
-			if rel.ActorID == userID {
-				outgoingPending = append(outgoingPending, peerID)
-			} else {
-				incomingPending = append(incomingPending, peerID)
-			}
-		case relation.TypeFriends:
-			friends = append(friends, peerID)
-			if rel.ChannelID != nil {
-				friendChannelIDs[peerID] = *rel.ChannelID
-			}
-		}
-	}
-
-	return outgoingPending, incomingPending, friends, friendChannelIDs
-}
-
-type step2Data struct {
-	channels         map[uuid.UUID]*channel.Channel
-	channelMemberIDs map[uuid.UUID][]uuid.UUID
-}
-
-func (s *Service) hydrateChannelsAndMembers(
-	ctx context.Context,
-	userMembers map[uuid.UUID]*channel.Member,
-	backfill *BackfillParams,
-) (*step2Data, error) {
-	channelIDs := make([]uuid.UUID, 0, len(userMembers))
-	for chID := range userMembers {
-		channelIDs = append(channelIDs, chID)
-	}
-
-	chAndMemData, err := s.cache.GetChannelsAndMembers(ctx, channelIDs, channel.ChannelMembersKey)
-	if err != nil {
+	if err := me.EnsureActive(); err != nil {
 		return nil, err
 	}
 
-	channels := chAndMemData.Channels
-	if channels == nil {
-		channels = make(map[uuid.UUID]*channel.Channel)
-	}
-	channelMemberIDs := chAndMemData.ChannelMembers
-	if channelMemberIDs == nil {
-		channelMemberIDs = make(map[uuid.UUID][]uuid.UUID)
-	}
-
-	if len(chAndMemData.MissingChIDs) == 0 && len(chAndMemData.MissingMemChIDs) == 0 {
-		return &step2Data{
-			channels:         channels,
-			channelMemberIDs: channelMemberIDs,
-		}, nil
-	}
+	ids := collectIDs(userID, relations, channels)
 
 	var (
-		fetchedChannels  []*channel.Channel
-		fetchedMemberIDs map[uuid.UUID][]uuid.UUID
-		backfillChs      = make(map[uuid.UUID]*channel.Channel, len(chAndMemData.MissingChIDs))
-		backfillMems     = make(map[uuid.UUID][]uuid.UUID, len(chAndMemData.MissingMemChIDs))
+		users          []*user.Public
+		presences      map[uuid.UUID]gateway.Presence
+		blockedPeerIDs []uuid.UUID
 	)
 
-	g, gCtx := errgroup.WithContext(ctx)
+	g2, gctx2 := errgroup.WithContext(ctx)
 
-	if len(chAndMemData.MissingChIDs) > 0 {
-		missingChIDs := chAndMemData.MissingChIDs
-		g.Go(func() error {
-			fetched, qErr := s.channelRepo.GetBatch(gCtx, missingChIDs)
-			if qErr != nil {
-				return qErr
-			}
-			fetchedChannels = fetched
-			for _, ch := range fetched {
-				if ch == nil {
-					continue
-				}
-				backfillChs[ch.ID] = ch
-			}
+	g2.Go(func() (err error) {
+		if len(ids.users) == 0 {
 			return nil
-		})
-	}
+		}
+		users, err = s.userRepo.ListPublicByIDs(gctx2, ids.users)
+		return err
+	})
 
-	if len(chAndMemData.MissingMemChIDs) > 0 {
-		missingMemIDs := chAndMemData.MissingMemChIDs
-		g.Go(func() error {
-			fetchedMap, qErr := s.memberRepo.GetBatchByChannelIDs(gCtx, missingMemIDs)
-			if qErr != nil {
-				return qErr
-			}
-			mems := make(map[uuid.UUID][]uuid.UUID, len(fetchedMap))
-			for chID, members := range fetchedMap {
-				ids := make([]uuid.UUID, 0, len(members))
-				for _, m := range members {
-					if m == nil {
-						continue
-					}
-					ids = append(ids, m.UserID)
-				}
-				mems[chID] = ids
-				backfillMems[chID] = ids
-			}
-			fetchedMemberIDs = mems
+	g2.Go(func() error {
+		if len(ids.presence) == 0 {
 			return nil
-		})
-	}
+		}
+		p, err := s.gatewayCache.GetPresenceByUserIDs(gctx2, ids.presence)
+		if err != nil {
+			slog.WarnContext(gctx2, "bootstrap: presence lookup failed", "err", err)
+			return nil
+		}
+		presences = p
+		return nil
+	})
 
-	if err := g.Wait(); err != nil {
+	g2.Go(func() (err error) {
+		if len(ids.channelPeers) == 0 {
+			blockedPeerIDs = []uuid.UUID{}
+			return nil
+		}
+		blockedPeerIDs, err = s.userBlockRepo.ListOutgoingIDsAmong(gctx2, userID, ids.channelPeers)
+		return err
+	})
+
+	if err := g2.Wait(); err != nil {
 		return nil, err
 	}
 
-	for _, ch := range fetchedChannels {
-		if ch == nil {
-			continue
-		}
-		channels[ch.ID] = ch
-	}
-	for chID, ids := range fetchedMemberIDs {
-		channelMemberIDs[chID] = ids
-	}
-
-	if len(backfillChs) > 0 {
-		backfill.Channels = backfillChs
-	}
-	if len(backfillMems) > 0 {
-		backfill.ChannelMemberIDs = backfillMems
-	}
-
-	return &step2Data{
-		channels:         channels,
-		channelMemberIDs: channelMemberIDs,
-	}, nil
-}
-
-type step3Data struct {
-	users     map[uuid.UUID]*user.User
-	presences map[uuid.UUID]gateway.Presence
-}
-
-func (s *Service) hydrateUsersAndPresences(
-	ctx context.Context,
-	userID uuid.UUID,
-	outgoingPendingIDs []uuid.UUID,
-	incomingPendingIDs []uuid.UUID,
-	friendIDs []uuid.UUID,
-	outgoingBlockIDs []uuid.UUID,
-	channelMemberIDs map[uuid.UUID][]uuid.UUID,
-	backfill *BackfillParams,
-) (*step3Data, error) {
-	allUserIDs := collectUniqueUserIDs(
-		userID,
-		outgoingPendingIDs,
-		incomingPendingIDs,
-		friendIDs,
-		outgoingBlockIDs,
-		channelMemberIDs,
-	)
-
-	usersAndPresences, err := s.cache.GetUsersAndPresences(ctx, allUserIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	users := usersAndPresences.Users
-	if users == nil {
-		users = make(map[uuid.UUID]*user.User)
-	}
-
-	if len(usersAndPresences.MissingUserIDs) > 0 {
-		fetchedUsers, qErr := s.userRepo.GetBatch(ctx, usersAndPresences.MissingUserIDs)
-		if qErr != nil {
-			return nil, qErr
-		}
-
-		backfillUsers := make(map[uuid.UUID]*user.User, len(fetchedUsers))
-		for _, u := range fetchedUsers {
-			if u == nil {
-				continue
-			}
-			users[u.ID] = u
-			backfillUsers[u.ID] = u
-		}
-
-		if len(backfillUsers) > 0 {
-			backfill.Users = backfillUsers
-		}
-	}
-
-	return &step3Data{
-		users:     users,
-		presences: usersAndPresences.Presences,
-	}, nil
-}
-
-func (s *Service) buildResult(
-	userID uuid.UUID,
-	outgoingPendingIDs []uuid.UUID,
-	incomingPendingIDs []uuid.UUID,
-	friendIDs []uuid.UUID,
-	friendChannelIDs map[uuid.UUID]uuid.UUID,
-	outgoingBlockIDs []uuid.UUID,
-	userMembers map[uuid.UUID]*channel.Member,
-	channels map[uuid.UUID]*channel.Channel,
-	channelMemberIDs map[uuid.UUID][]uuid.UUID,
-	users map[uuid.UUID]*user.User,
-	presences map[uuid.UUID]gateway.Presence,
-) *Result {
-	outPending := nonNilUUIDs(outgoingPendingIDs)
-	inPending := nonNilUUIDs(incomingPendingIDs)
-	friends := nonNilUUIDs(friendIDs)
-	outBlocks := nonNilUUIDs(outgoingBlockIDs)
-
-	relation.SortIDs(outPending, users)
-	relation.SortIDs(inPending, users)
-	relation.SortIDs(friends, users)
-	relation.SortIDs(outBlocks, users)
-
-	sortedChannels := make([]*channel.Channel, 0, len(channels))
-	for _, ch := range channels {
-		if ch != nil {
-			sortedChannels = append(sortedChannels, ch)
-		}
-	}
-
-	sortSidebar(sortedChannels, userMembers)
-
-	if len(sortedChannels) > channel.ChannelMaxSidebarItems {
-		sortedChannels = sortedChannels[:channel.ChannelMaxSidebarItems]
-	}
-
-	sidebarIDs := make([]uuid.UUID, 0, len(sortedChannels))
-	for _, ch := range sortedChannels {
-		sidebarIDs = append(sidebarIDs, ch.ID)
-	}
-
-	peers := make(map[uuid.UUID]*user.User)
-	for uid, u := range users {
-		if uid == userID || u == nil {
-			continue
-		}
-		peers[uid] = u
-	}
-
-	peerPresences := make(map[uuid.UUID]gateway.Presence)
-	for uid, pres := range presences {
-		if uid == userID {
-			continue
-		}
-		peerPresences[uid] = pres
-	}
-
-	// Ensure friendChannelIDs is non-nil so JSON serializes as {} rather than null.
-	if friendChannelIDs == nil {
-		friendChannelIDs = make(map[uuid.UUID]uuid.UUID)
-	}
-	if userMembers == nil {
-		userMembers = make(map[uuid.UUID]*channel.Member)
-	}
-	if channels == nil {
-		channels = make(map[uuid.UUID]*channel.Channel)
-	}
-	if channelMemberIDs == nil {
-		channelMemberIDs = make(map[uuid.UUID][]uuid.UUID)
+	peers := make([]*user.Peer, 0, len(users))
+	for _, pu := range users {
+		peers = append(peers, &user.Peer{User: pu, Presence: presences[pu.ID]})
 	}
 
 	return &Result{
-		User:               users[userID],
-		OutgoingPendingIDs: outPending,
-		IncomingPendingIDs: inPending,
-		FriendIDs:          friends,
-		FriendChannelIDs:   friendChannelIDs,
-		OutgoingBlockIDs:   outBlocks,
-		UserMembers:        userMembers,
-		Channels:           channels,
-		ChannelMemberIDs:   channelMemberIDs,
-		SidebarIDs:         sidebarIDs,
-		Peers:              peers,
-		PeerPresences:      peerPresences,
-	}
+		Me:             me,
+		Relations:      relations,
+		Channels:       channels,
+		Peers:          peers,
+		BlockedPeerIDs: blockedPeerIDs,
+	}, nil
 }
 
-func nonNilUUIDs(ids []uuid.UUID) []uuid.UUID {
-	if ids == nil {
-		return []uuid.UUID{}
-	}
-	return ids
+type lookupIDs struct {
+	users        []uuid.UUID
+	presence     []uuid.UUID
+	channelPeers []uuid.UUID
 }
 
-func (s *Service) backfillCache(ctx context.Context, params BackfillParams) {
-	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backfillTimeout)
-	defer cancel()
-
-	if err := s.cache.Backfill(cacheCtx, params); err != nil {
-		slog.WarnContext(cacheCtx, "failed to backfill bootstrap cache",
-			slog.String("user_id", params.UserID.String()),
-			slog.Any("error", err),
-		)
-	}
-}
-
-func collectUniqueUserIDs(
+func collectIDs(
 	userID uuid.UUID,
-	outgoingPendingIDs []uuid.UUID,
-	incomingPendingIDs []uuid.UUID,
-	friendIDs []uuid.UUID,
-	outgoingBlockIDs []uuid.UUID,
-	channelMemberIDs map[uuid.UUID][]uuid.UUID,
-) []uuid.UUID {
-	capacity := 1 + len(outgoingPendingIDs) + len(incomingPendingIDs) + len(friendIDs) + len(outgoingBlockIDs) + len(channelMemberIDs)*4
-	seen := make(map[uuid.UUID]struct{}, capacity)
-	add := func(id uuid.UUID) {
-		if id == uuid.Nil {
-			return
-		}
-		seen[id] = struct{}{}
-	}
+	relations []*relation.Relation,
+	channels []*channel.Membership,
+) lookupIDs {
+	users := make(idSet)
+	presence := make(idSet)
+	channelPeers := make(idSet)
 
-	add(userID)
-	for _, id := range outgoingPendingIDs {
-		add(id)
-	}
-	for _, id := range incomingPendingIDs {
-		add(id)
-	}
-	for _, id := range friendIDs {
-		add(id)
-	}
-	for _, id := range outgoingBlockIDs {
-		add(id)
-	}
-	for _, memberIDs := range channelMemberIDs {
-		for _, uid := range memberIDs {
-			add(uid)
+	for _, r := range relations {
+		peerID := r.PeerID(userID)
+		users.add(peerID)
+		if r.Type == relation.TypeFriend {
+			presence.add(peerID)
 		}
 	}
 
-	ids := make([]uuid.UUID, 0, len(seen))
-	for uid := range seen {
-		ids = append(ids, uid)
+	for _, c := range channels {
+		users.add(c.PeerIDs...)
+		presence.add(c.PeerIDs...)
+		channelPeers.add(c.PeerIDs...)
 	}
-	return ids
+
+	return lookupIDs{
+		users:        users.slice(),
+		presence:     presence.slice(),
+		channelPeers: channelPeers.slice(),
+	}
 }
 
-func sortSidebar(channels []*channel.Channel, userMembersMap map[uuid.UUID]*channel.Member) {
-	pinnedAt := func(c *channel.Channel) time.Time {
-		if c == nil {
-			return time.Time{}
-		}
-		if m := userMembersMap[c.ID]; m != nil && m.PinnedAt != nil {
-			return *m.PinnedAt
-		}
-		return time.Time{}
+type idSet map[uuid.UUID]struct{}
+
+func (s idSet) add(ids ...uuid.UUID) {
+	for _, id := range ids {
+		s[id] = struct{}{}
 	}
+}
 
-	slices.SortFunc(channels, func(a, b *channel.Channel) int {
-		pinA, pinB := pinnedAt(a), pinnedAt(b)
-		isPinnedA, isPinnedB := !pinA.IsZero(), !pinB.IsZero()
-
-		if isPinnedA != isPinnedB {
-			if isPinnedA {
-				return -1
-			}
-			return 1
-		}
-		if isPinnedA && isPinnedB {
-			if cmp := pinB.Compare(pinA); cmp != 0 {
-				return cmp
-			}
-		}
-
-		var tA, tB time.Time
-		if a != nil {
-			tA = a.LastMessageAt
-		}
-		if b != nil {
-			tB = b.LastMessageAt
-		}
-		if cmp := tB.Compare(tA); cmp != 0 {
-			return cmp
-		}
-
-		var cA, cB time.Time
-		if a != nil {
-			cA = a.CreatedAt
-		}
-		if b != nil {
-			cB = b.CreatedAt
-		}
-		if cmp := cB.Compare(cA); cmp != 0 {
-			return cmp
-		}
-
-		var idA, idB uuid.UUID
-		if a != nil {
-			idA = a.ID
-		}
-		if b != nil {
-			idB = b.ID
-		}
-		return bytes.Compare(idA[:], idB[:])
-	})
+func (s idSet) slice() []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(s))
+	for id := range s {
+		out = append(out, id)
+	}
+	return out
 }

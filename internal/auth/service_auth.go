@@ -2,9 +2,9 @@ package auth
 
 import (
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/crypto"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/pkg/crypto"
-	"bonfire-api/internal/pkg/errs"
 	"bonfire-api/internal/user"
 	"context"
 	"log/slog"
@@ -35,6 +35,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (LoginResult, error)
 
 	u, err := s.userRepo.GetByEmail(ctx, p.Email)
 	if err != nil {
+		// TODO: adopt this pattern: errors.Is(err, user.ErrNotFound)
 		if errs.IsNotFound(err) {
 			crypto.CompareDummyHashAndPassword(p.Password)
 			return LoginResult{}, ErrCredentialsInvalid().Wrap(err)

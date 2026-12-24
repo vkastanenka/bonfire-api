@@ -1,19 +1,23 @@
 package httpio
 
 import (
+	"bonfire-api/internal/errs"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
+	"time"
 
-	"bonfire-api/internal/pkg/errs"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 const (
-	contentTypeJSON = "application/json"
+	contentTypeJSON       = "application/json"
+	maxPoolBufferCapacity = 64 * 1024
 )
 
 var bufferPool = sync.Pool{
@@ -22,27 +26,14 @@ var bufferPool = sync.Pool{
 	},
 }
 
-// Error represents an AIP-193 compliant error payload.
-type Error struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  string `json:"status"`
-	Details []any  `json:"details,omitempty"`
-}
-
-// ErrorResponse wraps the Error object according to standard API JSON specifications.
-type ErrorResponse struct {
-	Error Error `json:"error"`
-}
-
 // RespondOK writes a 200 OK JSON response.
 func RespondOK[T any](w http.ResponseWriter, r *http.Request, data T) {
-	respondJSON(w, r, http.StatusOK, data)
+	writeJSON(w, r, http.StatusOK, data)
 }
 
 // RespondCreated writes a 201 Created JSON response.
 func RespondCreated[T any](w http.ResponseWriter, r *http.Request, data T) {
-	respondJSON(w, r, http.StatusCreated, data)
+	writeJSON(w, r, http.StatusCreated, data)
 }
 
 // RespondNoContent writes a 204 No Content response.
@@ -50,62 +41,83 @@ func RespondNoContent(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ToHTTPErr converts an error-returning handler into a standard http.HandlerFunc.
-func ToHTTPErr(h func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
+// errorResponse is the AIP-193 HTTP/JSON error envelope.
+type errorResponse struct {
+	Error errorBody `json:"error"`
+}
+
+type errorBody struct {
+	Code    int           `json:"code"` // HTTP status code
+	Message string        `json:"message"`
+	Status  string        `json:"status"` // canonical code name
+	Details []errs.Detail `json:"details,omitempty"`
+}
+
+func newErrorResponse(s errs.Status) errorResponse {
+	return errorResponse{Error: errorBody{
+		Code:    httpStatus(s.Code),
+		Message: s.Message,
+		Status:  s.Code.String(),
+		Details: s.Details,
+	}}
+}
+
+// ErrorResponder writes error responses. Construct it with NewErrorResponder.
+type ErrorResponder struct {
+	formatter errs.Formatter
+}
+
+// NewErrorResponder returns a ErrorResponder that formats errors with f.
+func NewErrorResponder(f errs.Formatter) ErrorResponder {
+	return ErrorResponder{formatter: f}
+}
+
+// HandlerFunc converts an error-returning handler into an http.HandlerFunc.
+func (res ErrorResponder) HandlerFunc(h func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := h(w, r); err != nil {
-			respondError(w, r, err)
+			res.Respond(w, r, err)
 		}
 	}
 }
 
-func respondJSON(w http.ResponseWriter, r *http.Request, status int, data any) {
-	writeJSON(w, r, status, contentTypeJSON, data)
-}
+// Respond logs err and writes an AIP-193 JSON error response. A nil err
+// is ignored.
+func (res ErrorResponder) Respond(w http.ResponseWriter, r *http.Request, err error) {
+	if err == nil {
+		return
+	}
+	ctx := r.Context()
 
-func respondError(w http.ResponseWriter, r *http.Request, err error) {
-	var e *errs.Error
-
-	switch {
-	case errors.As(err, &e):
-	case errors.Is(err, context.DeadlineExceeded):
-		e = errs.DeadlineExceeded("Request execution timed out.").Wrap(err)
-	case errors.Is(err, context.Canceled):
-		slog.WarnContext(r.Context(), "client canceled request mid-flight",
+	// The client hung up, so there is nobody to respond to. An explicit
+	// *errs.Error wrapping a cancellation is still handled as a real error.
+	if errors.Is(err, context.Canceled) && errs.As(err) == nil {
+		slog.WarnContext(ctx, "client canceled request mid-flight",
 			"http.method", r.Method,
 			"http.path", r.URL.Path,
 		)
 		return
-	default:
-		e = errs.Internal("An unexpected internal server error occurred.").Wrap(err)
 	}
 
-	httpCode := e.Code.HTTPStatus()
-	publicMsg := e.Message
-	var details []any
+	e := errs.From(err)
+	requestID := middleware.GetReqID(ctx)
+	payload := newErrorResponse(res.formatter.Format(e, requestID))
+	status := payload.Error.Code
 
-	if httpCode >= 500 {
-		publicMsg = errs.CodeInternal.Message()
-		details = nil
-	} else {
-		details = e.Details
+	if d := e.RetryDelay(); d > 0 &&
+		(status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) {
+		secs := d / time.Second
+		if d%time.Second != 0 {
+			secs++ // round up
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(secs), 10))
 	}
 
-	respPayload := ErrorResponse{
-		Error: Error{
-			Code:    httpCode,
-			Message: publicMsg,
-			Status:  e.Code.Name(),
-			Details: details,
-		},
-	}
-
-	logError(r, e, httpCode)
-	writeJSON(w, r, httpCode, contentTypeJSON, respPayload)
+	logError(r, err, e, status, requestID)
+	writeJSON(w, r, status, payload)
 }
 
-func writeJSON(w http.ResponseWriter, r *http.Request, status int, contentType string, data any) {
-	const maxPoolBufferCapacity = 64 * 1024
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, data any) {
 	ctx := r.Context()
 
 	buf := bufferPool.Get().(*bytes.Buffer)
@@ -130,33 +142,33 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, contentType s
 		return
 	}
 
-	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Type", contentTypeJSON)
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
 
-func logError(r *http.Request, e *errs.Error, httpCode int) {
+func logError(r *http.Request, err error, e *errs.Error, status int, requestID string) {
 	level := slog.LevelInfo
-	if httpCode >= 500 {
+	switch {
+	case status >= 500:
 		level = slog.LevelError
-	} else if httpCode >= 400 {
+	case status >= 400:
 		level = slog.LevelWarn
 	}
 
 	attrs := []any{
 		"http.method", r.Method,
 		"http.path", r.URL.Path,
-		"http.status_code", httpCode,
-		"error.code", e.Code.Name(),
-		"error.message", e.Message,
+		"http.status_code", status,
+		"error", e,
 	}
-
-	if unwrapped := e.Unwrap(); unwrapped != nil {
-		attrs = append(attrs, "error.raw", unwrapped.Error())
+	if requestID != "" {
+		attrs = append(attrs, "request_id", requestID)
 	}
-
-	if len(e.Details) > 0 {
-		attrs = append(attrs, "error.details", e.Details)
+	// Keep fmt.Errorf context added around an *errs.Error. Other errors are
+	// already logged in full as error.cause.
+	if errs.As(err) != nil && err != error(e) {
+		attrs = append(attrs, "error.chain", err.Error())
 	}
 
 	slog.Log(r.Context(), level, "http request execution failed", attrs...)

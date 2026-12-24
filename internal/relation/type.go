@@ -1,7 +1,7 @@
 package relation
 
 import (
-	"bonfire-api/internal/pkg/parse"
+	"bonfire-api/internal/parse"
 )
 
 type Type int
@@ -9,7 +9,7 @@ type Type int
 const (
 	TypeUnknown Type = iota
 	TypePending
-	TypeFriends
+	TypeFriend
 	TypeBlocked
 	typeMax
 )
@@ -17,7 +17,7 @@ const (
 var typeNames = [...]string{
 	TypeUnknown: "UNKNOWN",
 	TypePending: "PENDING",
-	TypeFriends: "FRIENDS",
+	TypeFriend:  "FRIEND",
 	TypeBlocked: "BLOCKED",
 }
 
@@ -48,7 +48,7 @@ func (t Type) String() string {
 }
 
 func (t Type) IsPending() bool { return t == TypePending }
-func (t Type) IsFriends() bool { return t == TypeFriends }
+func (t Type) IsFriend() bool  { return t == TypeFriend }
 func (t Type) IsBlocked() bool { return t == TypeBlocked }
 
 func (t Type) MarshalText() ([]byte, error) {

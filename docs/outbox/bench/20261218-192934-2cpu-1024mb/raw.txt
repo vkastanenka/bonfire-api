@@ -1,0 +1,14 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+BenchmarkClaim/backlog=1000/limit=64-32         	--- FAIL: BenchmarkClaim/backlog=1000/limit=64-32
+    bench_integration_test.go:45: postgres 18.4, shared_buffers=256MB, max_connections=200; go go1.26.4, GOMAXPROCS=32
+    bench_integration_test.go:205: diagnostics at iteration 1: rows=1000 due=1000 leased=0 waiting-in-future=0 dead-tuples=0 last-vacuum=2026-12-18 19:29:39.15507 -0500 EST
+    bench_integration_test.go:187: diagnostics at iteration 4774: rows=1000 due=0 leased=0 waiting-in-future=1000 dead-tuples=594880 last-vacuum=2026-12-18 19:29:39.311015 -0500 EST
+    bench_integration_test.go:188: iteration 4774: claimed 0 of 64 events (err <nil>)
+--- FAIL: BenchmarkClaim
+FAIL
+exit status 1
+FAIL	bonfire-api/internal/outbox	17.762s
+FAIL

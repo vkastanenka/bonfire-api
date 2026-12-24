@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/crypto"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/pkg/crypto"
-	"bonfire-api/internal/pkg/errs"
-	"bonfire-api/internal/pkg/utils"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
@@ -22,7 +22,7 @@ func (s *Service) ForgotPassword(ctx context.Context, email string) error {
 		return ErrCooldownExceeded().Retry(ttl)
 	}
 
-	defer utils.ConstantWindow(ctx, forgotPasswordWindow)()
+	defer util.ConstantWindow(ctx, forgotPasswordWindow)()
 
 	u, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {

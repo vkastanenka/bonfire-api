@@ -4,8 +4,8 @@ import (
 	"net/http"
 
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/httpio"
-	"bonfire-api/internal/pkg/errs"
 	"bonfire-api/internal/user"
 
 	"github.com/go-chi/chi/v5"

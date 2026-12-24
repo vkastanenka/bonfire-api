@@ -1,0 +1,53 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+                                  │ docs/outbox/bench/20261218-191701-2cpu-1024mb-vacuumtuned/raw.txt │
+                                  │                              sec/op                               │
+Claim/backlog=1000/limit=4-32                                                            931.9µ ±  4%
+Claim/backlog=1000/limit=64-32                                                           1.345m ± 12%
+Claim/backlog=100000/limit=4-32                                                          1.059m ±  5%
+Claim/backlog=100000/limit=64-32                                                         1.473m ±  9%
+Claim/backlog=1000000/limit=4-32                                                         1.070m ±  5%
+Claim/backlog=1000000/limit=64-32                                                        1.557m ±  3%
+geomean                                                                                  1.218m
+
+                                  │ docs/outbox/bench/20261218-191701-2cpu-1024mb-vacuumtuned/raw.txt │
+                                  │                             events/s                              │
+Claim/backlog=1000/limit=4-32                                                            4.293k ±  4%
+Claim/backlog=1000/limit=64-32                                                           47.57k ± 10%
+Claim/backlog=100000/limit=4-32                                                          3.777k ±  4%
+Claim/backlog=100000/limit=64-32                                                         43.44k ±  8%
+Claim/backlog=1000000/limit=4-32                                                         3.739k ±  5%
+Claim/backlog=1000000/limit=64-32                                                        41.11k ±  3%
+geomean                                                                                  13.14k
+
+                                  │ docs/outbox/bench/20261218-191701-2cpu-1024mb-vacuumtuned/raw.txt │
+                                  │                             sec/event                             │
+Claim/backlog=1000/limit=4-32                                                            233.0µ ±  4%
+Claim/backlog=1000/limit=64-32                                                           21.02µ ± 12%
+Claim/backlog=100000/limit=4-32                                                          264.8µ ±  5%
+Claim/backlog=100000/limit=64-32                                                         23.02µ ±  9%
+Claim/backlog=1000000/limit=4-32                                                         267.5µ ±  5%
+Claim/backlog=1000000/limit=64-32                                                        24.33µ ±  3%
+geomean                                                                                  76.10µ
+
+                                  │ docs/outbox/bench/20261218-191701-2cpu-1024mb-vacuumtuned/raw.txt │
+                                  │                               B/op                                │
+Claim/backlog=1000/limit=4-32                                                            6.537Ki ± 0%
+Claim/backlog=1000/limit=64-32                                                           79.43Ki ± 0%
+Claim/backlog=100000/limit=4-32                                                          6.537Ki ± 0%
+Claim/backlog=100000/limit=64-32                                                         79.40Ki ± 0%
+Claim/backlog=1000000/limit=4-32                                                         6.537Ki ± 0%
+Claim/backlog=1000000/limit=64-32                                                        79.38Ki ± 0%
+geomean                                                                                  22.78Ki
+
+                                  │ docs/outbox/bench/20261218-191701-2cpu-1024mb-vacuumtuned/raw.txt │
+                                  │                             allocs/op                             │
+Claim/backlog=1000/limit=4-32                                                              106.0 ± 0%
+Claim/backlog=1000/limit=64-32                                                             890.0 ± 0%
+Claim/backlog=100000/limit=4-32                                                            106.0 ± 0%
+Claim/backlog=100000/limit=64-32                                                           890.0 ± 0%
+Claim/backlog=1000000/limit=4-32                                                           106.0 ± 0%
+Claim/backlog=1000000/limit=64-32                                                          890.0 ± 0%
+geomean                                                                                    307.1

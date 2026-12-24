@@ -9,6 +9,7 @@ import (
 
 	"bonfire-api/internal/auth"
 	"bonfire-api/internal/bootstrap"
+	"bonfire-api/internal/channel"
 	"bonfire-api/internal/config"
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/health"
@@ -24,6 +25,7 @@ type Handlers struct {
 	Bootstrap *bootstrap.Handler
 	Gateway   *gateway.Handler
 	Health    *health.Handler
+	Member    *channel.MemberHandler
 	Relation  *relation.Handler
 	User      *user.Handler
 }

@@ -2,250 +2,294 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"bonfire-api/internal/db"
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
+
+const (
+	maxCreateBatchItems       = 3
+	maxBatchSize        int32 = 12
+)
+
+var dbErrors = db.ErrorMapper{}
 
 type Repository struct {
 	store *db.Store
 }
 
 func NewRepository(store *db.Store) *Repository {
-	return &Repository{
-		store: store,
-	}
+	return &Repository{store: store}
 }
 
-func (r *Repository) Create(ctx context.Context, e *Event) error {
-	if e == nil {
-		return ErrPayloadRequired()
-	}
-
+// Create inserts one pending event.
+func (r *Repository) Create(ctx context.Context, e *NewEvent) error {
 	err := r.store.OutboxEventCreate(ctx, db.OutboxEventCreateParams{
-		ID:            db.ToUUID(e.ID),
-		Type:          e.Type,
-		Payload:       e.Payload,
-		NextAttemptAt: db.ToTimestamptz(e.NextAttemptAt),
-		Attempts:      int32(e.Attempts),
-		MaxAttempts:   int32(e.MaxAttempts),
-		CreatedAt:     db.ToTimestamptz(e.CreatedAt),
-		UpdatedAt:     db.ToTimestamptz(e.UpdatedAt),
+		Type:        e.Type,
+		TraceID:     e.TraceID,
+		Payload:     e.Payload,
+		MaxAttempts: e.MaxAttempts,
 	})
 	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
+		return dbErrors.Map(err)
 	}
 
 	return nil
 }
 
-func (r *Repository) CreateBatch(ctx context.Context, events []*Event) error {
+// CreateBatch inserts pending events in one statement.
+func (r *Repository) CreateBatch(ctx context.Context, events []*NewEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
-
-	params := make([]db.OutboxEventCreateBatchParams, 0, len(events))
-	for _, e := range events {
-		if e == nil {
-			return ErrPayloadRequired()
-		}
-
-		params = append(params, db.OutboxEventCreateBatchParams{
-			ID:            db.ToUUID(e.ID),
-			Type:          e.Type,
-			Payload:       e.Payload,
-			CreatedAt:     db.ToTimestamptz(e.CreatedAt),
-			UpdatedAt:     db.ToTimestamptz(e.UpdatedAt),
-			NextAttemptAt: db.ToTimestamptz(e.NextAttemptAt),
-			Attempts:      int32(e.Attempts),
-			MaxAttempts:   int32(e.MaxAttempts),
-		})
+	if len(events) > maxCreateBatchItems {
+		return ErrCreateBatchTooLarge
 	}
 
-	_, err := r.store.OutboxEventCreateBatch(ctx, params)
-	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
+	params := make([]db.OutboxEventCreateBatchParams, len(events))
+	for i, e := range events {
+		params[i] = db.OutboxEventCreateBatchParams{
+			Type:        e.Type,
+			TraceID:     e.TraceID,
+			Payload:     e.Payload,
+			MaxAttempts: e.MaxAttempts,
+		}
+	}
+
+	if _, err := r.store.OutboxEventCreateBatch(ctx, params); err != nil {
+		return dbErrors.Map(err)
 	}
 
 	return nil
 }
 
+// ClaimPending leases up to limit due events of the given types and increments
+// their attempts. It may return fewer than limit.
 func (r *Repository) ClaimPending(
 	ctx context.Context,
 	workerID uuid.UUID,
-	leaseExpiresAt, now time.Time,
-	limitVal int,
+	leaseDuration time.Duration,
+	types []string,
+	limit int32,
 ) ([]*Event, error) {
+	if leaseDuration <= 0 {
+		return nil, ErrLeaseDurationInvalid
+	}
+	if limit > maxBatchSize {
+		return nil, ErrBatchTooLarge
+	}
+	if limit <= 0 || len(types) == 0 {
+		return nil, nil
+	}
+
 	rows, err := r.store.OutboxEventClaimPending(ctx, db.OutboxEventClaimPendingParams{
-		Now:            db.ToTimestamptz(now),
-		LimitVal:       int32(limitVal),
-		WorkerID:       db.ToUUID(workerID),
-		LeaseExpiresAt: db.ToTimestamptz(leaseExpiresAt),
+		WorkerID:     workerID,
+		LeaseSeconds: leaseDuration.Seconds(),
+		Types:        types,
+		LimitVal:     limit,
 	})
 	if err != nil {
-		return nil, db.NewError(err, db.ResourceOutboxEvent)
+		return nil, dbErrors.Map(err)
 	}
 
-	return outboxEventsFromRows(rows), nil
+	return eventsFromRows(rows), nil
 }
 
-func (r *Repository) MarkProcessed(ctx context.Context, e *Event, workerID uuid.UUID) error {
-	if e == nil {
-		return ErrPayloadRequired()
-
+// ReleaseBatch hands back leases for events that were claimed but never started
+// and restores their attempts. It returns how many were released; leases
+// already lost are skipped. All leases must belong to one worker.
+func (r *Repository) ReleaseBatch(ctx context.Context, leases []Lease) (int64, error) {
+	if len(leases) == 0 {
+		return 0, nil
+	}
+	if len(leases) > int(maxBatchSize) {
+		return 0, ErrBatchTooLarge
 	}
 
-	rowsAffected, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
-		ProcessedAt: db.ToTimestamptzPtr(e.ProcessedAt),
-		UpdatedAt:   db.ToTimestamptz(e.UpdatedAt),
-		ID:          db.ToUUID(e.ID),
-		WorkerID:    db.ToUUID(workerID),
+	workerID := leases[0].WorkerID
+	ids := make([]uuid.UUID, len(leases))
+	attempts := make([]int32, len(leases))
+	for i, l := range leases {
+		if l.WorkerID != workerID {
+			return 0, ErrLeaseWorkerMismatch
+		}
+		ids[i] = l.EventID
+		attempts[i] = l.Attempt
+	}
+
+	n, err := r.store.OutboxEventReleaseBatch(ctx, db.OutboxEventReleaseBatchParams{
+		WorkerID: workerID,
+		Ids:      ids,
+		Attempts: attempts,
 	})
 	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
+		return 0, dbErrors.Map(err)
 	}
 
-	if rowsAffected == 0 {
-		return db.ErrWithResource(ErrOutboxEventNotFound(), db.ResourceOutboxEvent)
-	}
-
-	return nil
+	return n, nil
 }
 
-func (r *Repository) MarkFailure(ctx context.Context, e *Event, workerID uuid.UUID) error {
-	if e == nil {
-		return ErrPayloadRequired()
-
+// MarkProcessed marks the leased event processed and returns its end-to-end
+// latency.
+func (r *Repository) MarkProcessed(ctx context.Context, l Lease) (time.Duration, error) {
+	latencySeconds, err := r.store.OutboxEventMarkProcessed(ctx, db.OutboxEventMarkProcessedParams{
+		ID:       l.EventID,
+		WorkerID: l.WorkerID,
+		Attempt:  l.Attempt,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrLeaseLost
+	}
+	if err != nil {
+		return 0, dbErrors.Map(err)
 	}
 
-	rowsAffected, err := r.store.OutboxEventMarkFailure(ctx, db.OutboxEventMarkFailureParams{
-		Attempts:      int32(e.Attempts),
-		NextAttemptAt: db.ToTimestamptz(e.NextAttemptAt),
-		LastError:     db.ToTextPtr(e.LastError),
-		UpdatedAt:     db.ToTimestamptz(e.UpdatedAt),
-		ID:            db.ToUUID(e.ID),
-		WorkerID:      db.ToUUID(workerID),
+	return time.Duration(latencySeconds * float64(time.Second)), nil
+}
+
+// MarkFailed records a failed attempt and releases the lease. The event is retried
+// after f.RetryDelay, or dead lettered if f.Permanent is set or attempts are
+// exhausted; the result reports which.
+func (r *Repository) MarkFailed(ctx context.Context, l Lease, f Failure) (bool, error) {
+	deadLettered, err := r.store.OutboxEventMarkFailed(ctx, db.OutboxEventMarkFailedParams{
+		ID:                l.EventID,
+		WorkerID:          l.WorkerID,
+		Attempt:           l.Attempt,
+		RetryDelaySeconds: f.RetryDelay.Seconds(),
+		LastError:         formatLastError(f.Err),
+		Permanent:         f.Permanent,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrLeaseLost
+	}
+	if err != nil {
+		return false, dbErrors.Map(err)
+	}
+
+	return deadLettered, nil
+}
+
+// DeadLetterExhausted dead letters up to limit events that used their final
+// attempt and whose lease expired without being finalized.
+func (r *Repository) DeadLetterExhausted(ctx context.Context, limit int32) ([]ExhaustedEvent, error) {
+	if limit > maxBatchSize {
+		return nil, ErrBatchTooLarge
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	rows, err := r.store.OutboxEventDeadLetterExhausted(ctx, limit)
+	if err != nil {
+		return nil, dbErrors.Map(err)
+	}
+
+	out := make([]ExhaustedEvent, len(rows))
+	for i, row := range rows {
+		out[i] = ExhaustedEvent{
+			ID:          row.ID,
+			Type:        row.Type,
+			TraceID:     row.TraceID,
+			Attempts:    row.Attempts,
+			MaxAttempts: row.MaxAttempts,
+			LastError:   util.FromPtr(row.LastError),
+			Age:         time.Duration(row.AgeSeconds * float64(time.Second)),
+		}
+	}
+
+	return out, nil
+}
+
+// DeleteProcessed deletes up to limit processed events older than retention.
+// It returns how many were deleted.
+func (r *Repository) DeleteProcessed(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
+	if retention <= 0 {
+		return 0, ErrRetentionInvalid
+	}
+	if limit > maxBatchSize {
+		return 0, ErrBatchTooLarge
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+
+	n, err := r.store.OutboxEventDeleteProcessed(ctx, db.OutboxEventDeleteProcessedParams{
+		RetentionSeconds: retention.Seconds(),
+		LimitVal:         limit,
 	})
 	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
+		return 0, dbErrors.Map(err)
 	}
 
-	if rowsAffected == 0 {
-		return db.ErrWithResource(ErrOutboxEventNotFound(), db.ResourceOutboxEvent)
-	}
-
-	return nil
+	return n, nil
 }
 
-func (r *Repository) MarkDeadLetter(ctx context.Context, e *Event, workerID uuid.UUID) error {
-	if e == nil {
-		return ErrPayloadRequired()
-
+// DeleteDeadLettered deletes up to limit dead lettered events older than
+// retention, measured from dead_lettered_at. It returns how many were deleted.
+func (r *Repository) DeleteDeadLettered(ctx context.Context, retention time.Duration, limit int32) (int64, error) {
+	if retention <= 0 {
+		return 0, ErrRetentionInvalid
+	}
+	if limit > maxBatchSize {
+		return 0, ErrBatchTooLarge
+	}
+	if limit <= 0 {
+		return 0, nil
 	}
 
-	rowsAffected, err := r.store.OutboxEventMarkDeadLetter(ctx, db.OutboxEventMarkDeadLetterParams{
-		LastError: db.ToTextPtr(e.LastError),
-		UpdatedAt: db.ToTimestamptz(e.UpdatedAt),
-		ID:        db.ToUUID(e.ID),
-		WorkerID:  db.ToUUID(workerID),
+	n, err := r.store.OutboxEventDeleteDeadLettered(ctx, db.OutboxEventDeleteDeadLetteredParams{
+		RetentionSeconds: retention.Seconds(),
+		LimitVal:         limit,
 	})
 	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
+		return 0, dbErrors.Map(err)
 	}
 
-	if rowsAffected == 0 {
-		return db.ErrWithResource(ErrOutboxEventNotFound(), db.ResourceOutboxEvent)
-	}
-
-	return nil
+	return n, nil
 }
 
-func (r *Repository) RenewLease(
-	ctx context.Context,
-	eventID uuid.UUID,
-	workerID uuid.UUID,
-	leaseExpiresAt time.Time,
-	now time.Time,
-) error {
-	rowsAffected, err := r.store.OutboxEventRenewLease(ctx, db.OutboxEventRenewLeaseParams{
-		ID:             db.ToUUID(eventID),
-		WorkerID:       db.ToUUID(workerID),
-		LeaseExpiresAt: db.ToTimestamptz(leaseExpiresAt),
-		Now:            db.ToTimestamptz(now),
-	})
+// OldestDue returns the type and overdue duration of the most overdue claimable
+// event.
+func (r *Repository) OldestDue(ctx context.Context) (string, time.Duration, error) {
+	row, err := r.store.OutboxEventOldestDue(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, nil
+	}
 	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
+		return "", 0, dbErrors.Map(err)
 	}
 
-	if rowsAffected == 0 {
-		return db.ErrWithResource(ErrOutboxEventLeaseLost(), db.ResourceOutboxEvent)
-	}
-
-	return nil
+	return row.Type, time.Duration(row.LagSeconds * float64(time.Second)), nil
 }
 
-func (r *Repository) ReleaseLease(ctx context.Context, e *Event, workerID uuid.UUID) error {
-	if e == nil {
-		return ErrPayloadRequired()
-
+func eventFromRow(row db.OutboxEvent) *Event {
+	return &Event{
+		ID:             row.ID,
+		Type:           row.Type,
+		TraceID:        row.TraceID,
+		Payload:        row.Payload,
+		ProcessedAt:    row.ProcessedAt,
+		DeadLetteredAt: row.DeadLetteredAt,
+		Attempts:       row.Attempts,
+		MaxAttempts:    row.MaxAttempts,
+		NextAttemptAt:  row.NextAttemptAt,
+		LastError:      row.LastError,
+		LockedBy:       row.LockedBy,
+		LeaseExpiresAt: row.LeaseExpiresAt,
+		CreatedAt:      row.CreatedAt,
+		UpdatedAt:      row.UpdatedAt,
 	}
-
-	rowsAffected, err := r.store.OutboxEventReleaseLease(ctx, db.OutboxEventReleaseLeaseParams{
-		UpdatedAt: db.ToTimestamptz(e.UpdatedAt),
-		ID:        db.ToUUID(e.ID),
-		WorkerID:  db.ToUUID(workerID),
-	})
-	if err != nil {
-		return db.NewError(err, db.ResourceOutboxEvent)
-	}
-
-	if rowsAffected == 0 {
-		return db.ErrWithResource(ErrOutboxEventLeaseLost(), db.ResourceOutboxEvent)
-	}
-
-	return nil
 }
 
-func (r *Repository) DeleteProcessedBatch(ctx context.Context, before time.Time, limitVal int) (int64, error) {
-	rowsAffected, err := r.store.OutboxEventDeleteProcessedBatch(ctx, db.OutboxEventDeleteProcessedBatchParams{
-		Before:   db.ToTimestamptz(before),
-		LimitVal: int32(limitVal),
-	})
-	if err != nil {
-		return 0, db.NewError(err, db.ResourceOutboxEvent)
+func eventsFromRows(rows []db.OutboxEvent) []*Event {
+	events := make([]*Event, len(rows))
+	for i, row := range rows {
+		events[i] = eventFromRow(row)
 	}
-
-	return rowsAffected, nil
-}
-
-func outboxEventFromRow(row db.OutboxEvent) *Event {
-	return ReconstituteEvent(
-		db.FromUUID(row.ID),
-		row.Type,
-		row.Payload,
-		db.FromTimestamptzPtr(row.ProcessedAt),
-		int(row.Attempts),
-		int(row.MaxAttempts),
-		db.FromTimestamptz(row.NextAttemptAt),
-		db.FromTextPtr(row.LastError),
-		db.FromUUIDPtr(row.LockedBy),
-		db.FromTimestamptzPtr(row.LeaseExpiresAt),
-		db.FromTimestamptz(row.CreatedAt),
-		db.FromTimestamptz(row.UpdatedAt),
-	)
-}
-
-func outboxEventsFromRows(rows []db.OutboxEvent) []*Event {
-	if len(rows) == 0 {
-		return nil
-	}
-
-	events := make([]*Event, 0, len(rows))
-	for _, row := range rows {
-		events = append(events, outboxEventFromRow(row))
-	}
-
 	return events
 }

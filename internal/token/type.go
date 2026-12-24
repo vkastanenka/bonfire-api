@@ -1,6 +1,6 @@
 package token
 
-import "bonfire-api/internal/pkg/parse"
+import "bonfire-api/internal/parse"
 
 type Type int
 

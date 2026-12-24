@@ -1,5 +1,18 @@
 package channel
 
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
+
+type Broadcaster interface {
+	ToUser(ctx context.Context, recipientID uuid.UUID, messageType string, payload any, excludeSessionIDs ...uuid.UUID) error
+	ToUserSession(ctx context.Context, userID uuid.UUID, sessionID uuid.UUID, messageType string, payload any) error
+	ToUserSessions(ctx context.Context, userID uuid.UUID, sessionIDs []uuid.UUID, messageType string, payload any) error
+	ToUsers(ctx context.Context, recipientIDs []uuid.UUID, messageType string, payload any, excludeSessionIDs ...uuid.UUID) error
+}
+
 // type PresenceCache interface {
 // 	Delete(ctx context.Context, id uuid.UUID) error
 // 	Get(ctx context.Context, userID uuid.UUID) (presence.Presence, error)
@@ -120,6 +133,6 @@ package channel
 // 	GetBatch(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*user.User, error)
 // }
 
-// type TX interface {
-// 	ExecTx(ctx context.Context, fn func(txCtx context.Context) error) error
-// }
+type TX interface {
+	ExecTx(ctx context.Context, fn func(txCtx context.Context) error) error
+}

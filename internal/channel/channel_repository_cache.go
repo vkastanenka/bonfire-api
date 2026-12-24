@@ -127,3 +127,24 @@ func (r *CachedChannelRepository) GetBatch(
 
 	return channelsMap, nil
 }
+
+func extractMemberUserIDs(members []*Member) []uuid.UUID {
+	if len(members) == 0 {
+		return nil
+	}
+
+	ids := make([]uuid.UUID, 0, len(members))
+	seen := make(map[uuid.UUID]struct{}, len(members))
+	for _, m := range members {
+		if m == nil {
+			continue
+		}
+		if _, ok := seen[m.UserID]; ok {
+			continue
+		}
+		seen[m.UserID] = struct{}{}
+		ids = append(ids, m.UserID)
+	}
+
+	return ids
+}

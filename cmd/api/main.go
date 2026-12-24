@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"bonfire-api/internal/auth"
 	"bonfire-api/internal/bootstrap"
@@ -16,15 +17,13 @@ import (
 	"bonfire-api/internal/gateway"
 	"bonfire-api/internal/health"
 	"bonfire-api/internal/httpio"
+	"bonfire-api/internal/logger"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/pkg/errs"
-	"bonfire-api/internal/pkg/logger"
-	"bonfire-api/internal/pkg/validator"
-	"bonfire-api/internal/redis"
 	"bonfire-api/internal/relation"
 	"bonfire-api/internal/shield"
 	"bonfire-api/internal/token"
 	"bonfire-api/internal/user"
+	"bonfire-api/internal/validatorx"
 
 	"github.com/go-redis/redis_rate/v10"
 )
@@ -41,8 +40,6 @@ func main() {
 		AddSource: cfg.IsDevelopment(),
 	})
 
-	errs.SetDomain(cfg.Domain)
-
 	if err := run(cfg); err != nil {
 		slog.Error("startup failed", slog.Any("error", err))
 		os.Exit(1)
@@ -58,7 +55,7 @@ func run(cfg *config.Config) error {
 	)
 	defer stop()
 
-	dbClient, err := db.NewConn(ctx, db.ConnConfig{
+	dbClient, err := db.NewPool(ctx, db.PoolConfig{
 		ConnString:      cfg.DatabaseURL,
 		MaxConns:        cfg.DBMaxConns,
 		MinConns:        cfg.DBMinConns,
@@ -108,8 +105,7 @@ func run(cfg *config.Config) error {
 	dbStore := db.NewStore(dbClient)
 	rateLimiter := redis_rate.NewLimiter(cacheClient)
 
-	val := validator.New()
-	val.RegisterAliases(user.ValidationAliases())
+	val := validatorx.New(validatorx.WithAliases(user.ValidationAliases()))
 	bind := httpio.NewBind(val)
 
 	mailer := email.NewMailer(email.Config{
@@ -121,6 +117,7 @@ func run(cfg *config.Config) error {
 
 	authCache := auth.NewCache(cacheClient)
 	bootstrapCache := bootstrap.NewCache(cacheClient)
+	memberCache := channel.NewMemberCache(cacheClient)
 	sessionCache := auth.NewSessionCache(cacheClient)
 	shieldCache := shield.NewCache(cacheClient)
 	tokenCache := token.NewCache(cacheClient)
@@ -134,6 +131,7 @@ func run(cfg *config.Config) error {
 	relationRepo := relation.NewRepository(dbStore)
 	userRepo := user.NewRepository(dbStore)
 
+	cachedMemberRepo := channel.NewCachedMemberRepository(memberCache, memberRepo)
 	cachedRelationRepo := relation.NewCachedRepository(relationCache, relationRepo)
 	cachedUserRepo := user.NewCachedRepository(userCache, userRepo)
 
@@ -168,6 +166,12 @@ func run(cfg *config.Config) error {
 		pubsub,
 		relationCache,
 	)
+	memberSvc := channel.NewMemberService(
+		memberCache,
+		memberRepo,
+		cachedMemberRepo,
+		broadcaster,
+	)
 	relationSvc := relation.NewService(
 		relationCache,
 		relationRepo,
@@ -195,6 +199,7 @@ func run(cfg *config.Config) error {
 	authHandler := auth.NewHandler(authSvc, bind)
 	bootstrapHandler := bootstrap.NewHandler(bootstrapSvc, bind)
 	healthHandler := health.NewHandler(cacheClient, dbClient)
+	memberHandler := channel.NewMemberHandler(memberSvc, bind)
 	relationHandler := relation.NewHandler(relationSvc, bind)
 	userHandler := user.NewHandler(userSvc, bind)
 
@@ -204,21 +209,38 @@ func run(cfg *config.Config) error {
 
 	gatewayHandler := gateway.NewHandler(wsHub, gatewaySvc, bind)
 
-	outboxWorker, err := outbox.NewWorker(
-		outboxRepo,
-		cfg.OutboxPollInterval,
-		cfg.OutboxLeaseDuration,
-		cfg.OutboxBatchSize,
-		cfg.OutboxMaxWorkers,
-	)
+	outboxWorker, err := outbox.NewWorker(outboxRepo, outbox.Config{
+		PollInterval:   cfg.OutboxPollInterval,
+		LeaseDuration:  cfg.OutboxLeaseDuration,
+		HandlerTimeout: cfg.OutboxHandlerTimeout,
+		Concurrency:    cfg.OutboxConcurrency,
+	})
 	if err != nil {
 		return err
 	}
 
 	auth.RegisterEvents(outboxWorker, mailer, broadcaster)
 
+	outboxJanitor := outbox.NewJanitor(outboxRepo, outbox.JanitorConfig{
+		Interval:            cfg.OutboxJanitorInterval,
+		ProcessedRetention:  cfg.OutboxProcessedRetention,
+		DeadLetterRetention: cfg.OutboxDeadLetterRetention,
+		BatchSize:           cfg.OutboxJanitorBatchSize,
+		StaleThreshold:      cfg.OutboxStaleThreshold,
+	})
+
 	outboxWorker.Start(ctx)
-	defer outboxWorker.Stop(ctx)
+	outboxJanitor.Start(ctx)
+
+	// Deferred after the database and cache Close calls, so it runs before them.
+	defer func() {
+		// ctx is already canceled by the shutdown signal, so use a fresh one.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), outboxWorker.DrainTimeout()+5*time.Second)
+		defer cancel()
+
+		outboxWorker.Stop(shutdownCtx)
+		outboxJanitor.Stop(shutdownCtx)
+	}()
 
 	app := &Application{
 		Config:      cfg,
@@ -229,6 +251,7 @@ func run(cfg *config.Config) error {
 			Bootstrap: bootstrapHandler,
 			Gateway:   gatewayHandler,
 			Health:    healthHandler,
+			Member:    memberHandler,
 			Relation:  relationHandler,
 			User:      userHandler,
 		},

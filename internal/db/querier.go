@@ -6,100 +6,114 @@ package db
 
 import (
 	"context"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 type Querier interface {
-	AttachmentCreateBatch(ctx context.Context, payload []byte) ([]MessageAttachment, error)
-	AttachmentDelete(ctx context.Context, attachmentID pgtype.UUID) error
-	AttachmentGetBatchByMessageIDs(ctx context.Context, messageIds []pgtype.UUID) ([]MessageAttachment, error)
 	ChannelCreate(ctx context.Context, arg ChannelCreateParams) (Channel, error)
-	ChannelDelete(ctx context.Context, id pgtype.UUID) error
-	ChannelGet(ctx context.Context, id pgtype.UUID) (Channel, error)
-	ChannelGetBatch(ctx context.Context, ids []pgtype.UUID) ([]Channel, error)
-	ChannelGetForUpdate(ctx context.Context, id pgtype.UUID) (Channel, error)
-	ChannelMemberCountBatchByUserID(ctx context.Context, userIds []pgtype.UUID) ([]ChannelMemberCountBatchByUserIDRow, error)
-	ChannelMemberCountByChannelID(ctx context.Context, channelID pgtype.UUID) (int64, error)
-	ChannelMemberCountByUserID(ctx context.Context, userID pgtype.UUID) (int64, error)
-	ChannelMemberCreateBatch(ctx context.Context, payload []byte) ([]ChannelMember, error)
-	ChannelMemberDelete(ctx context.Context, arg ChannelMemberDeleteParams) error
+	ChannelGet(ctx context.Context, id uuid.UUID) (Channel, error)
+	ChannelGetForNoKeyUpdate(ctx context.Context, id uuid.UUID) (Channel, error)
+	ChannelGetForShare(ctx context.Context, id uuid.UUID) (Channel, error)
+	ChannelListByIDs(ctx context.Context, ids []uuid.UUID) ([]Channel, error)
+	ChannelMemberCreateBatch(ctx context.Context, arg []ChannelMemberCreateBatchParams) (int64, error)
 	ChannelMemberGet(ctx context.Context, arg ChannelMemberGetParams) (ChannelMember, error)
-	ChannelMemberGetBatchByChannelIDs(ctx context.Context, channelIds []pgtype.UUID) ([]ChannelMember, error)
-	ChannelMemberIncrementPeersMentionCountByChannelID(ctx context.Context, arg ChannelMemberIncrementPeersMentionCountByChannelIDParams) ([]ChannelMember, error)
-	ChannelMemberListVisibleByUserID(ctx context.Context, arg ChannelMemberListVisibleByUserIDParams) ([]ChannelMember, error)
+	ChannelMemberIncrementPeersUnreadCount(ctx context.Context, arg ChannelMemberIncrementPeersUnreadCountParams) ([]ChannelMember, error)
+	ChannelMemberListVisibleByUserID(ctx context.Context, arg ChannelMemberListVisibleByUserIDParams) ([]ChannelMemberListVisibleByUserIDRow, error)
 	ChannelMemberUpdateIsVisible(ctx context.Context, arg ChannelMemberUpdateIsVisibleParams) (ChannelMember, error)
 	ChannelMemberUpdateLastReadMessage(ctx context.Context, arg ChannelMemberUpdateLastReadMessageParams) (ChannelMember, error)
 	ChannelMemberUpdateMutedUntil(ctx context.Context, arg ChannelMemberUpdateMutedUntilParams) (ChannelMember, error)
 	ChannelMemberUpdatePinnedAt(ctx context.Context, arg ChannelMemberUpdatePinnedAtParams) (ChannelMember, error)
-	ChannelUpdateGroup(ctx context.Context, arg ChannelUpdateGroupParams) (Channel, error)
+	ChannelRewindLastMessage(ctx context.Context, arg ChannelRewindLastMessageParams) (Channel, error)
 	ChannelUpdateLastMessage(ctx context.Context, arg ChannelUpdateLastMessageParams) (Channel, error)
-	ChannelUpdateOwnerID(ctx context.Context, arg ChannelUpdateOwnerIDParams) (Channel, error)
-	MessageCountByChannelID(ctx context.Context, channelID pgtype.UUID) (int64, error)
-	MessageCreate(ctx context.Context, arg MessageCreateParams) (Message, error)
-	MessageCreateBatch(ctx context.Context, payload []byte) ([]Message, error)
-	MessageDelete(ctx context.Context, id pgtype.UUID) error
-	MessageGet(ctx context.Context, id pgtype.UUID) (Message, error)
-	MessageListAfterByChannelID(ctx context.Context, arg MessageListAfterByChannelIDParams) ([]Message, error)
-	MessageListAroundByChannelID(ctx context.Context, arg MessageListAroundByChannelIDParams) ([]Message, error)
-	MessageListBeforeByChannelID(ctx context.Context, arg MessageListBeforeByChannelIDParams) ([]Message, error)
-	MessageListPinnedByChannelID(ctx context.Context, arg MessageListPinnedByChannelIDParams) ([]Message, error)
-	MessageUpdateContent(ctx context.Context, arg MessageUpdateContentParams) (Message, error)
-	MessageUpdatePinnedAt(ctx context.Context, arg MessageUpdatePinnedAtParams) (Message, error)
+	DirectChannelCreate(ctx context.Context, arg DirectChannelCreateParams) (DirectChannel, error)
+	DirectChannelGetByUserIDs(ctx context.Context, arg DirectChannelGetByUserIDsParams) (DirectChannel, error)
+	// Leases due events, oldest first. Expired leases are due again, so they are
+	// reclaimed; the attempts increment fences out the previous owner.
 	OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error)
 	OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error
 	OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error)
-	OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error)
-	OutboxEventMarkDeadLetter(ctx context.Context, arg OutboxEventMarkDeadLetterParams) (int64, error)
-	OutboxEventMarkFailure(ctx context.Context, arg OutboxEventMarkFailureParams) (int64, error)
-	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error)
-	OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error)
-	OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error)
-	ReactionCountByEmoji(ctx context.Context, arg ReactionCountByEmojiParams) (int64, error)
-	ReactionCreate(ctx context.Context, arg ReactionCreateParams) (MessageReaction, error)
-	ReactionDelete(ctx context.Context, arg ReactionDeleteParams) error
-	ReactionGet(ctx context.Context, arg ReactionGetParams) (MessageReaction, error)
-	ReactionGetBatchByUserIDAndMessageIDs(ctx context.Context, arg ReactionGetBatchByUserIDAndMessageIDsParams) ([]ReactionGetBatchByUserIDAndMessageIDsRow, error)
-	ReactionGetBatchSummaryByMessageIDs(ctx context.Context, messageIds []pgtype.UUID) ([]ReactionGetBatchSummaryByMessageIDsRow, error)
-	RelationCountIncomingTypeByUserID(ctx context.Context, arg RelationCountIncomingTypeByUserIDParams) (int64, error)
-	RelationCountOutgoingTypeByUserID(ctx context.Context, arg RelationCountOutgoingTypeByUserIDParams) (int64, error)
-	RelationCountTypeByUserID(ctx context.Context, arg RelationCountTypeByUserIDParams) (int64, error)
-	RelationDeactivateByUserID(ctx context.Context, arg RelationDeactivateByUserIDParams) error
-	RelationDeleteByUserID(ctx context.Context, arg RelationDeleteByUserIDParams) error
+	// Dead letters events that used their final attempt and were never finalized.
+	// Claims require attempts < max_attempts, so these can never run again. Only
+	// expired leases match. Clearing locked_by fences out late finalizers.
+	OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error)
+	// Same as OutboxEventDeleteProcessed, aged by dead_lettered_at.
+	OutboxEventDeleteDeadLettered(ctx context.Context, arg OutboxEventDeleteDeadLetteredParams) (int64, error)
+	// Deletes up to limit_val processed events older than retention_seconds, oldest
+	// first. The limit keeps each transaction short.
+	OutboxEventDeleteProcessed(ctx context.Context, arg OutboxEventDeleteProcessedParams) (int64, error)
+	// Records a failed attempt and releases the lease. Retries after
+	// retry_delay_seconds, or dead letters the event if the failure is permanent or
+	// attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
+	// it was dead lettered; no row means the lease was lost.
+	OutboxEventMarkFailed(ctx context.Context, arg OutboxEventMarkFailedParams) (bool, error)
+	// Marks a leased event processed and returns its latency in seconds. Fenced by
+	// id, locked_by and attempts; an expired lease still counts if no one has
+	// reclaimed the event. No row means the lease was lost.
+	OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (float64, error)
+	// Returns the most overdue claimable event; no row means nothing is due. Not
+	// filtered by type, so events without a handler show up.
+	OutboxEventOldestDue(ctx context.Context) (OutboxEventOldestDueRow, error)
+	// Releases unstarted leases and restores one attempt each. Rows are fenced by
+	// id, locked_by and attempt, so leases already lost are skipped. ids and
+	// attempts are paired by position.
+	OutboxEventReleaseBatch(ctx context.Context, arg OutboxEventReleaseBatchParams) (int64, error)
+	RelationAccept(ctx context.Context, arg RelationAcceptParams) (Relation, error)
+	RelationCountsByUserID(ctx context.Context, arg RelationCountsByUserIDParams) (RelationCountsByUserIDRow, error)
+	RelationCreatePending(ctx context.Context, arg RelationCreatePendingParams) (Relation, error)
+	RelationDelete(ctx context.Context, arg RelationDeleteParams) (int64, error)
+	RelationDeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
 	RelationGet(ctx context.Context, arg RelationGetParams) (Relation, error)
 	RelationGetForUpdate(ctx context.Context, arg RelationGetForUpdateParams) (Relation, error)
-	RelationHasIncomingBlock(ctx context.Context, arg RelationHasIncomingBlockParams) (bool, error)
-	RelationListIncomingTypeByUserID(ctx context.Context, arg RelationListIncomingTypeByUserIDParams) ([]Relation, error)
-	RelationListOutgoingTypeByUserID(ctx context.Context, arg RelationListOutgoingTypeByUserIDParams) ([]Relation, error)
-	RelationListPendingsAndFriendsByUserID(ctx context.Context, arg RelationListPendingsAndFriendsByUserIDParams) ([]Relation, error)
-	RelationListTypeByUserID(ctx context.Context, arg RelationListTypeByUserIDParams) ([]Relation, error)
-	RelationSave(ctx context.Context, arg RelationSaveParams) (Relation, error)
+	RelationListByUserID(ctx context.Context, arg RelationListByUserIDParams) ([]Relation, error)
+	RelationListTypeByUserID(ctx context.Context, arg RelationListTypeByUserIDParams) ([]RelationListTypeByUserIDRow, error)
 	SessionCreate(ctx context.Context, arg SessionCreateParams) (Session, error)
 	SessionDeleteBatchExpired(ctx context.Context, arg SessionDeleteBatchExpiredParams) error
 	SessionDeleteBatchRevoked(ctx context.Context, arg SessionDeleteBatchRevokedParams) error
-	SessionGet(ctx context.Context, id pgtype.UUID) (Session, error)
+	SessionGet(ctx context.Context, id uuid.UUID) (Session, error)
 	SessionListValidByUserID(ctx context.Context, arg SessionListValidByUserIDParams) ([]Session, error)
 	SessionRevoke(ctx context.Context, arg SessionRevokeParams) error
-	SessionRevokeAll(ctx context.Context, arg SessionRevokeAllParams) ([]pgtype.UUID, error)
-	SessionRevokeAllExcept(ctx context.Context, arg SessionRevokeAllExceptParams) ([]pgtype.UUID, error)
+	SessionRevokeAll(ctx context.Context, arg SessionRevokeAllParams) ([]uuid.UUID, error)
+	SessionRevokeAllExcept(ctx context.Context, arg SessionRevokeAllExceptParams) ([]uuid.UUID, error)
 	SessionRotateRefreshTokenHash(ctx context.Context, arg SessionRotateRefreshTokenHashParams) (Session, error)
+	UserBlockCountIncoming(ctx context.Context, userID uuid.UUID) (int64, error)
+	UserBlockCountOutgoing(ctx context.Context, userID uuid.UUID) (int64, error)
+	UserBlockCreate(ctx context.Context, arg UserBlockCreateParams) (UserBlock, error)
+	UserBlockDelete(ctx context.Context, arg UserBlockDeleteParams) (int64, error)
+	UserBlockDeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
+	UserBlockExistsEitherDirection(ctx context.Context, arg UserBlockExistsEitherDirectionParams) (bool, error)
+	UserBlockGet(ctx context.Context, arg UserBlockGetParams) (UserBlock, error)
+	UserBlockListIncomingIDs(ctx context.Context, arg UserBlockListIncomingIDsParams) ([]uuid.UUID, error)
+	UserBlockListOutgoingIDs(ctx context.Context, arg UserBlockListOutgoingIDsParams) ([]uuid.UUID, error)
+	UserBlockListOutgoingIDsAmong(ctx context.Context, arg UserBlockListOutgoingIDsAmongParams) ([]uuid.UUID, error)
 	UserCreate(ctx context.Context, arg UserCreateParams) (User, error)
-	UserGet(ctx context.Context, id pgtype.UUID) (User, error)
-	UserGetBatch(ctx context.Context, ids []pgtype.UUID) ([]User, error)
-	UserGetByEmail(ctx context.Context, email string) (User, error)
-	UserGetByUsername(ctx context.Context, username string) (User, error)
+	UserEmailExists(ctx context.Context, email string) (bool, error)
+	UserEmailUpdateRequestConfirm(ctx context.Context, arg UserEmailUpdateRequestConfirmParams) (User, error)
+	UserEmailUpdateRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error)
+	UserEmailUpdateRequestUpsert(ctx context.Context, arg UserEmailUpdateRequestUpsertParams) error
+	UserGet(ctx context.Context, id uuid.UUID) (User, error)
+	UserGetPublic(ctx context.Context, id uuid.UUID) (UserPublic, error)
+	UserGetPublicByUsername(ctx context.Context, username string) (UserPublic, error)
+	UserGetWithPasswordHash(ctx context.Context, id uuid.UUID) (UserGetWithPasswordHashRow, error)
+	UserGetWithPasswordHashByEmail(ctx context.Context, email string) (UserGetWithPasswordHashByEmailRow, error)
 	UserListDeleteScheduled(ctx context.Context, arg UserListDeleteScheduledParams) ([]User, error)
+	UserListPublicByIDs(ctx context.Context, ids []uuid.UUID) ([]UserPublic, error)
+	UserPasswordCreate(ctx context.Context, arg UserPasswordCreateParams) error
+	UserPasswordDelete(ctx context.Context, userID uuid.UUID) (int64, error)
+	UserPasswordGet(ctx context.Context, userID uuid.UUID) (UserPassword, error)
+	// Consumes the token, sets the new password and drops any pending email change, in one atomic statement.
+	UserPasswordResetRequestConsume(ctx context.Context, arg UserPasswordResetRequestConsumeParams) (uuid.UUID, error)
+	UserPasswordResetRequestDeleteExpired(ctx context.Context, now time.Time) (int64, error)
+	UserPasswordResetRequestUpsert(ctx context.Context, arg UserPasswordResetRequestUpsertParams) error
+	UserPasswordUpdate(ctx context.Context, arg UserPasswordUpdateParams) (int64, error)
+	UserPendingRequestsRevoke(ctx context.Context, userID uuid.UUID) error
 	UserSetDeleteSchedule(ctx context.Context, arg UserSetDeleteScheduleParams) (User, error)
 	UserSetDisabled(ctx context.Context, arg UserSetDisabledParams) (User, error)
-	UserUpdate(ctx context.Context, arg UserUpdateParams) (User, error)
-	UserUpdateBatch(ctx context.Context, payload []byte) ([]User, error)
-	UserUpdateEmail(ctx context.Context, arg UserUpdateEmailParams) (User, error)
-	UserUpdatePasswordHash(ctx context.Context, arg UserUpdatePasswordHashParams) (User, error)
-	UserUpdatePhone(ctx context.Context, arg UserUpdatePhoneParams) (User, error)
-	UserUpdatePresence(ctx context.Context, arg UserUpdatePresenceParams) (User, error)
+	UserUpdatePreferredPresence(ctx context.Context, arg UserUpdatePreferredPresenceParams) (User, error)
 	UserUpdateProfile(ctx context.Context, arg UserUpdateProfileParams) (User, error)
 	UserUpdateUsername(ctx context.Context, arg UserUpdateUsernameParams) (User, error)
-	UserVerify(ctx context.Context, arg UserVerifyParams) (User, error)
+	UserVerifyEmail(ctx context.Context, arg UserVerifyEmailParams) (User, error)
 }
 
 var _ Querier = (*Queries)(nil)

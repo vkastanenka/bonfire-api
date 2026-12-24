@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"bonfire-api/internal/appctx"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/outbox"
-	"bonfire-api/internal/pkg/errs"
 	"bonfire-api/internal/user"
 
 	"github.com/google/uuid"

@@ -1,203 +1,114 @@
 package gateway
 
 import (
-	"bonfire-api/internal/pkg/errs"
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 )
 
+// Broadcaster delivers events to users' sessions through the hubs that own them.
 type Broadcaster struct {
-	cache  *Cache
+	store  *SessionStore
 	pubsub pubSub
 }
 
-func NewBroadcaster(cache *Cache, pubsub pubSub) *Broadcaster {
-	return &Broadcaster{
-		cache:  cache,
-		pubsub: pubsub,
-	}
+func NewBroadcaster(store *SessionStore, pubsub pubSub) *Broadcaster {
+	return &Broadcaster{store: store, pubsub: pubsub}
 }
 
-// ToUser broadcasts an event to a single target user with optional session exclusions.
-func (b *Broadcaster) ToUser(
-	ctx context.Context,
-	recipientID uuid.UUID,
-	messageType string,
-	payload any,
-	excludeSessionIDs ...uuid.UUID,
-) error {
-	return b.publish(ctx, []uuid.UUID{recipientID}, nil, excludeSessionIDs, messageType, payload)
+// ToUser sends an event to all of a user's sessions except those excluded.
+func (b *Broadcaster) ToUser(ctx context.Context, userID uuid.UUID, messageType string, payload any, exclude ...uuid.UUID) error {
+	return b.ToUsers(ctx, []uuid.UUID{userID}, messageType, payload, exclude...)
 }
 
-// ToUsers broadcasts an event to multiple target users with optional session exclusions.
-func (b *Broadcaster) ToUsers(
-	ctx context.Context,
-	recipientIDs []uuid.UUID,
-	messageType string,
-	payload any,
-	excludeSessionIDs ...uuid.UUID,
-) error {
-	return b.publish(ctx, recipientIDs, nil, excludeSessionIDs, messageType, payload)
+// ToUsers sends an event to every session of the users except those excluded.
+func (b *Broadcaster) ToUsers(ctx context.Context, userIDs []uuid.UUID, messageType string, payload any, exclude ...uuid.UUID) error {
+	return b.publish(ctx, userIDs, messageType, payload, func(sessionID uuid.UUID) bool {
+		return !slices.Contains(exclude, sessionID)
+	})
 }
 
-// ToUserSession sends an event to a single specific session belonging to a user.
-func (b *Broadcaster) ToUserSession(
-	ctx context.Context,
-	userID, sessionID uuid.UUID,
-	messageType string,
-	payload any,
-) error {
+// ToUserSession sends an event to one of a user's sessions.
+func (b *Broadcaster) ToUserSession(ctx context.Context, userID, sessionID uuid.UUID, messageType string, payload any) error {
 	return b.ToUserSessions(ctx, userID, []uuid.UUID{sessionID}, messageType, payload)
 }
 
-// ToUserSessions sends targeted events to specific sessions belonging to a single user.
-func (b *Broadcaster) ToUserSessions(
-	ctx context.Context,
-	userID uuid.UUID,
-	sessionIDs []uuid.UUID,
-	messageType string,
-	payload any,
-) error {
+// ToUserSessions sends an event to specific sessions of a user.
+func (b *Broadcaster) ToUserSessions(ctx context.Context, userID uuid.UUID, sessionIDs []uuid.UUID, messageType string, payload any) error {
 	if len(sessionIDs) == 0 {
 		return nil
 	}
-
-	userSessions := map[uuid.UUID][]uuid.UUID{
-		userID: sessionIDs,
-	}
-
-	return b.publish(ctx, []uuid.UUID{userID}, userSessions, nil, messageType, payload)
+	return b.publish(ctx, []uuid.UUID{userID}, messageType, payload, func(sessionID uuid.UUID) bool {
+		return slices.Contains(sessionIDs, sessionID)
+	})
 }
 
+// CloseSession tells a hub to close one session.
+func (b *Broadcaster) CloseSession(ctx context.Context, hubID, sessionID uuid.UUID, code int, reason string) error {
+	return b.publishToHubs(ctx, map[uuid.UUID]hubEvent{
+		hubID: {
+			SessionIDs: []uuid.UUID{sessionID},
+			Close:      &closeDirective{Code: code, Reason: reason},
+		},
+	})
+}
+
+// publish groups the kept sessions by hub and sends each hub one event.
 func (b *Broadcaster) publish(
 	ctx context.Context,
 	userIDs []uuid.UUID,
-	targetSessions map[uuid.UUID][]uuid.UUID,
-	excludeSessionIDs []uuid.UUID,
 	messageType string,
 	payload any,
+	keep func(sessionID uuid.UUID) bool,
 ) error {
 	if len(userIDs) == 0 {
 		return nil
 	}
 
-	userHashes, err := b.cache.GetBatchUsers(ctx, userIDs)
+	routes, err := b.store.getSessionRoutes(ctx, userIDs)
 	if err != nil {
 		return err
 	}
 
-	if len(userHashes) == 0 {
+	hubSessions := make(map[uuid.UUID][]uuid.UUID)
+	for _, sessions := range routes {
+		for sessionID, hubID := range sessions {
+			if keep(sessionID) {
+				hubSessions[hubID] = append(hubSessions[hubID], sessionID)
+			}
+		}
+	}
+	if len(hubSessions) == 0 {
 		return nil
 	}
 
-	payloadBytes, err := json.Marshal(payload)
+	data, err := json.Marshal(payload)
 	if err != nil {
-		return errs.Internal("Failed to marshal event payload.").Wrap(err)
+		return fmt.Errorf("gateway: marshal %s payload: %w", messageType, err)
 	}
-
-	messageBytes, err := json.Marshal(Message{
-		Type: messageType,
-		Data: payloadBytes,
-	})
+	message, err := json.Marshal(Message{Type: messageType, Data: data})
 	if err != nil {
-		return errs.Internal("Failed to marshal WS message.").Wrap(err)
+		return fmt.Errorf("gateway: marshal %s message: %w", messageType, err)
 	}
 
-	var excludeSet map[uuid.UUID]bool
-	if len(excludeSessionIDs) > 0 {
-		excludeSet = make(map[uuid.UUID]bool, len(excludeSessionIDs))
-		for _, sID := range excludeSessionIDs {
-			if sID != uuid.Nil {
-				excludeSet[sID] = true
-			}
-		}
+	events := make(map[uuid.UUID]hubEvent, len(hubSessions))
+	for hubID, sessionIDs := range hubSessions {
+		events[hubID] = hubEvent{SessionIDs: sessionIDs, Message: message}
 	}
-
-	hasTargetSessions := len(targetSessions) > 0
-	targetSessionMap := make(map[uuid.UUID]map[uuid.UUID]bool, len(targetSessions))
-	if hasTargetSessions {
-		for uID, sIDs := range targetSessions {
-			sMap := make(map[uuid.UUID]bool, len(sIDs))
-			for _, sID := range sIDs {
-				if sID != uuid.Nil {
-					sMap[sID] = true
-				}
-			}
-			if len(sMap) > 0 {
-				targetSessionMap[uID] = sMap
-			}
-		}
-	}
-
-	hubTargets := make(map[uuid.UUID][]uuid.UUID)
-	hubIDsMap := make(map[string]uuid.UUID)
-
-	for userID, fields := range userHashes {
-		userTargetSessions := targetSessionMap[userID]
-
-		for field, hubIDStr := range fields {
-			if field == "presence" {
-				continue
-			}
-
-			sessionID, err := uuid.Parse(field)
-			if err != nil {
-				continue
-			}
-
-			if hasTargetSessions {
-				if !userTargetSessions[sessionID] {
-					continue
-				}
-			} else {
-				if excludeSet[sessionID] {
-					continue
-				}
-			}
-
-			hubID, cached := hubIDsMap[hubIDStr]
-			if !cached {
-				hubID, err = uuid.Parse(hubIDStr)
-				if err != nil {
-					continue
-				}
-				hubIDsMap[hubIDStr] = hubID
-			}
-
-			hubTargets[hubID] = append(hubTargets[hubID], sessionID)
-		}
-	}
-
-	if len(hubTargets) == 0 {
-		return nil
-	}
-
-	hubEvents := make(map[uuid.UUID]Event, len(hubTargets))
-	for hubID, sessionIDs := range hubTargets {
-		hubEvents[hubID] = Event{
-			SessionIDs: sessionIDs,
-			Message:    messageBytes,
-		}
-	}
-
-	return b.publishToHubs(ctx, hubEvents)
+	return b.publishToHubs(ctx, events)
 }
 
-func (b *Broadcaster) publishToHubs(ctx context.Context, hubEvents map[uuid.UUID]Event) error {
-	if len(hubEvents) == 0 {
-		return nil
+func (b *Broadcaster) publishToHubs(ctx context.Context, events map[uuid.UUID]hubEvent) error {
+	messages := make(map[string][]byte, len(events))
+	for hubID, event := range events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			return fmt.Errorf("gateway: marshal hub event: %w", err)
+		}
+		messages[hubEventsChannel(hubID)] = data
 	}
-
-	pubMessages := make(map[string]any, len(hubEvents))
-	for hubID, event := range hubEvents {
-		pubMessages[EventsPubSubChannel(hubID)] = event
-	}
-
-	if err := b.pubsub.PublishBatch(ctx, pubMessages); err != nil {
-		return err
-	}
-
-	return nil
+	return b.pubsub.Publish(ctx, messages)
 }

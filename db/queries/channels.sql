@@ -1,6 +1,6 @@
 -- name: ChannelCreate :one
-INSERT INTO channels(id, last_message_id, owner_id, created_at, updated_at, last_message_at, type, name, icon_url)
-    VALUES (@id::uuid, sqlc.narg('last_message_id')::uuid, sqlc.narg('owner_id')::uuid, @created_at::timestamptz, @updated_at::timestamptz, @last_message_at::timestamptz, @type::smallint, sqlc.narg('name')::text, sqlc.narg('icon_url')::text)
+INSERT INTO channels(id, last_message_id, updated_at)
+    VALUES (@id::uuid, sqlc.narg('last_message_id')::uuid, @updated_at::timestamptz)
 RETURNING
     channels.*;
 
@@ -12,16 +12,24 @@ FROM
 WHERE
     id = @id::uuid;
 
--- name: ChannelGetForUpdate :one
+-- name: ChannelGetForShare :one
+SELECT
+    channels.*
+FROM
+    channels
+WHERE
+    id = @id::uuid FOR SHARE;
+
+-- name: ChannelGetForNoKeyUpdate :one
 SELECT
     channels.*
 FROM
     channels
 WHERE
     id = @id::uuid
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
--- name: ChannelGetBatch :many
+-- name: ChannelListByIDs :many
 SELECT
     channels.*
 FROM
@@ -29,44 +37,41 @@ FROM
 WHERE
     id = ANY (@ids::uuid[]);
 
--- name: ChannelUpdateGroup :one
-UPDATE
-    channels
-SET
-    name = sqlc.narg('name')::text,
-    icon_url = sqlc.narg('icon_url')::text,
-    updated_at = @updated_at::timestamptz
-WHERE
-    id = @id::uuid
-    AND type = 2
-RETURNING
-    channels.*;
-
 -- name: ChannelUpdateLastMessage :one
 UPDATE
     channels
 SET
-    last_message_id = sqlc.narg('last_message_id')::uuid,
-    last_message_at = @last_message_at::timestamptz,
-    updated_at = @updated_at::timestamptz
+    last_message_id = GREATEST(last_message_id, @last_message_id::uuid),
+    updated_at = CASE WHEN last_message_id IS NULL
+        OR @last_message_id::uuid > last_message_id THEN
+        @updated_at::timestamptz
+    ELSE
+        updated_at
+    END
 WHERE
     id = @id::uuid
 RETURNING
     channels.*;
 
--- name: ChannelUpdateOwnerID :one
+-- name: ChannelRewindLastMessage :one
 UPDATE
-    channels
+    channels c
 SET
-    owner_id = @owner_id::uuid,
-    updated_at = @updated_at::timestamptz
+    last_message_id =(
+        SELECT
+            m.id
+        FROM
+            messages m
+        WHERE
+            m.channel_id = c.id
+            AND m.id < @deleted_message_id::uuid
+        ORDER BY
+            m.id DESC
+        LIMIT 1),
+updated_at = @updated_at::timestamptz
 WHERE
-    id = @id::uuid
-    AND type = 2
+    c.id = @id::uuid
+    AND c.last_message_id = @deleted_message_id::uuid
 RETURNING
-    channels.*;
-
--- name: ChannelDelete :exec
-DELETE FROM channels
-WHERE id = @id::uuid;
+    c.*;
 

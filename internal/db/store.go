@@ -2,74 +2,35 @@ package db
 
 import (
 	"context"
-	"errors"
-	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Store provides database access methods and transaction management.
+// Store combines generated SQL queries with pool-backed transaction execution.
 type Store struct {
 	*Queries
 	pool *pgxpool.Pool
 }
 
-// NewStore initializes a Store configured with dynamic transaction context routing.
+// NewStore returns a Store backed by pool for both standard queries and
+// transactional execution.
 func NewStore(pool *pgxpool.Pool) *Store {
-	cdb := &ctxDB{pool: pool}
-	return &Store{
-		Queries: New(cdb),
-		pool:    pool,
-	}
+	return &Store{Queries: New(ctxDB{pool}), pool: pool}
 }
 
-// ExecTx executes fn within a tx, reusing a tx in ctx or instead beginning a new tx with rollback on error or panic.
-func (s *Store) ExecTx(ctx context.Context, fn func(txCtx context.Context) error) (err error) {
-	if _, ok := ExtractTx(ctx); ok {
-		return fn(ctx)
+// ExecTx runs fn inside a database transaction, reusing an existing
+// transaction in ctx when one is already active. Any error returned by fn or
+// transaction handling is normalized through ErrorMapper.
+//
+// ExecTx must not be nested. Calling it with a ctx that already carries a
+// transaction returns ErrNestedTx without running fn.
+func (s *Store) ExecTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if IsTx(ctx) {
+		return ErrNestedTx
 	}
-
-	tx, beginErr := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if beginErr != nil {
-		return ErrDBTXStartFailed().Wrap(beginErr)
-	}
-
-	defer func() {
-		if p := recover(); p != nil {
-			rbCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-
-			_ = tx.Rollback(rbCtx)
-			panic(p)
-		}
-
-		if err != nil {
-			rbCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-
-			rbErr := tx.Rollback(rbCtx)
-			if rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
-				if !errors.Is(ctx.Err(), context.Canceled) {
-					slog.ErrorContext(ctx, "transaction rollback failed",
-						slog.Any("original_error", err),
-						slog.Any("rollback_error", rbErr),
-					)
-				}
-			}
-		}
-	}()
-
-	txCtx := InjectTx(ctx, tx)
-
-	if err = fn(txCtx); err != nil {
-		return err
-	}
-
-	if commitErr := tx.Commit(ctx); commitErr != nil {
-		return ErrDBTXCommitFailed().Wrap(commitErr)
-	}
-
-	return nil
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return fn(context.WithValue(ctx, txKey{}, tx))
+	})
+	return ErrorMapper{}.Map(err)
 }

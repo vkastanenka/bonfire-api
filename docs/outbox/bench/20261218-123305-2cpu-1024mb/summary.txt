@@ -1,0 +1,68 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+                             │ docs/outbox/bench/20261218-123305-2cpu-1024mb/raw.txt │
+                             │                        sec/op                         │
+Create/events=1/single-32                                               1.149m ± ∞ ¹
+Create/events=1/batch-32                                                1.154m ± ∞ ¹
+Create/events=10/single-32                                              3.282m ± ∞ ¹
+Create/events=10/batch-32                                               1.510m ± ∞ ¹
+Create/events=100/single-32                                             26.39m ± ∞ ¹
+Create/events=100/batch-32                                              32.40m ± ∞ ¹
+Create/events=1000/single-32                                            250.5m ± ∞ ¹
+Create/events=1000/batch-32                                             42.70m ± ∞ ¹
+geomean                                                                 9.384m
+¹ need >= 6 samples for confidence interval at level 0.95
+
+                             │ docs/outbox/bench/20261218-123305-2cpu-1024mb/raw.txt │
+                             │                       events/s                        │
+Create/events=1/single-32                                                870.4 ± ∞ ¹
+Create/events=1/batch-32                                                 866.5 ± ∞ ¹
+Create/events=10/single-32                                              3.047k ± ∞ ¹
+Create/events=10/batch-32                                               6.623k ± ∞ ¹
+Create/events=100/single-32                                             3.789k ± ∞ ¹
+Create/events=100/batch-32                                              3.087k ± ∞ ¹
+Create/events=1000/single-32                                            3.992k ± ∞ ¹
+Create/events=1000/batch-32                                             23.42k ± ∞ ¹
+geomean                                                                 3.370k
+¹ need >= 6 samples for confidence interval at level 0.95
+
+                             │ docs/outbox/bench/20261218-123305-2cpu-1024mb/raw.txt │
+                             │                       sec/event                       │
+Create/events=1/single-32                                               1.149m ± ∞ ¹
+Create/events=1/batch-32                                                1.154m ± ∞ ¹
+Create/events=10/single-32                                              328.2µ ± ∞ ¹
+Create/events=10/batch-32                                               151.0µ ± ∞ ¹
+Create/events=100/single-32                                             263.9µ ± ∞ ¹
+Create/events=100/batch-32                                              324.0µ ± ∞ ¹
+Create/events=1000/single-32                                            250.5µ ± ∞ ¹
+Create/events=1000/batch-32                                             42.70µ ± ∞ ¹
+geomean                                                                 296.7µ
+¹ need >= 6 samples for confidence interval at level 0.95
+
+                             │ docs/outbox/bench/20261218-123305-2cpu-1024mb/raw.txt │
+                             │                         B/op                          │
+Create/events=1/single-32                                                965.0 ± ∞ ¹
+Create/events=1/batch-32                                               3.428Ki ± ∞ ¹
+Create/events=10/single-32                                             7.983Ki ± ∞ ¹
+Create/events=10/batch-32                                              14.15Ki ± ∞ ¹
+Create/events=100/single-32                                            78.91Ki ± ∞ ¹
+Create/events=100/batch-32                                             143.3Ki ± ∞ ¹
+Create/events=1000/single-32                                           788.0Ki ± ∞ ¹
+Create/events=1000/batch-32                                            1.038Mi ± ∞ ¹
+geomean                                                                36.93Ki
+¹ need >= 6 samples for confidence interval at level 0.95
+
+                             │ docs/outbox/bench/20261218-123305-2cpu-1024mb/raw.txt │
+                             │                       allocs/op                       │
+Create/events=1/single-32                                                31.00 ± ∞ ¹
+Create/events=1/batch-32                                                 61.00 ± ∞ ¹
+Create/events=10/single-32                                               265.0 ± ∞ ¹
+Create/events=10/batch-32                                                279.0 ± ∞ ¹
+Create/events=100/single-32                                             2.607k ± ∞ ¹
+Create/events=100/batch-32                                              2.449k ± ∞ ¹
+Create/events=1000/single-32                                            26.02k ± ∞ ¹
+Create/events=1000/batch-32                                             24.07k ± ∞ ¹
+geomean                                                                  929.9
+¹ need >= 6 samples for confidence interval at level 0.95

@@ -9,6 +9,46 @@ import (
 	"context"
 )
 
+// iteratorForChannelMemberCreateBatch implements pgx.CopyFromSource.
+type iteratorForChannelMemberCreateBatch struct {
+	rows                 []ChannelMemberCreateBatchParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForChannelMemberCreateBatch) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForChannelMemberCreateBatch) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].ChannelID,
+		r.rows[0].UserID,
+		r.rows[0].LastReadMessageID,
+		r.rows[0].CreatedAt,
+		r.rows[0].UpdatedAt,
+		r.rows[0].MutedUntil,
+		r.rows[0].PinnedAt,
+		r.rows[0].UnreadCount,
+		r.rows[0].IsVisible,
+	}, nil
+}
+
+func (r iteratorForChannelMemberCreateBatch) Err() error {
+	return nil
+}
+
+func (q *Queries) ChannelMemberCreateBatch(ctx context.Context, arg []ChannelMemberCreateBatchParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"channel_members"}, []string{"channel_id", "user_id", "last_read_message_id", "created_at", "updated_at", "muted_until", "pinned_at", "unread_count", "is_visible"}, &iteratorForChannelMemberCreateBatch{rows: arg})
+}
+
 // iteratorForOutboxEventCreateBatch implements pgx.CopyFromSource.
 type iteratorForOutboxEventCreateBatch struct {
 	rows                 []OutboxEventCreateBatchParams
@@ -29,14 +69,10 @@ func (r *iteratorForOutboxEventCreateBatch) Next() bool {
 
 func (r iteratorForOutboxEventCreateBatch) Values() ([]interface{}, error) {
 	return []interface{}{
-		r.rows[0].ID,
-		r.rows[0].Type,
-		r.rows[0].Payload,
-		r.rows[0].CreatedAt,
-		r.rows[0].UpdatedAt,
-		r.rows[0].NextAttemptAt,
-		r.rows[0].Attempts,
 		r.rows[0].MaxAttempts,
+		r.rows[0].Type,
+		r.rows[0].TraceID,
+		r.rows[0].Payload,
 	}, nil
 }
 
@@ -45,5 +81,5 @@ func (r iteratorForOutboxEventCreateBatch) Err() error {
 }
 
 func (q *Queries) OutboxEventCreateBatch(ctx context.Context, arg []OutboxEventCreateBatchParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"outbox_events"}, []string{"id", "type", "payload", "created_at", "updated_at", "next_attempt_at", "attempts", "max_attempts"}, &iteratorForOutboxEventCreateBatch{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"outbox_events"}, []string{"max_attempts", "type", "trace_id", "payload"}, &iteratorForOutboxEventCreateBatch{rows: arg})
 }

@@ -177,7 +177,6 @@ func (h *Handler) updatePreferredPresence(w http.ResponseWriter, r *http.Request
 type updateProfileRequest struct {
 	DisplayName string  `json:"displayName" mod:"text" validate:"required,user_display_name"`
 	Bio         *string `json:"bio,omitempty" mod:"text" validate:"omitempty,user_bio"`
-	AvatarURL   *string `json:"avatarUrl,omitempty" validate:"omitempty,url_spec"`
 	BannerColor *string `json:"bannerColor,omitempty" validate:"omitempty,hexcolor"`
 }
 
@@ -197,7 +196,6 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) error {
 		SessionID:   claims.SessionID,
 		DisplayName: req.DisplayName,
 		Bio:         req.Bio,
-		AvatarURL:   req.AvatarURL,
 		BannerColor: req.BannerColor,
 	})
 	if err != nil {

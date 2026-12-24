@@ -5,70 +5,130 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"bonfire-api/internal/util"
 
 	"github.com/google/uuid"
 )
 
 const (
-	defaultPollInterval      = 2 * time.Second
-	defaultLeaseDuration     = 30 * time.Second
-	defaultBatchSize         = 50
-	defaultMaxWorkers        = 10
-	defaultMaxAttempts       = 3
-	defaultHandlerTimeout    = 5 * time.Second
-	defaultHeartbeatInterval = 2 * time.Second
-	maxLastErrorLen          = 4096
+	defaultPollInterval   = 5 * time.Second
+	defaultLeaseDuration  = 30 * time.Second
+	defaultHandlerTimeout = 15 * time.Second
+	defaultConcurrency    = 2
+	defaultSweepInterval  = 30 * time.Second
+
+	claimTimeout    = 5 * time.Second
+	finalizeTimeout = 5 * time.Second
+	sweepTimeout    = 5 * time.Second
+
+	baseBackoff = time.Second
+	maxBackoff  = time.Hour
+
+	exhaustedSweepLimit = 10
 )
 
-type Worker struct {
-	id            uuid.UUID
-	repo          *Repository
-	pollInterval  time.Duration
-	leaseDuration time.Duration
-	batchSize     int
-	maxWorkers    int
-	sem           chan struct{}
-	handlers      map[string]Handler
-	wg            sync.WaitGroup
-	cancel        context.CancelFunc
+// Config configures a Worker. A zero field takes its default.
+type Config struct {
+	PollInterval   time.Duration // how often to look for due events when no slot has freed
+	LeaseDuration  time.Duration // how long a claim holds an event before it can be reclaimed; at least HandlerTimeout + finalizeTimeout
+	HandlerTimeout time.Duration // per-handler context deadline
+	Concurrency    int           // max concurrent handlers
+	SweepInterval  time.Duration // how often exhausted events are dead lettered
+
+	backoff func(attempt int) time.Duration // backoff overrides the retry delay.
 }
 
-func NewWorker(
-	repo *Repository,
-	pollInterval time.Duration,
-	leaseDuration time.Duration,
-	batchSize int,
-	maxWorkers int,
-) (*Worker, error) {
-	if pollInterval <= 0 {
-		pollInterval = defaultPollInterval
+// withDefaults returns a copy of c with zero fields set to their defaults, or
+// ErrConfigInvalid if any value is negative, out of range, or inconsistent.
+func (c Config) withDefaults() (Config, error) {
+	if c.PollInterval < 0 || c.LeaseDuration < 0 || c.HandlerTimeout < 0 ||
+		c.SweepInterval < 0 || c.Concurrency < 0 {
+		return c, fmt.Errorf("%w: values must not be negative", ErrConfigInvalid)
 	}
-	if leaseDuration <= 0 {
-		leaseDuration = defaultLeaseDuration
+
+	if c.PollInterval == 0 {
+		c.PollInterval = defaultPollInterval
 	}
-	if batchSize <= 0 {
-		batchSize = defaultBatchSize
+	if c.LeaseDuration == 0 {
+		c.LeaseDuration = defaultLeaseDuration
 	}
-	if maxWorkers <= 0 {
-		maxWorkers = defaultMaxWorkers
+	if c.HandlerTimeout == 0 {
+		c.HandlerTimeout = defaultHandlerTimeout
+	}
+	if c.Concurrency == 0 {
+		c.Concurrency = defaultConcurrency
+	}
+	if c.SweepInterval == 0 {
+		c.SweepInterval = defaultSweepInterval
+	}
+	if c.backoff == nil {
+		c.backoff = backoff
+	}
+
+	if c.Concurrency > int(maxBatchSize) {
+		return c, fmt.Errorf("%w: Concurrency must be between 1 and %d, got %d",
+			ErrConfigInvalid, maxBatchSize, c.Concurrency)
+	}
+
+	// A handler that honors its context must be able to finish and record its
+	// result before the lease can lapse.
+	if need := c.HandlerTimeout + finalizeTimeout; c.LeaseDuration < need {
+		return c, fmt.Errorf("%w: LeaseDuration (%s) must be at least HandlerTimeout + %s (%s)",
+			ErrConfigInvalid, c.LeaseDuration, finalizeTimeout, need)
+	}
+
+	return c, nil
+}
+
+// Worker claims, executes, and finalizes outbox events.
+type Worker struct {
+	repo *Repository
+	cfg  Config
+
+	id      uuid.UUID          // lease owner (locked_by)
+	sem     chan struct{}      // bounds concurrent handlers to cfg.Concurrency
+	wake    chan struct{}      // size-1 signal sent when a slot frees
+	wg      sync.WaitGroup     // poller, sweeper, and in-flight handlers
+	cancel  context.CancelFunc // stops the poller and sweeper
+	started atomic.Bool
+
+	// afterClaim, when set, runs after a claim returns events and before they
+	// are dispatched. Tests use it to inject shutdown at that exact point.
+	afterClaim func()
+
+	handlers map[string]Handler
+	types    []string
+}
+
+// NewWorker constructs a Worker. It returns ErrConfigInvalid if cfg is invalid.
+func NewWorker(repo *Repository, cfg Config) (*Worker, error) {
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return nil, err
 	}
 
 	return &Worker{
-		id:            uuid.New(),
-		repo:          repo,
-		pollInterval:  pollInterval,
-		leaseDuration: leaseDuration,
-		batchSize:     batchSize,
-		maxWorkers:    maxWorkers,
-		sem:           make(chan struct{}, maxWorkers),
-		handlers:      make(map[string]Handler),
+		repo:     repo,
+		cfg:      cfg,
+		id:       uuid.New(),
+		sem:      make(chan struct{}, cfg.Concurrency),
+		wake:     make(chan struct{}, 1),
+		handlers: make(map[string]Handler),
 	}, nil
 }
 
-// RegisterHandler registers a callback function for a specific event type.
+// RegisterHandler associates handler with eventType. It panics if the worker
+// has started or eventType is already registered.
 func (w *Worker) RegisterHandler(eventType string, handler Handler) {
+	if w.started.Load() {
+		panic("outbox worker: RegisterHandler called after Start")
+	}
 	if _, exists := w.handlers[eventType]; exists {
 		panic(fmt.Sprintf("outbox worker: handler for event %q is already registered", eventType))
 	}
@@ -76,47 +136,35 @@ func (w *Worker) RegisterHandler(eventType string, handler Handler) {
 	w.handlers[eventType] = handler
 }
 
-// Start launches the background worker polling loop.
+// Start freezes the registered event types and launches the poller
+// and sweeper. It panics if no handlers are registered or if called twice.
 func (w *Worker) Start(ctx context.Context) {
-	workerCtx, cancel := context.WithCancel(ctx)
+	if len(w.handlers) == 0 {
+		panic("outbox worker: Start called with no handlers registered")
+	}
+	if !w.started.CompareAndSwap(false, true) {
+		panic("outbox worker: Start called more than once")
+	}
+
+	w.types = make([]string, 0, len(w.handlers))
+	for t := range w.handlers {
+		w.types = append(w.types, t)
+	}
+
+	loopCtx, cancel := context.WithCancel(ctx)
 	w.cancel = cancel
 
-	w.wg.Add(1)
-
-	go func() {
-		defer w.wg.Done()
-
-		slog.InfoContext(workerCtx,
-			"initializing outbox worker",
-			"worker_id", w.id,
-		)
-
-		w.processBatch(workerCtx)
-
-		ticker := time.NewTicker(w.pollInterval)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ticker.C:
-				w.processBatch(workerCtx)
-			case <-workerCtx.Done():
-				slog.InfoContext(workerCtx,
-					"stopping outbox worker",
-					"worker_id", w.id,
-				)
-				return
-			}
-		}
-	}()
+	w.wg.Add(2)
+	go func() { defer w.wg.Done(); w.run(loopCtx) }()
+	go func() { defer w.wg.Done(); w.runSweeper(loopCtx) }()
 }
 
-// Stop signals the worker loop to cancel and waits for active routines to finish.
+// Stop stops claiming and waits for in-flight handlers to finish and record
+// their results, until ctx expires.
 func (w *Worker) Stop(ctx context.Context) {
 	if w.cancel == nil {
 		return
 	}
-
 	w.cancel()
 
 	done := make(chan struct{})
@@ -127,263 +175,292 @@ func (w *Worker) Stop(ctx context.Context) {
 
 	select {
 	case <-done:
-		slog.InfoContext(ctx,
-			"outbox worker stopped",
-			"worker_id", w.id,
-		)
+		slog.InfoContext(ctx, "outbox worker stopped", "worker_id", w.id)
 	case <-ctx.Done():
-		slog.WarnContext(ctx,
-			"outbox worker shutdown timed out or was canceled",
-			"worker_id", w.id,
-			"err", ctx.Err(),
-		)
+		slog.WarnContext(ctx, "outbox worker shutdown timed out",
+			"worker_id", w.id, "error", ctx.Err())
 	}
 }
 
-// processBatch claims pending events and executes them concurrently using worker slots.
-func (w *Worker) processBatch(ctx context.Context) {
-	now := time.Now()
+// DrainTimeout returns the recommended Stop budget.
+func (w *Worker) DrainTimeout() time.Duration {
+	return max(w.cfg.HandlerTimeout+finalizeTimeout, claimTimeout+finalizeTimeout)
+}
 
-	events, err := w.repo.ClaimPending(ctx, w.id, now.Add(w.leaseDuration), now, w.batchSize)
-	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			slog.ErrorContext(ctx,
-				"failed to claim outbox events",
-				"error", err,
-			)
+// run claims immediately, then again on every poll tick and every slot release,
+// until ctx is canceled.
+func (w *Worker) run(ctx context.Context) {
+	slog.InfoContext(ctx, "starting outbox worker",
+		"worker_id", w.id, "event_types", w.types)
+
+	ticker := time.NewTicker(w.cfg.PollInterval)
+	defer ticker.Stop()
+
+	for {
+		w.drain(ctx)
+
+		select {
+		case <-ticker.C:
+		case <-w.wake:
+		case <-ctx.Done():
+			return
 		}
+	}
+}
+
+// drain claims as many due events as there are free slots and dispatches them.
+func (w *Worker) drain(ctx context.Context) {
+	if ctx.Err() != nil {
 		return
 	}
 
+	free := cap(w.sem) - len(w.sem)
+	if free == 0 {
+		return
+	}
+
+	events, err := w.claim(ctx, int32(free))
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to claim outbox events", "error", err)
+		return
+	}
 	if len(events) == 0 {
 		return
 	}
 
-	var batchWg sync.WaitGroup
-
-eventLoop:
-	for _, evt := range events {
-		select {
-		case w.sem <- struct{}{}:
-			batchWg.Add(1)
-			go func(e *Event) {
-				defer batchWg.Done()
-				defer func() { <-w.sem }()
-				w.executeEvent(ctx, e)
-			}(evt)
-
-		case <-ctx.Done():
-			slog.InfoContext(ctx,
-				"batch processing canceled; stopping further dispatches",
-				"worker_id", w.id,
-			)
-			break eventLoop
-		}
+	if w.afterClaim != nil {
+		w.afterClaim()
 	}
 
-	batchWg.Wait()
-}
-
-// executeEvent processes a single outbox event with lease management, context propagation, and error handling.
-func (w *Worker) executeEvent(ctx context.Context, event *Event) {
-	if event == nil {
+	// Shutdown began during the claim: hand the leases back instead of starting.
+	if ctx.Err() != nil {
+		w.releaseUnstarted(ctx, events)
 		return
 	}
+
+	w.dispatch(ctx, events)
+}
+
+// claim leases up to limit due events for the registered types.
+func (w *Worker) claim(ctx context.Context, limit int32) ([]*Event, error) {
+	claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimTimeout)
+	defer cancel()
+
+	return w.repo.ClaimPending(claimCtx, w.id, w.cfg.LeaseDuration, w.types, limit)
+}
+
+// releaseUnstarted returns claimed but never started events and refunds their
+// attempts.
+func (w *Worker) releaseUnstarted(ctx context.Context, events []*Event) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer cancel()
+
+	leases := make([]Lease, len(events))
+	for i, e := range events {
+		leases[i] = w.leaseOf(e)
+	}
+
+	n, err := w.repo.ReleaseBatch(releaseCtx, leases)
+	if err != nil {
+		slog.ErrorContext(releaseCtx, "failed to release unstarted outbox events; leases will expire",
+			"worker_id", w.id, "count", len(events), "error", err)
+		return
+	}
+
+	if lost := len(events) - int(n); lost > 0 {
+		slog.WarnContext(releaseCtx, "some unstarted outbox leases were already lost",
+			"worker_id", w.id, "requested", len(events), "released", n, "lost", lost)
+	}
+}
+
+// dispatch runs each claimed event.
+func (w *Worker) dispatch(ctx context.Context, events []*Event) {
+	for _, e := range events {
+		w.sem <- struct{}{}
+		w.wg.Add(1)
+
+		go func(e *Event) {
+			defer w.wg.Done()
+			defer func() {
+				<-w.sem
+				select {
+				case w.wake <- struct{}{}:
+				default:
+				}
+			}()
+			w.executeEvent(ctx, e)
+		}(e)
+	}
+}
+
+// executeEvent runs the handler for a claimed event, then records the result.
+func (w *Worker) executeEvent(ctx context.Context, e *Event) {
+	log := w.eventLogger(e)
 
 	defer func() {
 		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "recovered from panic during outbox event execution",
-				"event_id", event.ID,
-				"event_type", event.Type,
-				"panic", r,
-			)
-			w.handleFailure(ctx, event, fmt.Errorf("panic during execution: %v", r), true)
+			log.ErrorContext(ctx, "outbox handler panicked",
+				"panic", r, "stack", string(debug.Stack()))
+			w.fail(ctx, log, e, fmt.Errorf("panic during execution: %v", r), false)
 		}
 	}()
 
-	handler, exists := w.handlers[event.Type]
-	if !exists {
-		slog.WarnContext(ctx, "unknown outbox event type encountered in event execution",
-			"event_id", event.ID,
-			"event_type", event.Type,
-		)
-		w.handleFailure(ctx, event, fmt.Errorf("no handler registered for event type: %s", event.Type), true)
-		return
-	}
+	handler := w.handlers[e.Type]
 
-	timeoutCtx, cancelTimeout := context.WithTimeout(context.WithoutCancel(ctx), w.calculateHandlerTimeout())
-	defer cancelTimeout()
-
-	taskCtx, cancelTask := context.WithCancelCause(timeoutCtx)
-	defer cancelTask(nil)
-
-	heartbeatDone := make(chan struct{})
-	go w.startHeartbeat(ctx, event, heartbeatDone, cancelTask)
-
-	executionErr := handler(taskCtx, event.Payload)
-
-	close(heartbeatDone)
-
-	if executionErr != nil {
-		if leaseErr := context.Cause(taskCtx); leaseErr != nil && errors.Is(leaseErr, ErrLeaseLost) {
-			slog.ErrorContext(ctx, "handler execution aborted due to lost outbox lease",
-				"event_id", event.ID,
-				"error", leaseErr,
-			)
-			return
-		}
-
-		if errors.Is(executionErr, context.Canceled) && ctx.Err() != nil {
-			slog.InfoContext(ctx, "execution context canceled during shutdown; releasing lease",
-				"event_id", event.ID,
-			)
-
-			releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer cancelRelease()
-
-			if err := w.repo.ReleaseLease(releaseCtx, event, w.id); err != nil {
-				slog.ErrorContext(releaseCtx, "failed to release outbox event lease during shutdown",
-					"event_id", event.ID,
-					"worker_id", w.id,
-					"error", err,
-				)
-			}
-			return
-		}
-
-		isFatal := errors.Is(executionErr, ErrFatal) || errors.Is(executionErr, ErrInvalidPayload)
-		w.handleFailure(ctx, event, executionErr, isFatal)
-		return
-	}
-
-	event.MarkProcessed(time.Now())
-
-	finalizeCtx, cancelFinalize := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancelFinalize()
-
-	if err := w.repo.MarkProcessed(finalizeCtx, event, w.id); err != nil {
-		slog.ErrorContext(finalizeCtx, "failed to mark outbox event as processed",
-			"event_id", event.ID,
-			"worker_id", w.id,
-			"error", err,
-		)
-		return
-	}
-
-	slog.DebugContext(finalizeCtx, "successfully processed outbox event",
-		"event_id", event.ID,
-		"event_type", event.Type,
-	)
-}
-
-// handleFailure transitions an event to either dead-letter or schedules backoff retries.
-func (w *Worker) handleFailure(ctx context.Context, event *Event, executionErr error, isFatal bool) {
-	now := time.Now()
-
-	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	handlerCtx := withEventInfo(context.WithoutCancel(ctx), EventInfo{
+		ID: e.ID, Type: e.Type, TraceID: e.TraceID, Attempt: e.Attempts,
+	})
+	handlerCtx, cancel := context.WithTimeout(handlerCtx, w.cfg.HandlerTimeout)
 	defer cancel()
 
-	currentAttempt := event.Attempts + 1
-
-	if isFatal || currentAttempt >= event.MaxAttempts {
-		event.MarkDeadLetter(executionErr, now)
-
-		slog.ErrorContext(finalizeCtx, "outbox event execution exhausted or fatal error; moving to dead letter",
-			"event_id", event.ID,
-			"event_type", event.Type,
-			"attempt", currentAttempt,
-			"max_attempts", event.MaxAttempts,
-			"is_fatal", isFatal,
-			"error", executionErr,
-		)
-
-		if dbErr := w.repo.MarkDeadLetter(finalizeCtx, event, w.id); dbErr != nil {
-			slog.ErrorContext(finalizeCtx, "failed to dead letter outbox event",
-				"event_id", event.ID,
-				"worker_id", w.id,
-				"error", dbErr,
-			)
-		}
+	if err := handler(handlerCtx, e.Payload); err != nil {
+		w.fail(ctx, log, e, err, isPermanent(err))
 		return
 	}
 
-	event.MarkFailure(executionErr, now)
-
-	slog.WarnContext(finalizeCtx, "outbox event execution failed; scheduling retry",
-		"event_id", event.ID,
-		"event_type", event.Type,
-		"attempt", event.Attempts,
-		"max_attempts", event.MaxAttempts,
-		"next_attempt_at", event.NextAttemptAt,
-		"error", executionErr,
-	)
-
-	if dbErr := w.repo.MarkFailure(finalizeCtx, event, w.id); dbErr != nil {
-		slog.ErrorContext(finalizeCtx, "failed to record outbox failure state",
-			"event_id", event.ID,
-			"worker_id", w.id,
-			"error", dbErr,
-		)
-	}
+	w.succeed(ctx, log, e)
 }
 
-// startHeartbeat extends the outbox database lease while processing tasks.
-func (w *Worker) startHeartbeat(
-	parentCtx context.Context,
-	event *Event,
-	done <-chan struct{},
-	cancelTask context.CancelCauseFunc,
-) {
-	ticker := time.NewTicker(w.calculateHeartbeatInterval())
+// succeed marks the event processed.
+func (w *Worker) succeed(ctx context.Context, log *slog.Logger, e *Event) {
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer cancel()
+
+	latency, err := w.repo.MarkProcessed(finalizeCtx, w.leaseOf(e))
+	if err != nil {
+		logFinalizeError(finalizeCtx, log, "failed to mark outbox event processed", err)
+		return
+	}
+
+	log.InfoContext(finalizeCtx, "processed outbox event",
+		"latency", latency.Round(time.Millisecond))
+}
+
+// fail records a failed attempt. The event is retried after a backoff, or dead
+// lettered if the failure is permanent or attempts are used up.
+func (w *Worker) fail(ctx context.Context, log *slog.Logger, e *Event, execErr error, permanent bool) {
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer cancel()
+
+	retryDelay := w.cfg.backoff(int(e.Attempts))
+
+	deadLettered, err := w.repo.MarkFailed(finalizeCtx, w.leaseOf(e), Failure{
+		Err:        execErr,
+		Permanent:  permanent,
+		RetryDelay: retryDelay,
+	})
+	if err != nil {
+		logFinalizeError(finalizeCtx, log, "failed to record outbox failure", err,
+			"handler_error", execErr)
+		return
+	}
+
+	if deadLettered {
+		log.ErrorContext(finalizeCtx, "outbox event dead lettered",
+			"max_attempts", e.MaxAttempts, "permanent", permanent, "error", execErr)
+		return
+	}
+
+	log.WarnContext(finalizeCtx, "outbox event failed; retry scheduled",
+		"retry_in", retryDelay.Round(time.Millisecond), "error", execErr)
+}
+
+// runSweeper dead letters exhausted events every SweepInterval.
+func (w *Worker) runSweeper(ctx context.Context) {
+	ticker := time.NewTicker(w.cfg.SweepInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-done:
-			return
-		case <-parentCtx.Done():
-			return
 		case <-ticker.C:
-			select {
-			case <-done:
-				return
-			default:
-			}
-
-			renewCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 2*time.Second)
-			now := time.Now()
-			newLease := now.Add(w.leaseDuration)
-
-			err := w.repo.RenewLease(renewCtx, event.ID, w.id, newLease, now)
-			cancel()
-
-			if err != nil {
-				slog.WarnContext(parentCtx, "failed to renew outbox event lease; cancelling task context",
-					"event_id", event.ID,
-					"worker_id", w.id,
-					"error", err,
-				)
-				cancelTask(fmt.Errorf("%w: %w", ErrLeaseLost, err))
-				return
-			}
+			w.deadLetterExhausted(ctx)
+		case <-ctx.Done():
+			return
 		}
 	}
 }
 
-// calculateHandlerTimeout computes a timeout based on the lease duration.
-func (w *Worker) calculateHandlerTimeout() time.Duration {
-	timeout := time.Duration(float64(w.leaseDuration) * 0.8)
-	if timeout <= 0 {
-		return defaultHandlerTimeout
+// deadLetterExhausted sweeps until a batch comes back short.
+func (w *Worker) deadLetterExhausted(ctx context.Context) {
+	for ctx.Err() == nil {
+		if w.sweepOnce(ctx) < exhaustedSweepLimit {
+			return
+		}
 	}
-	return timeout
 }
 
-// calculateHeartbeatInterval computes a safe heartbeat interval based on the lease duration.
-func (w *Worker) calculateHeartbeatInterval() time.Duration {
-	interval := w.leaseDuration / 2
-	if interval < defaultHeartbeatInterval {
-		return defaultHeartbeatInterval
+// sweepOnce dead letters one batch and returns its size, or 0 on error.
+func (w *Worker) sweepOnce(ctx context.Context) int {
+	sweepCtx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+
+	events, err := w.repo.DeadLetterExhausted(sweepCtx, exhaustedSweepLimit)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "failed to dead letter exhausted outbox events", "error", err)
+		}
+		return 0
 	}
-	return interval
+
+	for _, e := range events {
+		slog.ErrorContext(ctx, "outbox event dead lettered",
+			"event_id", e.ID,
+			"event_type", e.Type,
+			traceAttr(e.TraceID),
+			"attempt", e.Attempts,
+			"max_attempts", e.MaxAttempts,
+			"age", e.Age.Round(time.Second),
+			"error", e.LastError,
+		)
+	}
+
+	return len(events)
+}
+
+// leaseOf returns the fencing token for e: its ID, this worker, and the attempt
+// number assigned by the claim.
+func (w *Worker) leaseOf(e *Event) Lease {
+	return Lease{EventID: e.ID, WorkerID: w.id, Attempt: e.Attempts}
+}
+
+// eventLogger returns a logger carrying the fields every log line about e needs.
+func (w *Worker) eventLogger(e *Event) *slog.Logger {
+	return slog.With(
+		"event_id", e.ID,
+		"event_type", e.Type,
+		traceAttr(e.TraceID),
+		"attempt", e.Attempts,
+		"worker_id", w.id,
+	)
+}
+
+// logFinalizeError logs a failed result write. ErrLeaseLost is a warning: the
+// event was reclaimed and another attempt now owns it.
+func logFinalizeError(ctx context.Context, log *slog.Logger, msg string, err error, extra ...any) {
+	level := slog.LevelError
+	if errors.Is(err, ErrLeaseLost) {
+		level = slog.LevelWarn
+	}
+
+	log.Log(ctx, level, msg, append([]any{"error", err}, extra...)...)
+}
+
+// backoff returns the retry delay after the given attempt.
+func backoff(attempts int) time.Duration {
+	return util.Backoff(attempts, baseBackoff, maxBackoff)
+}
+
+// isPermanent reports whether err should dead letter the event immediately.
+func isPermanent(err error) bool {
+	return errors.Is(err, ErrFatal) || errors.Is(err, ErrInvalidHandlerPayload)
+}
+
+// traceAttr returns a "trace_id" attribute, or an empty Attr (which slog omits)
+// when traceID is nil or blank.
+func traceAttr(traceID *string) slog.Attr {
+	val := util.FromPtr(traceID)
+	if strings.TrimSpace(val) == "" {
+		return slog.Attr{}
+	}
+	return slog.String("trace_id", val)
 }

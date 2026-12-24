@@ -1,15 +1,24 @@
--- name: RelationSave :one
-INSERT INTO relations(user1_id, user2_id, actor_id, channel_id, created_at, updated_at, type, is_active)
-    VALUES (LEAST(@user1_id::uuid, @user2_id::uuid), GREATEST(@user1_id::uuid, @user2_id::uuid), @actor_id::uuid, sqlc.narg('channel_id')::uuid, @created_at::timestamptz, @updated_at::timestamptz, @type::smallint, @is_active::boolean)
+-- name: RelationCreatePending :one
+INSERT INTO relations(user1_id, user2_id, actor_id, since, type)
+    VALUES (LEAST(@user1_id::uuid, @user2_id::uuid), GREATEST(@user1_id::uuid, @user2_id::uuid), @actor_id::uuid, @since::timestamptz, 1)
 ON CONFLICT (user1_id, user2_id)
-    DO UPDATE SET
-        actor_id = EXCLUDED.actor_id,
-        channel_id = COALESCE(EXCLUDED.channel_id, relations.channel_id),
-        updated_at = EXCLUDED.updated_at,
-        type = EXCLUDED.type,
-        is_active = EXCLUDED.is_active
-    RETURNING
-        relations.*;
+    DO NOTHING
+RETURNING
+    relations.*;
+
+-- name: RelationAccept :one
+UPDATE
+    relations
+SET
+    type = 2,
+    since = @since::timestamptz
+WHERE
+    user1_id = LEAST(@user1_id::uuid, @user2_id::uuid)
+    AND user2_id = GREATEST(@user1_id::uuid, @user2_id::uuid)
+    AND type = 1
+    AND actor_id <> @acceptor_id::uuid
+RETURNING
+    relations.*;
 
 -- name: RelationGet :one
 SELECT
@@ -30,126 +39,57 @@ WHERE
     AND user2_id = GREATEST(@user1_id::uuid, @user2_id::uuid)
 FOR UPDATE;
 
+-- name: RelationListByUserID :many
+SELECT
+    relations.*
+FROM
+    relations
+WHERE
+    user1_id = @user_id::uuid
+    OR user2_id = @user_id::uuid
+ORDER BY
+    since DESC,
+    user1_id DESC,
+    user2_id DESC
+LIMIT @limit_val::int;
+
 -- name: RelationListTypeByUserID :many
 SELECT
-    relations.*
+    relations.*,
+    CASE WHEN user1_id = @user_id::uuid THEN
+        user2_id
+    ELSE
+        user1_id
+    END AS other_user_id
 FROM
     relations
 WHERE (user1_id = @user_id::uuid
     OR user2_id = @user_id::uuid)
-AND is_active = TRUE
 AND type = @type::smallint
 ORDER BY
-    created_at DESC
+    since DESC,
+    user1_id DESC,
+    user2_id DESC
 LIMIT @limit_val::int;
 
--- name: RelationListIncomingTypeByUserID :many
+-- name: RelationCountsByUserID :one
 SELECT
-    relations.*
+    COUNT(*) AS total,
+    COUNT(*) FILTER (WHERE actor_id <> @user_id::uuid) AS incoming,
+    COUNT(*) FILTER (WHERE actor_id = @user_id::uuid) AS outgoing
 FROM
     relations
 WHERE (user1_id = @user_id::uuid
     OR user2_id = @user_id::uuid)
-AND is_active = TRUE
-AND type = @type::smallint
-AND actor_id != @user_id::uuid
-ORDER BY
-    created_at DESC
-LIMIT @limit_val::int;
-
--- name: RelationListOutgoingTypeByUserID :many
-SELECT
-    relations.*
-FROM
-    relations
-WHERE (user1_id = @user_id::uuid
-    OR user2_id = @user_id::uuid)
-AND is_active = TRUE
-AND type = @type::smallint
-AND actor_id = @user_id::uuid
-ORDER BY
-    created_at DESC
-LIMIT @limit_val::int;
-
--- name: RelationListPendingsAndFriendsByUserID :many
-SELECT
-    relations.*
-FROM
-    relations
-WHERE (user1_id = @user_id::uuid
-    OR user2_id = @user_id::uuid)
-AND is_active = TRUE
-AND type IN (1, 2)
-ORDER BY
-    created_at DESC
-LIMIT @limit_val::int;
-
--- name: RelationCountTypeByUserID :one
-SELECT
-    COUNT(*)
-FROM
-    relations
-WHERE (user1_id = @user_id::uuid
-    OR user2_id = @user_id::uuid)
-AND is_active = TRUE
 AND type = @type::smallint;
 
--- name: RelationCountIncomingTypeByUserID :one
-SELECT
-    COUNT(*)
-FROM
-    relations
-WHERE (user1_id = @user_id::uuid
-    OR user2_id = @user_id::uuid)
-AND is_active = TRUE
-AND type = @type::smallint
-AND actor_id != @user_id::uuid;
-
--- name: RelationCountOutgoingTypeByUserID :one
-SELECT
-    COUNT(*)
-FROM
-    relations
-WHERE (user1_id = @user_id::uuid
-    OR user2_id = @user_id::uuid)
-AND is_active = TRUE
-AND type = @type::smallint
-AND actor_id = @user_id::uuid;
-
--- name: RelationHasIncomingBlock :one
-SELECT
-    EXISTS (
-        SELECT
-            1
-        FROM
-            relations
-        WHERE ((user1_id = @actor_id::uuid
-                AND user2_id = ANY (@peer_ids::uuid[]))
-            OR (user2_id = @actor_id::uuid
-                AND user1_id = ANY (@peer_ids::uuid[])))
-        AND is_active = TRUE
-        AND type = 3
-        AND actor_id != @actor_id::uuid);
-
--- name: RelationDeactivateByUserID :exec
-UPDATE
-    relations
-SET
-    is_active = FALSE,
-    updated_at = @updated_at::timestamptz
-WHERE
-    user1_id = LEAST(@user1_id::uuid, @user2_id::uuid)
-    AND user2_id = GREATEST(@user1_id::uuid, @user2_id::uuid)
-    AND is_active = TRUE
-    AND (type != 3
-        OR actor_id = @actor_id::uuid);
-
--- name: RelationDeleteByUserID :exec
+-- name: RelationDelete :execrows
 DELETE FROM relations
 WHERE user1_id = LEAST(@user1_id::uuid, @user2_id::uuid)
-    AND user2_id = GREATEST(@user1_id::uuid, @user2_id::uuid)
-    AND channel_id IS NULL
-    AND is_active = TRUE
-    AND (type != 3
-        OR actor_id = @actor_id::uuid);
+    AND user2_id = GREATEST(@user1_id::uuid, @user2_id::uuid);
+
+-- name: RelationDeleteAllByUserID :execrows
+DELETE FROM relations
+WHERE user1_id = @user_id::uuid
+    OR user2_id = @user_id::uuid;
 

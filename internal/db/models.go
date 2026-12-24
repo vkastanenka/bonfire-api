@@ -6,126 +6,131 @@ package db
 
 import (
 	"net/netip"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 type Channel struct {
-	ID            pgtype.UUID        `json:"id"`
-	LastMessageID pgtype.UUID        `json:"last_message_id"`
-	OwnerID       pgtype.UUID        `json:"owner_id"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	LastMessageAt pgtype.Timestamptz `json:"last_message_at"`
-	Type          int16              `json:"type"`
-	Name          pgtype.Text        `json:"name"`
-	IconURL       pgtype.Text        `json:"icon_url"`
+	ID            uuid.UUID  `json:"id"`
+	LastMessageID *uuid.UUID `json:"last_message_id"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 type ChannelMember struct {
-	ChannelID         pgtype.UUID        `json:"channel_id"`
-	UserID            pgtype.UUID        `json:"user_id"`
-	LastReadMessageID pgtype.UUID        `json:"last_read_message_id"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
-	LastReadMessageAt pgtype.Timestamptz `json:"last_read_message_at"`
-	MutedUntil        pgtype.Timestamptz `json:"muted_until"`
-	PinnedAt          pgtype.Timestamptz `json:"pinned_at"`
-	MentionCount      int32              `json:"mention_count"`
-	IsVisible         bool               `json:"is_visible"`
+	ChannelID         uuid.UUID  `json:"channel_id"`
+	UserID            uuid.UUID  `json:"user_id"`
+	LastReadMessageID *uuid.UUID `json:"last_read_message_id"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	MutedUntil        *time.Time `json:"muted_until"`
+	PinnedAt          *time.Time `json:"pinned_at"`
+	UnreadCount       int32      `json:"unread_count"`
+	IsVisible         bool       `json:"is_visible"`
+}
+
+type DirectChannel struct {
+	User1ID   uuid.UUID `json:"user1_id"`
+	User2ID   uuid.UUID `json:"user2_id"`
+	ChannelID uuid.UUID `json:"channel_id"`
 }
 
 type Message struct {
-	ID               pgtype.UUID        `json:"id"`
-	ChannelID        pgtype.UUID        `json:"channel_id"`
-	AuthorID         pgtype.UUID        `json:"author_id"`
-	ReplyToMessageID pgtype.UUID        `json:"reply_to_message_id"`
-	ForwardMessageID pgtype.UUID        `json:"forward_message_id"`
-	ForwardChannelID pgtype.UUID        `json:"forward_channel_id"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	EditedAt         pgtype.Timestamptz `json:"edited_at"`
-	PinnedAt         pgtype.Timestamptz `json:"pinned_at"`
-	Type             int16              `json:"type"`
-	Content          pgtype.Text        `json:"content"`
-	Metadata         []byte             `json:"metadata"`
-}
-
-type MessageAttachment struct {
-	ID          pgtype.UUID        `json:"id"`
-	MessageID   pgtype.UUID        `json:"message_id"`
-	FileName    string             `json:"file_name"`
-	ContentType string             `json:"content_type"`
-	URL         string             `json:"url"`
-	FileSize    int64              `json:"file_size"`
-	Width       pgtype.Int4        `json:"width"`
-	Height      pgtype.Int4        `json:"height"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-}
-
-type MessageReaction struct {
-	MessageID pgtype.UUID        `json:"message_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
-	Emoji     string             `json:"emoji"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID        uuid.UUID  `json:"id"`
+	ChannelID uuid.UUID  `json:"channel_id"`
+	AuthorID  uuid.UUID  `json:"author_id"`
+	Nonce     uuid.UUID  `json:"nonce"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	EditedAt  *time.Time `json:"edited_at"`
+	Content   string     `json:"content"`
 }
 
 type OutboxEvent struct {
-	ID             pgtype.UUID        `json:"id"`
-	LockedBy       pgtype.UUID        `json:"locked_by"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	ProcessedAt    pgtype.Timestamptz `json:"processed_at"`
-	Attempts       int32              `json:"attempts"`
-	MaxAttempts    int32              `json:"max_attempts"`
-	Type           string             `json:"type"`
-	LastError      pgtype.Text        `json:"last_error"`
-	Payload        []byte             `json:"payload"`
+	ID             uuid.UUID  `json:"id"`
+	LockedBy       *uuid.UUID `json:"locked_by"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	NextAttemptAt  time.Time  `json:"next_attempt_at"`
+	LeaseExpiresAt *time.Time `json:"lease_expires_at"`
+	ProcessedAt    *time.Time `json:"processed_at"`
+	DeadLetteredAt *time.Time `json:"dead_lettered_at"`
+	Attempts       int32      `json:"attempts"`
+	MaxAttempts    int32      `json:"max_attempts"`
+	Type           string     `json:"type"`
+	LastError      *string    `json:"last_error"`
+	TraceID        *string    `json:"trace_id"`
+	Payload        []byte     `json:"payload"`
 }
 
 type Relation struct {
-	User1ID   pgtype.UUID        `json:"user1_id"`
-	User2ID   pgtype.UUID        `json:"user2_id"`
-	ActorID   pgtype.UUID        `json:"actor_id"`
-	ChannelID pgtype.UUID        `json:"channel_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	Type      int16              `json:"type"`
-	IsActive  bool               `json:"is_active"`
+	User1ID uuid.UUID `json:"user1_id"`
+	User2ID uuid.UUID `json:"user2_id"`
+	ActorID uuid.UUID `json:"actor_id"`
+	Since   time.Time `json:"since"`
+	Type    int16     `json:"type"`
 }
 
 type Session struct {
-	ID               pgtype.UUID        `json:"id"`
-	UserID           pgtype.UUID        `json:"user_id"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	LastSeenAt       pgtype.Timestamptz `json:"last_seen_at"`
-	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
-	RevokedAt        pgtype.Timestamptz `json:"revoked_at"`
-	ClientIP         netip.Addr         `json:"client_ip"`
-	RefreshTokenHash []byte             `json:"refresh_token_hash"`
-	OS               string             `json:"os"`
-	Client           string             `json:"client"`
-	UserAgent        string             `json:"user_agent"`
+	ID               uuid.UUID  `json:"id"`
+	UserID           uuid.UUID  `json:"user_id"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	LastSeenAt       time.Time  `json:"last_seen_at"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	RevokedAt        *time.Time `json:"revoked_at"`
+	ClientIP         netip.Addr `json:"client_ip"`
+	RefreshTokenHash []byte     `json:"refresh_token_hash"`
+	OS               string     `json:"os"`
+	Client           string     `json:"client"`
+	UserAgent        string     `json:"user_agent"`
 }
 
 type User struct {
-	ID                     pgtype.UUID        `json:"id"`
-	CreatedAt              pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
-	VerifiedAt             pgtype.Timestamptz `json:"verified_at"`
-	DisabledAt             pgtype.Timestamptz `json:"disabled_at"`
-	DeleteScheduledAt      pgtype.Timestamptz `json:"delete_scheduled_at"`
-	PreferredPresenceUntil pgtype.Timestamptz `json:"preferred_presence_until"`
-	PreferredPresence      pgtype.Int2        `json:"preferred_presence"`
-	Email                  string             `json:"email"`
-	Username               string             `json:"username"`
-	DisplayName            string             `json:"display_name"`
-	PasswordHash           string             `json:"password_hash"`
-	Phone                  pgtype.Text        `json:"phone"`
-	Bio                    pgtype.Text        `json:"bio"`
-	AvatarURL              pgtype.Text        `json:"avatar_url"`
-	BannerColor            pgtype.Text        `json:"banner_color"`
+	ID                     uuid.UUID  `json:"id"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	EmailVerifiedAt        *time.Time `json:"email_verified_at"`
+	DisabledAt             *time.Time `json:"disabled_at"`
+	DeleteScheduledAt      *time.Time `json:"delete_scheduled_at"`
+	DeletedAt              *time.Time `json:"deleted_at"`
+	PreferredPresenceUntil *time.Time `json:"preferred_presence_until"`
+	PreferredPresence      *int16     `json:"preferred_presence"`
+	Email                  string     `json:"email"`
+	Username               string     `json:"username"`
+	DisplayName            string     `json:"display_name"`
+	Bio                    *string    `json:"bio"`
+	BannerColor            *string    `json:"banner_color"`
+}
+
+type UserBlock struct {
+	BlockerID uuid.UUID `json:"blocker_id"`
+	BlockedID uuid.UUID `json:"blocked_id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type UserEmailUpdateRequest struct {
+	UserID    uuid.UUID `json:"user_id"`
+	NewEmail  string    `json:"new_email"`
+	TokenHash []byte    `json:"token_hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type UserPassword struct {
+	UserID       uuid.UUID `json:"user_id"`
+	PasswordHash string    `json:"password_hash"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type UserPasswordResetRequest struct {
+	UserID    uuid.UUID `json:"user_id"`
+	TokenHash []byte    `json:"token_hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type UserPublic struct {
+	ID          uuid.UUID  `json:"id"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	DisabledAt  *time.Time `json:"disabled_at"`
+	Username    string     `json:"username"`
+	DisplayName string     `json:"display_name"`
+	Bio         *string    `json:"bio"`
+	BannerColor *string    `json:"banner_color"`
 }

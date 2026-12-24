@@ -1,26 +1,30 @@
 -- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, attempts, max_attempts)
-    VALUES (@id::uuid, @type::text, @payload::jsonb, @created_at::timestamptz, @updated_at::timestamptz, @next_attempt_at::timestamptz, @attempts::int, @max_attempts::int);
+INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
+    VALUES (@max_attempts::int, @type::text, sqlc.narg('trace_id')::text, @payload::jsonb);
 
 -- name: OutboxEventCreateBatch :copyfrom
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, attempts, max_attempts)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
+    VALUES ($1, $2, $3, $4);
 
 -- name: OutboxEventClaimPending :many
-WITH target_events AS (
+-- Leases due events, oldest first. Expired leases are due again, so they are
+-- reclaimed; the attempts increment fences out the previous owner.
+WITH due AS MATERIALIZED (
     SELECT
         id
     FROM
         outbox_events
     WHERE
         processed_at IS NULL
+        AND dead_lettered_at IS NULL
         AND attempts < max_attempts
-        AND next_attempt_at <= @now::timestamptz
-        AND (lease_expires_at IS NULL
-            OR lease_expires_at < @now::timestamptz)
+        AND next_attempt_at <= now(
+)
+        AND type = ANY (
+            @types::text[]
+)
     ORDER BY
         next_attempt_at,
-        lease_expires_at NULLS FIRST,
         id
     LIMIT @limit_val::int
     FOR UPDATE
@@ -29,82 +33,132 @@ UPDATE
     outbox_events o
 SET
     locked_by = @worker_id::uuid,
-    lease_expires_at = @lease_expires_at::timestamptz,
+    lease_expires_at = now() + make_interval(secs => @lease_seconds::float8),
+    next_attempt_at = now() + make_interval(secs => @lease_seconds::float8),
     attempts = o.attempts + 1,
-    updated_at = @now::timestamptz
+    updated_at = now()
 FROM
-    target_events t
+    due d
 WHERE
-    o.id = t.id
+    o.id = d.id
 RETURNING
     o.*;
 
--- name: OutboxEventMarkProcessed :execrows
+-- name: OutboxEventReleaseBatch :execrows
+-- Releases unstarted leases and restores one attempt each. Rows are fenced by
+-- id, locked_by and attempt, so leases already lost are skipped. ids and
+-- attempts are paired by position.
+UPDATE
+    outbox_events o
+SET
+    attempts = o.attempts - 1,
+    next_attempt_at = now(),
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+FROM (
+    SELECT
+        unnest(@ids::uuid[]) AS id,
+        unnest(@attempts::int[]) AS attempt) AS l
+WHERE
+    o.id = l.id
+    AND o.locked_by = @worker_id::uuid
+    AND o.attempts = l.attempt
+    AND o.processed_at IS NULL;
+
+-- name: OutboxEventMarkProcessed :one
+-- Marks a leased event processed and returns its latency in seconds. Fenced by
+-- id, locked_by and attempts; an expired lease still counts if no one has
+-- reclaimed the event. No row means the lease was lost.
 UPDATE
     outbox_events
 SET
-    processed_at = @processed_at::timestamptz,
+    processed_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @updated_at::timestamptz
+    updated_at = now()
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
-    AND processed_at IS NULL;
+    AND attempts = @attempt::int
+    AND processed_at IS NULL
+RETURNING
+    EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds;
 
--- name: OutboxEventMarkFailure :execrows
+-- name: OutboxEventMarkFailed :one
+-- Records a failed attempt and releases the lease. Retries after
+-- retry_delay_seconds, or dead letters the event if the failure is permanent or
+-- attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
+-- it was dead lettered; no row means the lease was lost.
 UPDATE
     outbox_events
 SET
-    attempts = @attempts::integer,
-    next_attempt_at = @next_attempt_at::timestamptz,
+    next_attempt_at = now() + make_interval(secs => @retry_delay_seconds::float8),
     last_error = sqlc.narg('last_error')::text,
+    dead_lettered_at = CASE WHEN @permanent::boolean
+        OR attempts >= max_attempts THEN
+        now()
+    ELSE
+        NULL
+    END,
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @updated_at::timestamptz
+    updated_at = now()
 WHERE
     id = @id::uuid
     AND locked_by = @worker_id::uuid
-    AND processed_at IS NULL;
+    AND attempts = @attempt::int
+    AND processed_at IS NULL
+RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered;
 
--- name: OutboxEventMarkDeadLetter :execrows
+-- name: OutboxEventDeadLetterExhausted :many
+-- Dead letters events that used their final attempt and were never finalized.
+-- Claims require attempts < max_attempts, so these can never run again. Only
+-- expired leases match. Clearing locked_by fences out late finalizers.
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        processed_at IS NULL
+        AND dead_lettered_at IS NULL
+        AND attempts >= max_attempts
+        AND next_attempt_at <= now()
+    ORDER BY
+        next_attempt_at
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
 UPDATE
-    outbox_events
+    outbox_events o
 SET
-    attempts = max_attempts,
-    last_error = sqlc.narg('last_error')::text,
+    dead_lettered_at = now(),
+    last_error = CASE WHEN o.last_error IS NULL THEN
+        'lease expired on final attempt'
+    ELSE
+        LEFT ('lease expired on final attempt; previous error: ' || o.last_error,
+            4096)
+    END,
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = @updated_at::timestamptz
+    updated_at = now()
+FROM
+    targets t
 WHERE
-    id = @id::uuid
-    AND locked_by = @worker_id::uuid
-    AND processed_at IS NULL;
+    o.id = t.id
+RETURNING
+    o.id,
+    o.type,
+    o.trace_id,
+    o.attempts,
+    o.max_attempts,
+    o.last_error,
+    EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds;
 
--- name: OutboxEventRenewLease :execrows
-UPDATE
-    outbox_events
-SET
-    lease_expires_at = @lease_expires_at::timestamptz,
-    updated_at = @now::timestamptz
-WHERE
-    id = @id::uuid
-    AND locked_by = @worker_id::uuid
-    AND lease_expires_at > @now::timestamptz;
-
--- name: OutboxEventReleaseLease :execrows
-UPDATE
-    outbox_events
-SET
-    locked_by = NULL,
-    lease_expires_at = NULL,
-    updated_at = @updated_at::timestamptz
-WHERE
-    id = @id::uuid
-    AND locked_by = @worker_id::uuid
-    AND processed_at IS NULL;
-
--- name: OutboxEventDeleteProcessedBatch :execrows
+-- name: OutboxEventDeleteProcessed :execrows
+-- Deletes up to limit_val processed events older than retention_seconds, oldest
+-- first. The limit keeps each transaction short.
 WITH targets AS (
     SELECT
         id
@@ -112,11 +166,50 @@ WITH targets AS (
         outbox_events
     WHERE
         processed_at IS NOT NULL
-        AND processed_at < @before::timestamptz
+        AND processed_at < now() - make_interval(secs => @retention_seconds::float8)
     ORDER BY
-        processed_at ASC,
-        id ASC
-    LIMIT @limit_val::int)
+        processed_at,
+        id
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id;
+
+-- name: OutboxEventDeleteDeadLettered :execrows
+-- Same as OutboxEventDeleteProcessed, aged by dead_lettered_at.
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        dead_lettered_at IS NOT NULL
+        AND dead_lettered_at < now() - make_interval(secs => @retention_seconds::float8)
+    ORDER BY
+        dead_lettered_at,
+        id
+    LIMIT @limit_val::int
+    FOR UPDATE
+        SKIP LOCKED)
+DELETE FROM outbox_events o USING targets t
+WHERE o.id = t.id;
+
+-- name: OutboxEventOldestDue :one
+-- Returns the most overdue claimable event; no row means nothing is due. Not
+-- filtered by type, so events without a handler show up.
+SELECT
+    type,
+    EXTRACT(EPOCH FROM (now() - next_attempt_at))::float8 AS lag_seconds
+FROM
+    outbox_events
+WHERE
+    processed_at IS NULL
+    AND dead_lettered_at IS NULL
+    AND attempts < max_attempts
+    AND next_attempt_at <= now()
+ORDER BY
+    next_attempt_at,
+    id
+LIMIT 1;
 

@@ -8,24 +8,26 @@ package db
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 )
 
 const outboxEventClaimPending = `-- name: OutboxEventClaimPending :many
-WITH target_events AS (
+WITH due AS MATERIALIZED (
     SELECT
         id
     FROM
         outbox_events
     WHERE
         processed_at IS NULL
+        AND dead_lettered_at IS NULL
         AND attempts < max_attempts
-        AND next_attempt_at <= $3::timestamptz
-        AND (lease_expires_at IS NULL
-            OR lease_expires_at < $3::timestamptz)
+        AND next_attempt_at <= now(
+)
+        AND type = ANY (
+            $3::text[]
+)
     ORDER BY
         next_attempt_at,
-        lease_expires_at NULLS FIRST,
         id
     LIMIT $4::int
     FOR UPDATE
@@ -34,29 +36,32 @@ UPDATE
     outbox_events o
 SET
     locked_by = $1::uuid,
-    lease_expires_at = $2::timestamptz,
+    lease_expires_at = now() + make_interval(secs => $2::float8),
+    next_attempt_at = now() + make_interval(secs => $2::float8),
     attempts = o.attempts + 1,
-    updated_at = $3::timestamptz
+    updated_at = now()
 FROM
-    target_events t
+    due d
 WHERE
-    o.id = t.id
+    o.id = d.id
 RETURNING
-    o.id, o.locked_by, o.created_at, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.attempts, o.max_attempts, o.type, o.last_error, o.payload
+    o.id, o.locked_by, o.created_at, o.updated_at, o.next_attempt_at, o.lease_expires_at, o.processed_at, o.dead_lettered_at, o.attempts, o.max_attempts, o.type, o.last_error, o.trace_id, o.payload
 `
 
 type OutboxEventClaimPendingParams struct {
-	WorkerID       pgtype.UUID        `json:"worker_id"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	Now            pgtype.Timestamptz `json:"now"`
-	LimitVal       int32              `json:"limit_val"`
+	WorkerID     uuid.UUID `json:"worker_id"`
+	LeaseSeconds float64   `json:"lease_seconds"`
+	Types        []string  `json:"types"`
+	LimitVal     int32     `json:"limit_val"`
 }
 
+// Leases due events, oldest first. Expired leases are due again, so they are
+// reclaimed; the attempts increment fences out the previous owner.
 func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventClaimPendingParams) ([]OutboxEvent, error) {
 	rows, err := q.db.Query(ctx, outboxEventClaimPending,
 		arg.WorkerID,
-		arg.LeaseExpiresAt,
-		arg.Now,
+		arg.LeaseSeconds,
+		arg.Types,
 		arg.LimitVal,
 	)
 	if err != nil {
@@ -74,10 +79,12 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 			&i.NextAttemptAt,
 			&i.LeaseExpiresAt,
 			&i.ProcessedAt,
+			&i.DeadLetteredAt,
 			&i.Attempts,
 			&i.MaxAttempts,
 			&i.Type,
 			&i.LastError,
+			&i.TraceID,
 			&i.Payload,
 		); err != nil {
 			return nil, err
@@ -91,47 +98,152 @@ func (q *Queries) OutboxEventClaimPending(ctx context.Context, arg OutboxEventCl
 }
 
 const outboxEventCreate = `-- name: OutboxEventCreate :exec
-INSERT INTO outbox_events(id, type, payload, created_at, updated_at, next_attempt_at, attempts, max_attempts)
-    VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::int, $8::int)
+INSERT INTO outbox_events(max_attempts, type, trace_id, payload)
+    VALUES ($1::int, $2::text, $3::text, $4::jsonb)
 `
 
 type OutboxEventCreateParams struct {
-	ID            pgtype.UUID        `json:"id"`
-	Type          string             `json:"type"`
-	Payload       []byte             `json:"payload"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	Attempts      int32              `json:"attempts"`
-	MaxAttempts   int32              `json:"max_attempts"`
+	MaxAttempts int32   `json:"max_attempts"`
+	Type        string  `json:"type"`
+	TraceID     *string `json:"trace_id"`
+	Payload     []byte  `json:"payload"`
 }
 
 func (q *Queries) OutboxEventCreate(ctx context.Context, arg OutboxEventCreateParams) error {
 	_, err := q.db.Exec(ctx, outboxEventCreate,
-		arg.ID,
-		arg.Type,
-		arg.Payload,
-		arg.CreatedAt,
-		arg.UpdatedAt,
-		arg.NextAttemptAt,
-		arg.Attempts,
 		arg.MaxAttempts,
+		arg.Type,
+		arg.TraceID,
+		arg.Payload,
 	)
 	return err
 }
 
 type OutboxEventCreateBatchParams struct {
-	ID            pgtype.UUID        `json:"id"`
-	Type          string             `json:"type"`
-	Payload       []byte             `json:"payload"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	Attempts      int32              `json:"attempts"`
-	MaxAttempts   int32              `json:"max_attempts"`
+	MaxAttempts int32   `json:"max_attempts"`
+	Type        string  `json:"type"`
+	TraceID     *string `json:"trace_id"`
+	Payload     []byte  `json:"payload"`
 }
 
-const outboxEventDeleteProcessedBatch = `-- name: OutboxEventDeleteProcessedBatch :execrows
+const outboxEventDeadLetterExhausted = `-- name: OutboxEventDeadLetterExhausted :many
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        processed_at IS NULL
+        AND dead_lettered_at IS NULL
+        AND attempts >= max_attempts
+        AND next_attempt_at <= now()
+    ORDER BY
+        next_attempt_at
+    LIMIT $1::int
+    FOR UPDATE
+        SKIP LOCKED)
+UPDATE
+    outbox_events o
+SET
+    dead_lettered_at = now(),
+    last_error = CASE WHEN o.last_error IS NULL THEN
+        'lease expired on final attempt'
+    ELSE
+        LEFT ('lease expired on final attempt; previous error: ' || o.last_error,
+            4096)
+    END,
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+FROM
+    targets t
+WHERE
+    o.id = t.id
+RETURNING
+    o.id,
+    o.type,
+    o.trace_id,
+    o.attempts,
+    o.max_attempts,
+    o.last_error,
+    EXTRACT(EPOCH FROM (now() - o.created_at))::float8 AS age_seconds
+`
+
+type OutboxEventDeadLetterExhaustedRow struct {
+	ID          uuid.UUID `json:"id"`
+	Type        string    `json:"type"`
+	TraceID     *string   `json:"trace_id"`
+	Attempts    int32     `json:"attempts"`
+	MaxAttempts int32     `json:"max_attempts"`
+	LastError   *string   `json:"last_error"`
+	AgeSeconds  float64   `json:"age_seconds"`
+}
+
+// Dead letters events that used their final attempt and were never finalized.
+// Claims require attempts < max_attempts, so these can never run again. Only
+// expired leases match. Clearing locked_by fences out late finalizers.
+func (q *Queries) OutboxEventDeadLetterExhausted(ctx context.Context, limitVal int32) ([]OutboxEventDeadLetterExhaustedRow, error) {
+	rows, err := q.db.Query(ctx, outboxEventDeadLetterExhausted, limitVal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OutboxEventDeadLetterExhaustedRow
+	for rows.Next() {
+		var i OutboxEventDeadLetterExhaustedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.TraceID,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.LastError,
+			&i.AgeSeconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const outboxEventDeleteDeadLettered = `-- name: OutboxEventDeleteDeadLettered :execrows
+WITH targets AS (
+    SELECT
+        id
+    FROM
+        outbox_events
+    WHERE
+        dead_lettered_at IS NOT NULL
+        AND dead_lettered_at < now() - make_interval(secs => $1::float8)
+    ORDER BY
+        dead_lettered_at,
+        id
+    LIMIT $2::int
+    FOR UPDATE
+        SKIP LOCKED)
+DELETE FROM outbox_events o USING targets t
+WHERE o.id = t.id
+`
+
+type OutboxEventDeleteDeadLetteredParams struct {
+	RetentionSeconds float64 `json:"retention_seconds"`
+	LimitVal         int32   `json:"limit_val"`
+}
+
+// Same as OutboxEventDeleteProcessed, aged by dead_lettered_at.
+func (q *Queries) OutboxEventDeleteDeadLettered(ctx context.Context, arg OutboxEventDeleteDeadLetteredParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventDeleteDeadLettered, arg.RetentionSeconds, arg.LimitVal)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const outboxEventDeleteProcessed = `-- name: OutboxEventDeleteProcessed :execrows
 WITH targets AS (
     SELECT
         id
@@ -139,190 +251,177 @@ WITH targets AS (
         outbox_events
     WHERE
         processed_at IS NOT NULL
-        AND processed_at < $1::timestamptz
+        AND processed_at < now() - make_interval(secs => $1::float8)
     ORDER BY
-        processed_at ASC,
-        id ASC
-    LIMIT $2::int)
+        processed_at,
+        id
+    LIMIT $2::int
+    FOR UPDATE
+        SKIP LOCKED)
 DELETE FROM outbox_events o USING targets t
 WHERE o.id = t.id
 `
 
-type OutboxEventDeleteProcessedBatchParams struct {
-	Before   pgtype.Timestamptz `json:"before"`
-	LimitVal int32              `json:"limit_val"`
+type OutboxEventDeleteProcessedParams struct {
+	RetentionSeconds float64 `json:"retention_seconds"`
+	LimitVal         int32   `json:"limit_val"`
 }
 
-func (q *Queries) OutboxEventDeleteProcessedBatch(ctx context.Context, arg OutboxEventDeleteProcessedBatchParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventDeleteProcessedBatch, arg.Before, arg.LimitVal)
+// Deletes up to limit_val processed events older than retention_seconds, oldest
+// first. The limit keeps each transaction short.
+func (q *Queries) OutboxEventDeleteProcessed(ctx context.Context, arg OutboxEventDeleteProcessedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventDeleteProcessed, arg.RetentionSeconds, arg.LimitVal)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const outboxEventMarkDeadLetter = `-- name: OutboxEventMarkDeadLetter :execrows
+const outboxEventMarkFailed = `-- name: OutboxEventMarkFailed :one
 UPDATE
     outbox_events
 SET
-    attempts = max_attempts,
-    last_error = $1::text,
+    next_attempt_at = now() + make_interval(secs => $1::float8),
+    last_error = $2::text,
+    dead_lettered_at = CASE WHEN $3::boolean
+        OR attempts >= max_attempts THEN
+        now()
+    ELSE
+        NULL
+    END,
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = $2::timestamptz
+    updated_at = now()
 WHERE
-    id = $3::uuid
-    AND locked_by = $4::uuid
+    id = $4::uuid
+    AND locked_by = $5::uuid
+    AND attempts = $6::int
     AND processed_at IS NULL
+RETURNING (dead_lettered_at IS NOT NULL)::boolean AS dead_lettered
 `
 
-type OutboxEventMarkDeadLetterParams struct {
-	LastError pgtype.Text        `json:"last_error"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
-	WorkerID  pgtype.UUID        `json:"worker_id"`
+type OutboxEventMarkFailedParams struct {
+	RetryDelaySeconds float64   `json:"retry_delay_seconds"`
+	LastError         *string   `json:"last_error"`
+	Permanent         bool      `json:"permanent"`
+	ID                uuid.UUID `json:"id"`
+	WorkerID          uuid.UUID `json:"worker_id"`
+	Attempt           int32     `json:"attempt"`
 }
 
-func (q *Queries) OutboxEventMarkDeadLetter(ctx context.Context, arg OutboxEventMarkDeadLetterParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventMarkDeadLetter,
+// Records a failed attempt and releases the lease. Retries after
+// retry_delay_seconds, or dead letters the event if the failure is permanent or
+// attempts are exhausted. Fenced by id, locked_by and attempts. Returns whether
+// it was dead lettered; no row means the lease was lost.
+func (q *Queries) OutboxEventMarkFailed(ctx context.Context, arg OutboxEventMarkFailedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, outboxEventMarkFailed,
+		arg.RetryDelaySeconds,
 		arg.LastError,
-		arg.UpdatedAt,
+		arg.Permanent,
 		arg.ID,
 		arg.WorkerID,
+		arg.Attempt,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var dead_lettered bool
+	err := row.Scan(&dead_lettered)
+	return dead_lettered, err
 }
 
-const outboxEventMarkFailure = `-- name: OutboxEventMarkFailure :execrows
+const outboxEventMarkProcessed = `-- name: OutboxEventMarkProcessed :one
 UPDATE
     outbox_events
 SET
-    attempts = $1::integer,
-    next_attempt_at = $2::timestamptz,
-    last_error = $3::text,
+    processed_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = $4::timestamptz
+    updated_at = now()
 WHERE
-    id = $5::uuid
-    AND locked_by = $6::uuid
+    id = $1::uuid
+    AND locked_by = $2::uuid
+    AND attempts = $3::int
     AND processed_at IS NULL
-`
-
-type OutboxEventMarkFailureParams struct {
-	Attempts      int32              `json:"attempts"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	LastError     pgtype.Text        `json:"last_error"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	ID            pgtype.UUID        `json:"id"`
-	WorkerID      pgtype.UUID        `json:"worker_id"`
-}
-
-func (q *Queries) OutboxEventMarkFailure(ctx context.Context, arg OutboxEventMarkFailureParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventMarkFailure,
-		arg.Attempts,
-		arg.NextAttemptAt,
-		arg.LastError,
-		arg.UpdatedAt,
-		arg.ID,
-		arg.WorkerID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const outboxEventMarkProcessed = `-- name: OutboxEventMarkProcessed :execrows
-UPDATE
-    outbox_events
-SET
-    processed_at = $1::timestamptz,
-    locked_by = NULL,
-    lease_expires_at = NULL,
-    updated_at = $2::timestamptz
-WHERE
-    id = $3::uuid
-    AND locked_by = $4::uuid
-    AND processed_at IS NULL
+RETURNING
+    EXTRACT(EPOCH FROM (processed_at - created_at))::float8 AS latency_seconds
 `
 
 type OutboxEventMarkProcessedParams struct {
-	ProcessedAt pgtype.Timestamptz `json:"processed_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	ID          pgtype.UUID        `json:"id"`
-	WorkerID    pgtype.UUID        `json:"worker_id"`
+	ID       uuid.UUID `json:"id"`
+	WorkerID uuid.UUID `json:"worker_id"`
+	Attempt  int32     `json:"attempt"`
 }
 
-func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventMarkProcessed,
-		arg.ProcessedAt,
-		arg.UpdatedAt,
-		arg.ID,
-		arg.WorkerID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Marks a leased event processed and returns its latency in seconds. Fenced by
+// id, locked_by and attempts; an expired lease still counts if no one has
+// reclaimed the event. No row means the lease was lost.
+func (q *Queries) OutboxEventMarkProcessed(ctx context.Context, arg OutboxEventMarkProcessedParams) (float64, error) {
+	row := q.db.QueryRow(ctx, outboxEventMarkProcessed, arg.ID, arg.WorkerID, arg.Attempt)
+	var latency_seconds float64
+	err := row.Scan(&latency_seconds)
+	return latency_seconds, err
 }
 
-const outboxEventReleaseLease = `-- name: OutboxEventReleaseLease :execrows
-UPDATE
+const outboxEventOldestDue = `-- name: OutboxEventOldestDue :one
+SELECT
+    type,
+    EXTRACT(EPOCH FROM (now() - next_attempt_at))::float8 AS lag_seconds
+FROM
     outbox_events
+WHERE
+    processed_at IS NULL
+    AND dead_lettered_at IS NULL
+    AND attempts < max_attempts
+    AND next_attempt_at <= now()
+ORDER BY
+    next_attempt_at,
+    id
+LIMIT 1
+`
+
+type OutboxEventOldestDueRow struct {
+	Type       string  `json:"type"`
+	LagSeconds float64 `json:"lag_seconds"`
+}
+
+// Returns the most overdue claimable event; no row means nothing is due. Not
+// filtered by type, so events without a handler show up.
+func (q *Queries) OutboxEventOldestDue(ctx context.Context) (OutboxEventOldestDueRow, error) {
+	row := q.db.QueryRow(ctx, outboxEventOldestDue)
+	var i OutboxEventOldestDueRow
+	err := row.Scan(&i.Type, &i.LagSeconds)
+	return i, err
+}
+
+const outboxEventReleaseBatch = `-- name: OutboxEventReleaseBatch :execrows
+UPDATE
+    outbox_events o
 SET
+    attempts = o.attempts - 1,
+    next_attempt_at = now(),
     locked_by = NULL,
     lease_expires_at = NULL,
-    updated_at = $1::timestamptz
+    updated_at = now()
+FROM (
+    SELECT
+        unnest($2::uuid[]) AS id,
+        unnest($3::int[]) AS attempt) AS l
 WHERE
-    id = $2::uuid
-    AND locked_by = $3::uuid
-    AND processed_at IS NULL
+    o.id = l.id
+    AND o.locked_by = $1::uuid
+    AND o.attempts = l.attempt
+    AND o.processed_at IS NULL
 `
 
-type OutboxEventReleaseLeaseParams struct {
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        pgtype.UUID        `json:"id"`
-	WorkerID  pgtype.UUID        `json:"worker_id"`
+type OutboxEventReleaseBatchParams struct {
+	WorkerID uuid.UUID   `json:"worker_id"`
+	Ids      []uuid.UUID `json:"ids"`
+	Attempts []int32     `json:"attempts"`
 }
 
-func (q *Queries) OutboxEventReleaseLease(ctx context.Context, arg OutboxEventReleaseLeaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventReleaseLease, arg.UpdatedAt, arg.ID, arg.WorkerID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const outboxEventRenewLease = `-- name: OutboxEventRenewLease :execrows
-UPDATE
-    outbox_events
-SET
-    lease_expires_at = $1::timestamptz,
-    updated_at = $2::timestamptz
-WHERE
-    id = $3::uuid
-    AND locked_by = $4::uuid
-    AND lease_expires_at > $2::timestamptz
-`
-
-type OutboxEventRenewLeaseParams struct {
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	Now            pgtype.Timestamptz `json:"now"`
-	ID             pgtype.UUID        `json:"id"`
-	WorkerID       pgtype.UUID        `json:"worker_id"`
-}
-
-func (q *Queries) OutboxEventRenewLease(ctx context.Context, arg OutboxEventRenewLeaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, outboxEventRenewLease,
-		arg.LeaseExpiresAt,
-		arg.Now,
-		arg.ID,
-		arg.WorkerID,
-	)
+// Releases unstarted leases and restores one attempt each. Rows are fenced by
+// id, locked_by and attempt, so leases already lost are skipped. ids and
+// attempts are paired by position.
+func (q *Queries) OutboxEventReleaseBatch(ctx context.Context, arg OutboxEventReleaseBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, outboxEventReleaseBatch, arg.WorkerID, arg.Ids, arg.Attempts)
 	if err != nil {
 		return 0, err
 	}

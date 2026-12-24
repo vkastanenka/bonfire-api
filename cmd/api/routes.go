@@ -3,8 +3,8 @@ package main
 import (
 	"net/http"
 
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/httpio"
-	"bonfire-api/internal/pkg/errs"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -45,6 +45,7 @@ func (app *Application) routes() http.Handler {
 
 			app.Handlers.Auth.RegisterAuthenticatedRoutes(auth)
 			app.Handlers.Bootstrap.RegisterRoutes(auth)
+			app.Handlers.Member.RegisterRoutes(auth)
 			app.Handlers.Relation.RegisterRoutes(auth)
 			app.Handlers.User.RegisterRoutes(auth)
 			app.Handlers.Gateway.RegisterAuthenticatedRoutes(auth)

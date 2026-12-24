@@ -58,10 +58,16 @@ type Config struct {
 	CORSAllowedOrigins []string `env:"CORS_ALLOWED_ORIGINS" envDefault:"http://localhost:5173" envSeparator:","`
 
 	// Transactional Outbox Pattern
-	OutboxBatchSize     int           `env:"OUTBOX_BATCH_SIZE" envDefault:"100"`
-	OutboxLeaseDuration time.Duration `env:"OUTBOX_LEASE_DURATION" envDefault:"30s"`
-	OutboxMaxWorkers    int           `env:"OUTBOX_MAX_WORKERS" envDefault:"10"`
-	OutboxPollInterval  time.Duration `env:"OUTBOX_POLL_INTERVAL" envDefault:"500ms"`
+	OutboxPollInterval        time.Duration `env:"OUTBOX_POLL_INTERVAL" envDefault:"5s"`
+	OutboxLeaseDuration       time.Duration `env:"OUTBOX_LEASE_DURATION" envDefault:"30s"`
+	OutboxSweepInterval       time.Duration `env:"OUTBOX_SWEEP_INTERVAL" envDefault:"30s"`
+	OutboxHandlerTimeout      time.Duration `env:"OUTBOX_HANDLER_TIMEOUT" envDefault:"15s"`
+	OutboxConcurrency         int           `env:"OUTBOX_CONCURRENCY" envDefault:"4"`
+	OutboxJanitorInterval     time.Duration `env:"OUTBOX_JANITOR_INTERVAL" envDefault:"1m"`
+	OutboxProcessedRetention  time.Duration `env:"OUTBOX_PROCESSED_RETENTION" envDefault:"24h"`
+	OutboxDeadLetterRetention time.Duration `env:"OUTBOX_DEAD_LETTER_RETENTION" envDefault:"720h"`
+	OutboxJanitorBatchSize    int           `env:"OUTBOX_JANITOR_BATCH_SIZE" envDefault:"500"`
+	OutboxStaleThreshold      time.Duration `env:"OUTBOX_STALE_THRESHOLD" envDefault:"5m"`
 
 	// Email Service
 	ResendApiKey     string `env:"RESEND_API_KEY"`

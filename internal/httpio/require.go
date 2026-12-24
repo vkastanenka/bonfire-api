@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"bonfire-api/internal/appctx"
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/token"
 )
 

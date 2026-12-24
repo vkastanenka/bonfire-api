@@ -10,7 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 )
 
 // Recoverer returns a middleware that catches runtime panics occurring within downstream HTTP handlers.

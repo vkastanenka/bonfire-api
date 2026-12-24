@@ -8,6 +8,12 @@ import (
 	"github.com/google/uuid"
 )
 
+type Counts struct {
+	Total    int
+	Incoming int
+	Outgoing int
+}
+
 type Repository struct {
 	store *db.Store
 }
@@ -16,20 +22,38 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) Save(ctx context.Context, rel *Relation) (*Relation, error) {
-	if rel == nil {
-		return nil, nil
+func (r *Repository) CreatePending(
+	ctx context.Context,
+	user1ID,
+	user2ID,
+	actorID uuid.UUID,
+	since time.Time,
+) (*Relation, error) {
+	row, err := r.store.RelationCreatePending(ctx, db.RelationCreatePendingParams{
+		User1ID: db.ToUUID(user1ID),
+		User2ID: db.ToUUID(user2ID),
+		ActorID: db.ToUUID(actorID),
+		Since:   db.ToTimestamptz(since),
+	})
+	if err != nil {
+		return nil, db.NewError(err, db.ResourceRelation)
 	}
 
-	row, err := r.store.RelationSave(ctx, db.RelationSaveParams{
-		User1ID:   db.ToUUID(rel.User1ID),
-		User2ID:   db.ToUUID(rel.User2ID),
-		ActorID:   db.ToUUID(rel.ActorID),
-		ChannelID: db.ToUUIDPtr(rel.ChannelID),
-		Type:      int16(rel.Type),
-		IsActive:  rel.IsActive,
-		CreatedAt: db.ToTimestamptz(rel.CreatedAt),
-		UpdatedAt: db.ToTimestamptz(rel.UpdatedAt),
+	return relationFromRow(row), nil
+}
+
+func (r *Repository) Accept(
+	ctx context.Context,
+	user1ID,
+	user2ID,
+	acceptorID uuid.UUID,
+	since time.Time,
+) (*Relation, error) {
+	row, err := r.store.RelationAccept(ctx, db.RelationAcceptParams{
+		User1ID:    db.ToUUID(user1ID),
+		User2ID:    db.ToUUID(user2ID),
+		AcceptorID: db.ToUUID(acceptorID),
+		Since:      db.ToTimestamptz(since),
 	})
 	if err != nil {
 		return nil, db.NewError(err, db.ResourceRelation)
@@ -62,6 +86,22 @@ func (r *Repository) GetForUpdate(ctx context.Context, user1ID, user2ID uuid.UUI
 	return relationFromRow(row), nil
 }
 
+func (r *Repository) ListByUserID(
+	ctx context.Context,
+	userID uuid.UUID,
+	limit int,
+) ([]*Relation, error) {
+	rows, err := r.store.RelationListByUserID(ctx, db.RelationListByUserIDParams{
+		UserID:   db.ToUUID(userID),
+		LimitVal: int32(limit),
+	})
+	if err != nil {
+		return nil, db.NewError(err, db.ResourceRelation)
+	}
+
+	return relationsFromListRows(rows), nil
+}
+
 func (r *Repository) ListTypeByUserID(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -77,7 +117,7 @@ func (r *Repository) ListTypeByUserID(
 		return nil, db.NewError(err, db.ResourceRelation)
 	}
 
-	return relationsFromRows(rows), nil
+	return relationsFromTypeRows(rows), nil
 }
 
 func (r *Repository) ListFriendsByUserID(
@@ -85,228 +125,52 @@ func (r *Repository) ListFriendsByUserID(
 	userID uuid.UUID,
 	limit int,
 ) ([]*Relation, error) {
-	return r.ListTypeByUserID(ctx, userID, TypeFriends, limit)
+	return r.ListTypeByUserID(ctx, userID, TypeFriend, limit)
 }
 
-func (r *Repository) ListIncomingTypeByUserID(
+func (r *Repository) CountsByUserID(
 	ctx context.Context,
 	userID uuid.UUID,
 	relType Type,
-	limit int,
-) ([]*Relation, error) {
-	rows, err := r.store.RelationListIncomingTypeByUserID(ctx, db.RelationListIncomingTypeByUserIDParams{
-		UserID:   db.ToUUID(userID),
-		Type:     int16(relType),
-		LimitVal: int32(limit),
-	})
-	if err != nil {
-		return nil, db.NewError(err, db.ResourceRelation)
-	}
-
-	return relationsFromRows(rows), nil
-}
-
-func (r *Repository) ListOutgoingTypeByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	relType Type,
-	limit int,
-) ([]*Relation, error) {
-	rows, err := r.store.RelationListOutgoingTypeByUserID(ctx, db.RelationListOutgoingTypeByUserIDParams{
-		UserID:   db.ToUUID(userID),
-		Type:     int16(relType),
-		LimitVal: int32(limit),
-	})
-	if err != nil {
-		return nil, db.NewError(err, db.ResourceRelation)
-	}
-
-	return relationsFromRows(rows), nil
-}
-
-func (r *Repository) ListIncomingPendingsByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	limit int,
-) ([]*Relation, error) {
-	return r.ListIncomingTypeByUserID(ctx, userID, TypePending, limit)
-}
-
-func (r *Repository) ListOutgoingPendingsByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	limit int,
-) ([]*Relation, error) {
-	return r.ListOutgoingTypeByUserID(ctx, userID, TypePending, limit)
-}
-
-func (r *Repository) ListIncomingBlocksByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	limit int,
-) ([]*Relation, error) {
-	return r.ListIncomingTypeByUserID(ctx, userID, TypeBlocked, limit)
-}
-
-func (r *Repository) ListOutgoingBlocksByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	limit int,
-) ([]*Relation, error) {
-	return r.ListOutgoingTypeByUserID(ctx, userID, TypeBlocked, limit)
-}
-
-func (r *Repository) ListPendingsAndFriendsByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	limit int,
-) ([]*Relation, error) {
-	rows, err := r.store.RelationListPendingsAndFriendsByUserID(ctx, db.RelationListPendingsAndFriendsByUserIDParams{
-		UserID:   db.ToUUID(userID),
-		LimitVal: int32(limit),
-	})
-	if err != nil {
-		return nil, db.NewError(err, db.ResourceRelation)
-	}
-
-	return relationsFromRows(rows), nil
-}
-
-func (r *Repository) CountTypeByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	relType Type,
-) (int, error) {
-	count, err := r.store.RelationCountTypeByUserID(ctx, db.RelationCountTypeByUserIDParams{
+) (Counts, error) {
+	row, err := r.store.RelationCountsByUserID(ctx, db.RelationCountsByUserIDParams{
 		UserID: db.ToUUID(userID),
 		Type:   int16(relType),
 	})
 	if err != nil {
-		return 0, db.NewError(err, db.ResourceRelation)
+		return Counts{}, db.NewError(err, db.ResourceRelation)
 	}
 
-	return int(count), nil
+	return Counts{
+		Total:    int(row.Total),
+		Incoming: int(row.Incoming),
+		Outgoing: int(row.Outgoing),
+	}, nil
 }
 
-func (r *Repository) CountFriendsByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-) (int, error) {
-	return r.CountTypeByUserID(ctx, userID, TypeFriends)
-}
-
-func (r *Repository) CountIncomingTypeByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	relType Type,
-) (int, error) {
-	count, err := r.store.RelationCountIncomingTypeByUserID(ctx, db.RelationCountIncomingTypeByUserIDParams{
-		UserID: db.ToUUID(userID),
-		Type:   int16(relType),
-	})
-	if err != nil {
-		return 0, db.NewError(err, db.ResourceRelation)
-	}
-
-	return int(count), nil
-}
-
-func (r *Repository) CountOutgoingTypeByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-	relType Type,
-) (int, error) {
-	count, err := r.store.RelationCountOutgoingTypeByUserID(ctx, db.RelationCountOutgoingTypeByUserIDParams{
-		UserID: db.ToUUID(userID),
-		Type:   int16(relType),
-	})
-	if err != nil {
-		return 0, db.NewError(err, db.ResourceRelation)
-	}
-
-	return int(count), nil
-}
-
-func (r *Repository) CountIncomingPendingsByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-) (int, error) {
-	return r.CountIncomingTypeByUserID(ctx, userID, TypePending)
-}
-
-func (r *Repository) CountOutgoingPendingsByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-) (int, error) {
-	return r.CountOutgoingTypeByUserID(ctx, userID, TypePending)
-}
-
-func (r *Repository) CountIncomingBlocksByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-) (int, error) {
-	return r.CountIncomingTypeByUserID(ctx, userID, TypeBlocked)
-}
-
-func (r *Repository) CountOutgoingBlocksByUserID(
-	ctx context.Context,
-	userID uuid.UUID,
-) (int, error) {
-	return r.CountOutgoingTypeByUserID(ctx, userID, TypeBlocked)
-}
-
-func (r *Repository) HasIncomingBlock(ctx context.Context, actorID uuid.UUID, peerIDs []uuid.UUID) (bool, error) {
-	if len(peerIDs) == 0 {
-		return false, nil
-	}
-
-	hasBlock, err := r.store.RelationHasIncomingBlock(ctx, db.RelationHasIncomingBlockParams{
-		ActorID: db.ToUUID(actorID),
-		PeerIds: db.ToUUIDs(peerIDs),
-	})
-	if err != nil {
-		return false, db.NewError(err, db.ResourceRelation)
-	}
-
-	return hasBlock, nil
-}
-
-func (r *Repository) DeactivateByUserID(
+func (r *Repository) Delete(
 	ctx context.Context,
 	user1ID,
-	user2ID,
-	actorID uuid.UUID,
-	updatedAt time.Time,
-) error {
-	err := r.store.RelationDeactivateByUserID(ctx, db.RelationDeactivateByUserIDParams{
-		User1ID:   db.ToUUID(user1ID),
-		User2ID:   db.ToUUID(user2ID),
-		ActorID:   db.ToUUID(actorID),
-		UpdatedAt: db.ToTimestamptz(updatedAt),
-	})
-	if err != nil {
-		return db.NewError(err, db.ResourceRelation)
-	}
-
-	return nil
-}
-
-func (r *Repository) DeleteByUserID(
-	ctx context.Context,
-	user1ID,
-	user2ID,
-	actorID uuid.UUID,
-) error {
-	err := r.store.RelationDeleteByUserID(ctx, db.RelationDeleteByUserIDParams{
+	user2ID uuid.UUID,
+) (int64, error) {
+	rowsAffected, err := r.store.RelationDelete(ctx, db.RelationDeleteParams{
 		User1ID: db.ToUUID(user1ID),
 		User2ID: db.ToUUID(user2ID),
-		ActorID: db.ToUUID(actorID),
 	})
 	if err != nil {
-		return db.NewError(err, db.ResourceRelation)
+		return 0, db.NewError(err, db.ResourceRelation)
 	}
 
-	return nil
+	return rowsAffected, nil
+}
+
+func (r *Repository) DeleteAllByUserID(ctx context.Context, userID uuid.UUID) (int64, error) {
+	rowsAffected, err := r.store.RelationDeleteAllByUserID(ctx, db.ToUUID(userID))
+	if err != nil {
+		return 0, db.NewError(err, db.ResourceRelation)
+	}
+
+	return rowsAffected, nil
 }
 
 func relationFromRow(row db.Relation) *Relation {
@@ -314,18 +178,35 @@ func relationFromRow(row db.Relation) *Relation {
 		db.FromUUID(row.User1ID),
 		db.FromUUID(row.User2ID),
 		db.FromUUID(row.ActorID),
-		db.FromUUIDPtr(row.ChannelID),
 		Type(int(row.Type)),
-		row.IsActive,
-		db.FromTimestamptz(row.CreatedAt),
-		db.FromTimestamptz(row.UpdatedAt),
+		db.FromTimestamptz(row.Since),
 	)
 }
 
-func relationsFromRows(rows []db.Relation) []*Relation {
+func relationsFromListRows(rows []db.RelationListByUserIDRow) []*Relation {
 	relations := make([]*Relation, 0, len(rows))
 	for _, row := range rows {
-		relations = append(relations, relationFromRow(row))
+		relations = append(relations, Reconstitute(
+			db.FromUUID(row.User1ID),
+			db.FromUUID(row.User2ID),
+			db.FromUUID(row.ActorID),
+			Type(int(row.Type)),
+			db.FromTimestamptz(row.Since),
+		))
+	}
+	return relations
+}
+
+func relationsFromTypeRows(rows []db.RelationListTypeByUserIDRow) []*Relation {
+	relations := make([]*Relation, 0, len(rows))
+	for _, row := range rows {
+		relations = append(relations, Reconstitute(
+			db.FromUUID(row.User1ID),
+			db.FromUUID(row.User2ID),
+			db.FromUUID(row.ActorID),
+			Type(int(row.Type)),
+			db.FromTimestamptz(row.Since),
+		))
 	}
 	return relations
 }

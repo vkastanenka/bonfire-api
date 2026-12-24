@@ -1,0 +1,68 @@
+goos: windows
+goarch: amd64
+pkg: bonfire-api/internal/outbox
+cpu: Intel(R) Core(TM) i9-14900KF
+                               │ docs/outbox/bench/20261218-192002-2cpu-1024mb/raw.txt │
+                               │                        sec/op                         │
+CreateBatchSweep/events=10-32                                             1.542m ±  7%
+CreateBatchSweep/events=20-32                                             2.081m ± 14%
+CreateBatchSweep/events=30-32                                             2.803m ± 26%
+CreateBatchSweep/events=50-32                                             8.636m ± 21%
+CreateBatchSweep/events=75-32                                             25.35m ±  9%
+CreateBatchSweep/events=100-32                                            34.87m ± 19%
+CreateBatchSweep/events=150-32                                            45.52m ±  3%
+CreateBatchSweep/events=200-32                                            46.01m ±  4%
+CreateBatchSweep/events=500-32                                            48.56m ±  4%
+geomean                                                                   12.41m
+
+                               │ docs/outbox/bench/20261218-192002-2cpu-1024mb/raw.txt │
+                               │                       events/s                        │
+CreateBatchSweep/events=10-32                                             6.485k ±  7%
+CreateBatchSweep/events=20-32                                             9.675k ± 13%
+CreateBatchSweep/events=30-32                                             10.71k ± 35%
+CreateBatchSweep/events=50-32                                             5.808k ± 27%
+CreateBatchSweep/events=75-32                                             2.959k ±  9%
+CreateBatchSweep/events=100-32                                            2.869k ± 24%
+CreateBatchSweep/events=150-32                                            3.295k ±  3%
+CreateBatchSweep/events=200-32                                            4.346k ±  4%
+CreateBatchSweep/events=500-32                                            10.30k ±  5%
+geomean                                                                   5.536k
+
+                               │ docs/outbox/bench/20261218-192002-2cpu-1024mb/raw.txt │
+                               │                       sec/event                       │
+CreateBatchSweep/events=10-32                                             154.2µ ±  7%
+CreateBatchSweep/events=20-32                                             104.0µ ± 14%
+CreateBatchSweep/events=30-32                                             93.43µ ± 26%
+CreateBatchSweep/events=50-32                                             172.7µ ± 21%
+CreateBatchSweep/events=75-32                                             338.0µ ±  9%
+CreateBatchSweep/events=100-32                                            348.7µ ± 19%
+CreateBatchSweep/events=150-32                                            303.5µ ±  3%
+CreateBatchSweep/events=200-32                                            230.1µ ±  4%
+CreateBatchSweep/events=500-32                                            97.13µ ±  4%
+geomean                                                                   180.8µ
+
+                               │ docs/outbox/bench/20261218-192002-2cpu-1024mb/raw.txt │
+                               │                         B/op                          │
+CreateBatchSweep/events=10-32                                             13.64Ki ± 1%
+CreateBatchSweep/events=20-32                                             28.38Ki ± 1%
+CreateBatchSweep/events=30-32                                             41.36Ki ± 0%
+CreateBatchSweep/events=50-32                                             73.66Ki ± 0%
+CreateBatchSweep/events=75-32                                             107.4Ki ± 1%
+CreateBatchSweep/events=100-32                                            142.4Ki ± 1%
+CreateBatchSweep/events=150-32                                            229.3Ki ± 1%
+CreateBatchSweep/events=200-32                                            310.0Ki ± 1%
+CreateBatchSweep/events=500-32                                            671.7Ki ± 0%
+geomean                                                                   98.36Ki
+
+                               │ docs/outbox/bench/20261218-192002-2cpu-1024mb/raw.txt │
+                               │                       allocs/op                       │
+CreateBatchSweep/events=10-32                                               279.0 ± 0%
+CreateBatchSweep/events=20-32                                               521.0 ± 0%
+CreateBatchSweep/events=30-32                                               762.0 ± 0%
+CreateBatchSweep/events=50-32                                              1.244k ± 0%
+CreateBatchSweep/events=75-32                                              1.847k ± 0%
+CreateBatchSweep/events=100-32                                             2.448k ± 0%
+CreateBatchSweep/events=150-32                                             3.651k ± 0%
+CreateBatchSweep/events=200-32                                             4.854k ± 0%
+CreateBatchSweep/events=500-32                                             12.06k ± 0%
+geomean                                                                    1.722k

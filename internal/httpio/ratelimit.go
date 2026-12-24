@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"bonfire-api/internal/appctx"
-	"bonfire-api/internal/pkg/errs"
+	"bonfire-api/internal/errs"
 
 	"github.com/go-redis/redis_rate/v10"
 	"github.com/google/uuid"

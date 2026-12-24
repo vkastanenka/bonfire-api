@@ -12,17 +12,19 @@ import (
 	"github.com/google/uuid"
 )
 
-const MaxTypeLimit int = 1000
+const (
+	MaxFriends          = 1000
+	MaxOutgoingPendings = 200
+	MaxIncomingPendings = 200
+	MaxRelations        = MaxFriends + MaxOutgoingPendings + MaxIncomingPendings
+)
 
 type Relation struct {
-	User1ID   uuid.UUID
-	User2ID   uuid.UUID
-	ActorID   uuid.UUID
-	ChannelID *uuid.UUID
-	Type      Type
-	IsActive  bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	User1ID uuid.UUID
+	User2ID uuid.UUID
+	ActorID uuid.UUID
+	Type    Type
+	Since   time.Time
 }
 
 func New(
@@ -30,18 +32,14 @@ func New(
 	user2ID,
 	actorID uuid.UUID,
 	relType Type,
-	channelID *uuid.UUID,
-	now time.Time,
+	since time.Time,
 ) *Relation {
 	return &Relation{
-		User1ID:   user1ID,
-		User2ID:   user2ID,
-		ActorID:   actorID,
-		ChannelID: channelID,
-		Type:      relType,
-		IsActive:  true,
-		CreatedAt: now,
-		UpdatedAt: now,
+		User1ID: user1ID,
+		User2ID: user2ID,
+		ActorID: actorID,
+		Since:   since.UTC(),
+		Type:    relType,
 	}
 }
 
@@ -49,15 +47,14 @@ func NewPending(
 	user1ID,
 	user2ID,
 	actorID uuid.UUID,
-	now time.Time,
+	since time.Time,
 ) *Relation {
 	return New(
 		user1ID,
 		user2ID,
 		actorID,
 		TypePending,
-		nil,
-		now,
+		since,
 	)
 }
 
@@ -65,32 +62,14 @@ func NewFriends(
 	user1ID,
 	user2ID,
 	actorID uuid.UUID,
-	channelID *uuid.UUID,
-	now time.Time,
+	since time.Time,
 ) *Relation {
 	return New(
 		user1ID,
 		user2ID,
 		actorID,
-		TypeFriends,
-		channelID,
-		now,
-	)
-}
-
-func NewBlocked(
-	user1ID,
-	user2ID,
-	actorID uuid.UUID,
-	now time.Time,
-) *Relation {
-	return New(
-		user1ID,
-		user2ID,
-		actorID,
-		TypeBlocked,
-		nil,
-		now,
+		TypeFriend,
+		since,
 	)
 }
 
@@ -98,27 +77,20 @@ func Reconstitute(
 	user1ID,
 	user2ID,
 	actorID uuid.UUID,
-	channelID *uuid.UUID,
 	relType Type,
-	isActive bool,
-	createdAt,
-	updatedAt time.Time,
+	since time.Time,
 ) *Relation {
 	return &Relation{
-		User1ID:   user1ID,
-		User2ID:   user2ID,
-		ActorID:   actorID,
-		ChannelID: channelID,
-		Type:      relType,
-		IsActive:  isActive,
-		CreatedAt: createdAt,
-		UpdatedAt: updatedAt,
+		User1ID: user1ID,
+		User2ID: user2ID,
+		ActorID: actorID,
+		Since:   since,
+		Type:    relType,
 	}
 }
 
-func (r *Relation) IsPending() bool { return r.IsActive && r.Type.IsPending() }
-func (r *Relation) IsFriends() bool { return r.IsActive && r.Type.IsFriends() }
-func (r *Relation) IsBlocked() bool { return r.IsActive && r.Type.IsBlocked() }
+func (r *Relation) IsPending() bool { return r.Type.IsPending() }
+func (r *Relation) IsFriend() bool  { return r.Type.IsFriend() }
 
 func (r *Relation) IsActor(userID uuid.UUID) bool {
 	return r.ActorID == userID
@@ -128,20 +100,12 @@ func (r *Relation) IsPendingActor(userID uuid.UUID) bool {
 	return r.IsPending() && r.IsActor(userID)
 }
 
-func (r *Relation) IsFriendsActor(userID uuid.UUID) bool {
-	return r.IsFriends() && r.IsActor(userID)
-}
-
-func (r *Relation) IsBlockedActor(userID uuid.UUID) bool {
-	return r.IsBlocked() && r.IsActor(userID)
+func (r *Relation) IsFriendActor(userID uuid.UUID) bool {
+	return r.IsFriend() && r.IsActor(userID)
 }
 
 func (r *Relation) IsParticipant(userID uuid.UUID) bool {
 	return userID == r.User1ID || userID == r.User2ID
-}
-
-func (r *Relation) IsBlockedByPeer(userID uuid.UUID) bool {
-	return r.IsBlocked() && r.IsParticipant(userID) && !r.IsActor(userID)
 }
 
 func (r *Relation) PeerID(userID uuid.UUID) uuid.UUID {
@@ -151,42 +115,40 @@ func (r *Relation) PeerID(userID uuid.UUID) uuid.UUID {
 	return r.User1ID
 }
 
-func (r *Relation) Request(actorID uuid.UUID, now time.Time) {
+func (r *Relation) Request(actorID uuid.UUID, since time.Time) {
 	r.Type = TypePending
 	r.ActorID = actorID
-	r.IsActive = true
-	r.touch(now)
+	r.Since = since.UTC()
 }
 
-func (r *Relation) Accept(actorID uuid.UUID, channelID uuid.UUID, now time.Time) {
-	r.Type = TypeFriends
+func (r *Relation) Accept(actorID uuid.UUID, since time.Time) {
+	r.Type = TypeFriend
 	r.ActorID = actorID
-	r.ChannelID = &channelID
-	r.IsActive = true
-	r.touch(now)
+	r.Since = since.UTC()
 }
 
-func (r *Relation) Block(actorID uuid.UUID, now time.Time) {
-	r.Type = TypeBlocked
-	r.ActorID = actorID
-	r.IsActive = true
-	r.touch(now)
+type DTO struct {
+	PeerID  uuid.UUID `json:"peerId"`
+	ActorID uuid.UUID `json:"actorId"`
+	Type    Type      `json:"type"`
+	Since   time.Time `json:"since"`
 }
 
-func (r *Relation) Enable(actorID uuid.UUID, now time.Time) {
-	r.ActorID = actorID
-	r.IsActive = true
-	r.touch(now)
+func NewDTO(r *Relation, userID uuid.UUID) DTO {
+	return DTO{
+		PeerID:  r.PeerID(userID),
+		ActorID: r.ActorID,
+		Type:    r.Type,
+		Since:   r.Since,
+	}
 }
 
-func (r *Relation) Disable(actorID uuid.UUID, now time.Time) {
-	r.ActorID = actorID
-	r.IsActive = false
-	r.touch(now)
-}
-
-func (r *Relation) touch(at time.Time) {
-	r.UpdatedAt = at
+func NewDTOs(relations []*Relation, userID uuid.UUID) []DTO {
+	dtos := make([]DTO, len(relations))
+	for i, r := range relations {
+		dtos[i] = NewDTO(r, userID)
+	}
+	return dtos
 }
 
 func ExtractPeerIDs(actorID uuid.UUID, rels []*Relation) []uuid.UUID {
@@ -252,5 +214,5 @@ func sortIDPair(id1, id2 uuid.UUID) (uuid.UUID, uuid.UUID) {
 }
 
 func countAtLimit(count int) bool {
-	return count >= MaxTypeLimit
+	return count >= MaxRelations
 }

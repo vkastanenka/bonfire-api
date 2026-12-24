@@ -3,8 +3,8 @@ package httpio
 import (
 	"net/http"
 
-	"bonfire-api/internal/pkg/sanitize"
-	"bonfire-api/internal/pkg/validator"
+	"bonfire-api/internal/sanitize"
+	"bonfire-api/internal/validator"
 )
 
 // Bind handles request decoding, string sanitization, and struct validation.

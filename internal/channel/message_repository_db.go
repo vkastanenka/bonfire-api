@@ -9,7 +9,7 @@ package channel
 
 // 	"bonfire-api/internal/channel"
 // 	"bonfire-api/internal/db"
-// 	"bonfire-api/internal/pkg/errs"
+// 	"bonfire-api/internal/errs"
 
 // 	"github.com/google/uuid"
 // )

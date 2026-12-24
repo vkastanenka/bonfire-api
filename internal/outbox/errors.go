@@ -1,45 +1,74 @@
 package outbox
 
 import (
-	"bonfire-api/internal/pkg/errs"
 	"errors"
+	"fmt"
+
+	"bonfire-api/internal/errs"
 )
 
+// Enqueuing errors.
 var (
-	ErrFatal          = errors.New("outbox: fatal event execution error")
-	ErrLeaseLost      = errors.New("outbox: lease renewal failed")
-	ErrInvalidPayload = errors.New("outbox: invalid event payload schema")
+	// ErrTypeInvalid indicates a blank or overlong event type.
+	ErrTypeInvalid = errs.Internal("OUTBOX_EVENT_TYPE_INVALID",
+		fmt.Sprintf("Event type must not be blank and must be at most %d characters.", maxTypeLen))
+
+	// ErrTraceIDInvalid indicates an overlong trace ID.
+	ErrTraceIDInvalid = errs.Internal("OUTBOX_EVENT_TRACE_ID_INVALID",
+		fmt.Sprintf("Trace ID must be at most %d characters.", maxTraceIDLen))
+
+	// ErrMaxAttemptsInvalid indicates MaxAttempts is out of range.
+	ErrMaxAttemptsInvalid = errs.Internal("OUTBOX_EVENT_MAX_ATTEMPTS_INVALID",
+		fmt.Sprintf("Max attempts must be between 1 and %d.", maxAttemptsLimit))
+
+	// ErrPayloadMarshalFailed indicates JSON marshaling failed.
+	ErrPayloadMarshalFailed = errs.Internal("OUTBOX_EVENT_PAYLOAD_MARSHAL_FAILED",
+		"Failed to marshal outbox event payload.")
+
+	// ErrPayloadEmpty indicates a {}, [], or null payload.
+	ErrPayloadEmpty = errs.Internal("OUTBOX_EVENT_PAYLOAD_EMPTY",
+		"Outbox event payload must not be empty.")
+
+	// ErrPayloadTooLarge indicates the payload exceeds maxPayloadBytes.
+	ErrPayloadTooLarge = errs.Internal("OUTBOX_EVENT_PAYLOAD_TOO_LARGE",
+		fmt.Sprintf("Outbox event payload must be at most %d bytes.", maxPayloadBytes))
 )
 
-const (
-	ErrReasonIDGenerateFailed  = "ID_GENERATE_FAILED"
-	ErrReasonJSONMarshalFailed = "JSON_MARSHAL_FAILED"
-	ErrReasonPayloadRequired   = "OUTBOX_EVENT_PAYLOAD_REQUIRED"
-	ErrReasonEventNotFound     = "OUTBOX_EVENT_NOT_FOUND"
-	ErrReasonLeaseLost         = "OUTBOX_EVENT_LEASE_LOST"
+// Repository errors.
+var (
+	// ErrCreateBatchTooLarge indicates batch exceeds maxCreateBatchItems.
+	ErrCreateBatchTooLarge = fmt.Errorf("outbox: cannot enqueue more than %d events at once", maxCreateBatchItems)
+
+	// ErrBatchTooLarge indicates limit or slice exceeds maxBatchSize.
+	ErrBatchTooLarge = fmt.Errorf("outbox: batch size must be at most %d", maxBatchSize)
+
+	// ErrLeaseDurationInvalid indicates a non-positive lease duration.
+	ErrLeaseDurationInvalid = errors.New("outbox: lease duration must be greater than zero")
+
+	// ErrRetentionInvalid indicates a non-positive retention duration.
+	ErrRetentionInvalid = errors.New("outbox: retention must be greater than zero")
+
+	// ErrLeaseWorkerMismatch indicates leases belong to different workers.
+	ErrLeaseWorkerMismatch = errors.New("outbox: leases belong to different workers")
 )
 
-func ErrIDGenerateFailed() *errs.Error {
-	return errs.Internal("Failed to generate ID.").
-		Reason(ErrReasonIDGenerateFailed)
-}
+// Fencing errors.
+var (
+	// ErrLeaseLost indicates the fencing token no longer matches (reclaimed, dead-lettered, or finalized).
+	ErrLeaseLost = errors.New("outbox: lease lost")
+)
 
-func ErrJSONMarshalFailed() *errs.Error {
-	return errs.Internal("Failed to marshal json payload.").
-		Reason(ErrReasonJSONMarshalFailed)
-}
+// Worker errors.
+var (
+	// ErrConfigInvalid indicates an invalid Config field for NewJanitor and NewWorker.
+	ErrConfigInvalid = errors.New("outbox: invalid worker config")
+)
 
-func ErrPayloadRequired() *errs.Error {
-	return errs.Internal("Outbox event payload required.").
-		Reason(ErrReasonPayloadRequired)
-}
+// Handler errors.
+var (
+	// ErrFatal tells the worker to dead-letter immediately without retry.
+	ErrFatal = errors.New("outbox: fatal execution error")
 
-func ErrOutboxEventNotFound() *errs.Error {
-	return errs.NotFound("Outbox event not found.").
-		Reason(ErrReasonEventNotFound)
-}
-
-func ErrOutboxEventLeaseLost() *errs.Error {
-	return errs.Aborted("Outbox event lease lost.").
-		Reason(ErrReasonLeaseLost)
-}
+	// ErrInvalidHandlerPayload indicates payload decoding failed.
+	ErrInvalidHandlerPayload = errors.New("outbox: invalid handler payload")
+)

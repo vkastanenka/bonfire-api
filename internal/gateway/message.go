@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 )
 
-var (
-	msgError = "ERROR"
-)
+const msgError = "gateway.error.v1"
 
 // Message is the JSON frame exchanged with clients.
 type Message struct {

@@ -48,8 +48,7 @@ func (h *Hub) heartbeat(ctx context.Context) {
 		case o.err != nil:
 			failed, lastErr = failed+1, o.err
 		case o.status == heartbeatLost:
-			c := clients[i]
-			c.scheduleResync()
+			clients[i].scheduleResync()
 		case o.status == heartbeatReplaced:
 			go clients[i].closeWith(closeCodeSessionReplaced, "session replaced")
 		}

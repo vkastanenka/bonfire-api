@@ -29,12 +29,12 @@ const (
 )
 
 var (
-	errInvalidRequestID = errs.InvalidArgument("INVALID_REQUEST_ID", "Request ID is too long.")
-	errInvalidFrame     = errs.InvalidArgument("INVALID_FRAME", "Frame is not valid JSON.")
-	errMissingType      = errs.InvalidArgument("MISSING_TYPE", "Frame is missing its type.")
-	errUnknownType      = errs.InvalidArgument("UNKNOWN_TYPE", "Unknown frame type.")
-	errBusy             = errs.Unavailable("SERVER_BUSY", "Server is busy, try again.")
-	errInternal         = errs.Internal("INTERNAL", "Request could not be processed.")
+	errInvalidRequestID = errs.InvalidArgument("GATEWAY_INVALID_REQUEST_ID", "Request ID is too long.")
+	errInvalidFrame     = errs.InvalidArgument("GATEWAY_INVALID_FRAME", "Frame is not valid JSON.")
+	errMissingType      = errs.InvalidArgument("GATEWAY_MISSING_TYPE", "Frame is missing its type.")
+	errUnknownType      = errs.InvalidArgument("GATEWAY_UNKNOWN_TYPE", "Unknown frame type.")
+	errBusy             = errs.Unavailable("GATEWAY_SERVER_BUSY", "Server is busy, try again.")
+	errInternal         = errs.Internal("GATEWAY_INTERNAL", "Request could not be processed.")
 )
 
 type inboundFrame struct {

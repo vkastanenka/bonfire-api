@@ -37,18 +37,18 @@ func NewHTTPHandler(hub *Hub, ts *TicketStore, res httpio.ErrorResponder, bind *
 }
 
 func (h *HTTPHandler) RegisterPublicRoutes(r chi.Router) {
-	r.Get("/gateway/ws", h.res.HandlerFunc(h.ServeWS))
+	r.Get("/gateway/ws", h.res.HandlerFunc(h.serveWS))
 }
 
 func (h *HTTPHandler) RegisterAuthenticatedRoutes(r chi.Router) {
-	r.Post("/gateway/ticket", h.res.HandlerFunc(h.PrintTicket))
+	r.Post("/gateway/ticket", h.res.HandlerFunc(h.printTicket))
 }
 
-type PrintTicketResponse struct {
+type printTicketResponse struct {
 	Ticket uuid.UUID `json:"ticket"`
 }
 
-func (h *HTTPHandler) PrintTicket(w http.ResponseWriter, r *http.Request) error {
+func (h *HTTPHandler) printTicket(w http.ResponseWriter, r *http.Request) error {
 	claims, err := appctx.GetClaims(r.Context())
 	if err != nil {
 		return err
@@ -59,17 +59,17 @@ func (h *HTTPHandler) PrintTicket(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 
-	httpio.RespondOK(w, r, PrintTicketResponse{Ticket: ticket})
+	httpio.RespondOK(w, r, printTicketResponse{Ticket: ticket})
 	return nil
 }
 
-type ServeWSQuery struct {
+type serveWSQuery struct {
 	Ticket   string `query:"ticket" validate:"required"`
 	Presence string `query:"presence" validate:"required"`
 }
 
-func (h *HTTPHandler) ServeWS(w http.ResponseWriter, r *http.Request) error {
-	var query ServeWSQuery
+func (h *HTTPHandler) serveWS(w http.ResponseWriter, r *http.Request) error {
+	var query serveWSQuery
 	if err := h.bind.Query(r, &query); err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bonfire-api/internal/errs"
 	"bonfire-api/internal/redisx"
 	"context"
 	"fmt"
@@ -12,11 +13,14 @@ import (
 
 const (
 	uuidSize          = len(uuid.UUID{})
-	ticketPayloadSize = uuidSize * 2 // userID followed by sessionID
+	ticketPayloadSize = uuidSize * 2
 	ticketTTL         = 30 * time.Second
 )
 
-// ticketKey returns the Redis key for a ticket, stored as a binary string.
+var (
+	errTicketRejected = errs.Unauthenticated("GATEWAY_TICKET_REJECTED", "Ticket is invalid or expired.")
+)
+
 func ticketKey(id uuid.UUID) string {
 	return "gateway:ticket:" + id.String() + ":v1"
 }
@@ -26,12 +30,10 @@ type TicketStore struct {
 	client redis.Cmdable
 }
 
-// NewTicketStore returns a TicketStore backed by client.
 func NewTicketStore(client redis.Cmdable) *TicketStore {
 	return &TicketStore{client: client}
 }
 
-// printTicket creates a ticket bound to the user and session, valid for ticketTTL.
 func (s *TicketStore) printTicket(ctx context.Context, userID, sessionID uuid.UUID) (uuid.UUID, error) {
 	id := uuid.New()
 
@@ -45,9 +47,11 @@ func (s *TicketStore) printTicket(ctx context.Context, userID, sessionID uuid.UU
 	return id, nil
 }
 
-// punchTicket redeems a ticket. It is atomically deleted, so only one caller can succeed.
 func (s *TicketStore) punchTicket(ctx context.Context, id uuid.UUID) (userID, sessionID uuid.UUID, err error) {
 	val, err := s.client.GetDel(ctx, ticketKey(id)).Bytes()
+	if redisx.IsMiss(err) {
+		return uuid.Nil, uuid.Nil, errTicketRejected
+	}
 	if err != nil {
 		return uuid.Nil, uuid.Nil, redisx.MapError(err)
 	}

@@ -15,17 +15,9 @@ import (
 
 var (
 	errTicketInvalid = errs.InvalidArgument("GATEWAY_TICKET_FORMAT_INVALID", "Invalid ticket format.").
-				WithDetails(errs.NewBadRequest(errs.NewFieldViolation(
-			"ticket", "Invalid ticket.", "INVALID_TICKET",
-		)))
-	errUpgradeFailed = errs.Internal("GATEWAY_WS_UPGRADE_FAILED", "Websocket connection upgrade failed.")
+		WithDetails(errs.NewBadRequest(errs.NewFieldViolation("ticket", "Invalid ticket.", "INVALID_TICKET")))
 )
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
-
-// HTTPHandler manages WebSocket connection upgrades, query verification, and client lifecycle registration.
 type HTTPHandler struct {
 	hub      *Hub
 	ts       *TicketStore
@@ -34,7 +26,6 @@ type HTTPHandler struct {
 	upgrader websocket.Upgrader
 }
 
-// NewHTTPHandler initializes and returns a new gateway HTTPHandler instance.
 func NewHTTPHandler(hub *Hub, ts *TicketStore, res httpio.ErrorResponder, bind *httpio.Bind, allowedOrigins []string) *HTTPHandler {
 	return &HTTPHandler{
 		hub:      hub,
@@ -42,23 +33,6 @@ func NewHTTPHandler(hub *Hub, ts *TicketStore, res httpio.ErrorResponder, bind *
 		res:      res,
 		bind:     bind,
 		upgrader: websocket.Upgrader{CheckOrigin: originChecker(allowedOrigins)},
-	}
-}
-
-// originChecker allows listed origins and non-browser clients, which send none.
-func originChecker(allowed []string) func(*http.Request) bool {
-	set := make(map[string]struct{}, len(allowed))
-	for _, o := range allowed {
-		set[strings.ToLower(strings.TrimRight(strings.TrimSpace(o), "/"))] = struct{}{}
-	}
-
-	return func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		_, ok := set[strings.ToLower(origin)]
-		return ok
 	}
 }
 
@@ -89,14 +63,11 @@ func (h *HTTPHandler) PrintTicket(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-// ServeWSQuery defines the required query parameters extracted during the WebSocket handshake.
 type ServeWSQuery struct {
 	Ticket   string `query:"ticket" validate:"required"`
 	Presence string `query:"presence" validate:"required"`
 }
 
-// ServeWS validates incoming query parameters, punches the connection ticket, upgrades the HTTP
-// connection to a WebSocket, and registers the active client with the hub.
 func (h *HTTPHandler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 	var query ServeWSQuery
 	if err := h.bind.Query(r, &query); err != nil {
@@ -132,4 +103,20 @@ func (h *HTTPHandler) ServeWS(w http.ResponseWriter, r *http.Request) error {
 	client.run()
 
 	return nil
+}
+
+func originChecker(allowed []string) func(*http.Request) bool {
+	set := make(map[string]struct{}, len(allowed))
+	for _, o := range allowed {
+		set[strings.ToLower(strings.TrimRight(strings.TrimSpace(o), "/"))] = struct{}{}
+	}
+
+	return func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		_, ok := set[strings.ToLower(origin)]
+		return ok
+	}
 }

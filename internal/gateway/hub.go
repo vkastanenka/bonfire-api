@@ -293,7 +293,7 @@ func (h *Hub) shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	clients := h.collectShutdownClients()
+	clients := append(h.drainPending(), h.takeClients()...)
 	closeAll(clients, websocket.CloseGoingAway, "server shutting down")
 
 	select {
@@ -313,30 +313,6 @@ func (h *Hub) shutdown() {
 
 	h.unregisterAll(cleanupCtx, clients)
 	h.cancel()
-}
-
-func (h *Hub) collectShutdownClients() []*client {
-	seen := make(map[uuid.UUID]struct{})
-	var clients []*client
-
-	add := func(c *client) {
-		if c == nil {
-			return
-		}
-		if _, ok := seen[c.sessionID]; ok {
-			return
-		}
-		seen[c.sessionID] = struct{}{}
-		clients = append(clients, c)
-	}
-
-	for _, c := range h.drainPending() {
-		add(c)
-	}
-	for _, c := range h.takeClients() {
-		add(c)
-	}
-	return clients
 }
 
 func (h *Hub) drainPending() []*client {
